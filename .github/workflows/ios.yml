@@ -154,7 +154,9 @@ jobs:
 
   testflight:
     name: TestFlight
-    needs: [build, device, secrets]
+    # Indépendant des compilations de vérification (il recompile lui-même en release pour l'iPhone) :
+    # les runners macOS arm64 sont parfois saturés, inutile d'attendre trois machines à la suite.
+    needs: [secrets]
     # Sur un tag v* ou à la demande (pas sur les poussées de branches de travail).
     if: needs.secrets.outputs.ok == 'true' && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: macos-15
