@@ -17,16 +17,37 @@
   if (!I.heart) I.heart = stroke('<path d="M12 20s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.4a4.3 4.3 0 0 1 7.5 2.4C19.5 15.4 12 20 12 20z"/>');
   $$('[data-i="heart"]').forEach((el) => { if (!el.firstElementChild) el.insertAdjacentHTML('afterbegin', I.heart); });
 
-  /* ── Notes (PMS /:/rate, 0–10 ; 10 = « J'aime » / 5 étoiles) ── */
-  const stars = (r) => Math.round((r || 0) / 2);
-  // Icônes « n étoiles » du menu Noter : de vraies étoiles dessinées (pleines / vides), lisibles.
-  for (let n = 1; n <= 5; n++) {
-    const star = (i) => `<path transform="translate(${i * 20} 0)" d="M9 1.6l2.1 4.4 4.8.6-3.5 3.3.9 4.8L9 12.4l-4.3 2.3.9-4.8L2.1 6.6l4.8-.6z" ${i < n ? 'fill="currentColor"' : 'fill="none" stroke="currentColor" stroke-width="1.2" opacity=".45"'}/>`;
-    I[`stars${n}`] = `<svg class="stars-ic" viewBox="0 0 98 16">${[0, 1, 2, 3, 4].map(star).join('')}</svg>`;
+  /* ── Notes (PMS /:/rate, 0–10 : 1 = ½ étoile, 7 = 3½ étoiles, 10 = 5 étoiles = « J'aime ») ──
+     Tout est compté en demi-étoiles (0–10, la même échelle que Plex). Subsonic (setRating 1–5)
+     n'a que des étoiles entières : ses notes sont arrondies à l'étoile et sa saisie va d'étoile en étoile. */
+  const STAR_D = 'M12 3.2l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 17l-5.4 2.9 1.1-6.1-4.5-4.2 6.1-.8z';
+  const HALF_D = 'M12 3.2L9.3 8.8l-6.1.8 4.5 4.2-1.1 6.1L12 17z'; // moitié gauche exacte de STAR_D
+  // Étoile « deux couches » : .s-f (étoile entière) + .s-h (moitié gauche), coloriées par le CSS.
+  const STAR2 = `<svg viewBox="0 0 24 24" aria-hidden="true"><path class="s-f" d="${STAR_D}"/><path class="s-h" d="${HALF_D}"/></svg>`;
+  const subItem = (t) => !!t && isSub(t);
+  // Note en demi-étoiles (0–10) ; entière pour Subsonic.
+  function halves(t) {
+    const r = Math.max(0, Math.min(10, Math.round(+t?.userRating || 0)));
+    return subItem(t) ? Math.min(10, 2 * Math.round(r / 2)) : r;
+  }
+  const starsTxt = (h) => String(h / 2).replace('.', ',');
+  const starsLabel = (h) => `${starsTxt(h)} étoile${h >= 4 ? 's' : ''}`; // « 0,5 étoile », « 1,5 étoile », « 3,5 étoiles »
+  // Étoiles pleines (+ une demi-étoile) en un seul SVG : badges des listes, pages, fenêtre Informations.
+  function starsSvg(h, cls = 'stars-svg') {
+    const n = Math.ceil(h / 2);
+    if (!n) return '';
+    let p = '';
+    for (let i = 0; i < n; i++) {
+      const tr = i ? ` transform="translate(${i * 22} 0)"` : '';
+      p += 2 * i + 1 === h ? `<path${tr} d="${STAR_D}" class="s-bg"/><path${tr} d="${HALF_D}"/>` : `<path${tr} d="${STAR_D}"/>`;
+    }
+    return `<svg class="${cls}" viewBox="3 3 ${(n - 1) * 22 + 18} 17.2" aria-hidden="true">${p}</svg>`;
   }
   function ratingBadge(t) {
-    const n = stars(t?.userRating);
-    return n ? `<span class="trate" title="Note : ${n}/5">${'★'.repeat(n)}</span>` : '';
+    const h = halves(t);
+    if (!h) return '';
+    const l = `Note : ${starsTxt(h)}/5`;
+    return `<span class="trate" role="img" title="${l}" aria-label="${l}">${starsSvg(h)}</span>`;
   }
   async function rate(item, rating) {
     const rk = String(item.ratingKey), srv = srvOf(item);
@@ -49,15 +70,59 @@
     });
     $$(`[data-rating-for="${CSS.escape(id)}"]`).forEach((el) => { el.innerHTML = ratingBadge({ userRating: v }); });
     cache.forEach((_, k) => { if (k.includes('userRating')) cache.delete(k); });
-    toast(v ? (v >= 10 && !isSubSrv(srv) ? `« ${item.title} » : j'aime` : `« ${item.title} » noté ${stars(v)}/5`) : 'Note effacée');
+    window.OndeRating?.paint(); // étoiles du lecteur (barre, mini, En lecture) si c'est le titre en cours
+    toast(v ? (v >= 10 && !isSubSrv(srv) ? `« ${item.title} » : j'aime` : `« ${item.title} » noté ${starsTxt(halves({ userRating: v }))}/5`) : 'Note effacée');
   }
   let lastXY = [0, 0];
   document.addEventListener('contextmenu', (e) => { lastXY = [e.clientX, e.clientY]; }, true);
+  /* Menu « Noter » : une rangée de 5 étoiles cliquable à la demi-étoile (moitié gauche = ½, droite = entière),
+     avec la valeur en clair à droite, puis « Effacer la note ». Clavier : ← → (½ ou 1 étoile), Début / Fin, Entrée. */
+  function ratePicker(item) {
+    const sub = subItem(item), step = sub ? 2 : 1, cur = halves(item);
+    const html = `<div class="rp" role="slider" tabindex="0" aria-label="Note${sub ? '' : ' (demi-étoiles)'}" aria-valuemin="0" aria-valuemax="5">
+      <span class="rp-stars">${[1, 2, 3, 4, 5].map((k) => `<span class="rp-s" data-k="${k}">${STAR2}</span>`).join('')}</span><span class="rp-val"></span></div>`;
+    const mount = (el) => {
+      const rp = el.querySelector('.rp'), val = rp.querySelector('.rp-val'), ss = [...rp.querySelectorAll('.rp-s')];
+      let kb = cur; // valeur choisie au clavier
+      const show = (v, pv) => {
+        ss.forEach((s, i) => { s.classList.toggle('f', v >= 2 * i + 2); s.classList.toggle('h', v === 2 * i + 1); });
+        rp.classList.toggle('pv', !!pv);
+        val.textContent = pv && v === cur && cur ? 'Effacer' : v ? starsLabel(v) : 'Aucune note';
+        rp.setAttribute('aria-valuenow', String(v / 2));
+        rp.setAttribute('aria-valuetext', v ? starsLabel(v) : 'Aucune note');
+      };
+      const at = (e) => {
+        const s = e.target.closest('.rp-s');
+        if (!s) return null;
+        const k = +s.dataset.k, r = s.getBoundingClientRect();
+        return !sub && e.clientX < r.left + r.width / 2 ? 2 * k - 1 : 2 * k;
+      };
+      const commit = (v) => { closeMenu(); rate(item, v && v !== cur ? v : -1); }; // re-choisir la note actuelle l'efface
+      rp.addEventListener('pointermove', (e) => { const v = at(e); if (v != null) show(v, true); });
+      rp.addEventListener('pointerleave', () => show(kb, kb !== cur));
+      rp.addEventListener('click', (e) => { const v = at(e); if (v != null) commit(v); });
+      rp.addEventListener('keydown', (e) => {
+        const k = e.key;
+        let v = kb;
+        if (k === 'ArrowRight' || k === 'ArrowUp') v = Math.min(10, kb + step);
+        else if (k === 'ArrowLeft' || k === 'ArrowDown') v = Math.max(0, kb - step);
+        else if (k === 'Home') v = 0;
+        else if (k === 'End') v = 10;
+        else if (k === 'Enter' || k === ' ') { e.preventDefault(); e.stopPropagation(); return kb === cur ? closeMenu() : commit(kb || -1); }
+        else return;
+        e.preventDefault(); e.stopPropagation(); // pas d'avance / de volume du lecteur
+        kb = v; show(v, v !== cur);
+      });
+      show(cur, false);
+      requestAnimationFrame(() => rp.focus({ preventScroll: true }));
+    };
+    return { custom: html, mount };
+  }
   function rateMenu(item, xy = lastXY) {
     // openMenu de l'app ferme le menu courant : on rouvre un 2e menu juste après.
     setTimeout(() => openMenu(xy[0], xy[1], [
-      ...[5, 4, 3, 2, 1].map((n) => ({ label: `${n} étoile${n > 1 ? 's' : ''}`, icon: `stars${n}`, run: () => rate(item, n * 2) })),
-      '-', { label: 'Effacer la note', icon: 'x', run: () => rate(item, -1) },
+      { head: 'Noter' }, ratePicker(item),
+      '-', { label: 'Effacer la note', icon: 'x', disabled: !halves(item), run: () => rate(item, -1) },
     ]), 0);
   }
   // Subsonic : « J'aime » = favori du serveur (star / unstar), indépendant de la note.
@@ -481,5 +546,5 @@
     return [];
   });
 
-  window.Discover = { ratingBadge, rate, radioFor, startRadio, libraryRadio, timeTravelRadio };
+  window.Discover = { ratingBadge, rate, halves, starsLabel, starsSvg, STAR2, radioFor, startRadio, libraryRadio, timeTravelRadio };
 })();

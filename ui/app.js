@@ -236,14 +236,17 @@ function toast(msg) {
 }
 let ctxEl = null, subEl = null, subSeq = 0;
 function closeMenu() { ctxEl?.remove(); subEl?.remove(); ctxEl = subEl = null; subSeq++; }
-// Entrée { label, icon, run } ou { label, icon, sub: [entrées] | async () => [entrées] } (sous-menu).
+// Entrée { label, icon, run } ou { label, icon, sub: [entrées] | async () => [entrées] } (sous-menu),
+// ou { custom: html, mount: (el) => … } : contrôle libre (p. ex. la rangée d'étoiles du menu « Noter »).
 function buildMenu(entries, x, y, sub = false) {
   const m = document.createElement('div');
   m.className = `ctx${sub ? ' sub' : ''}`;
   m.innerHTML = entries.map((it, k) => it === '-' ? '<div class="ctx-sep"></div>'
     : it.head ? `<div class="ctx-head">${esc(it.head)}</div>`
+    : it.custom ? `<div class="ctx-custom" data-c="${k}">${it.custom}</div>`
     : `<button data-k="${k}"${it.sub ? ' class="has-sub"' : ''}${it.on ? ' class="on"' : ''}${it.disabled ? ' disabled' : ''}${it.title ? ` title="${esc(it.title)}"` : ''}>${I[it.icon] || ''}<span>${esc(it.label)}</span>${it.badge ? `<small class="ctx-badge">${esc(it.badge)}</small>` : ''}${it.sub ? I.fwd : ''}</button>`).join('');
   document.body.append(m);
+  entries.forEach((it, k) => { if (it?.mount) it.mount(m.querySelector(`[data-c="${k}"]`)); });
   const r = m.getBoundingClientRect();
   m.style.left = `${clamp(x, 8, innerWidth - r.width - 8)}px`;
   m.style.top = `${clamp(y, 8, innerHeight - r.height - 8)}px`;

@@ -282,9 +282,13 @@ html.ios .rt-np { margin-top: 10px; gap: 6px; }
 html.ios .rt-np .rt-like { width: var(--m-hit); height: var(--m-hit); margin-left: -10px; }
 html.ios .rt-np .rt-star { padding: 6px 4px; }
 html.ios .rt-np .rt-star svg { width: 22px; height: 22px; }
-html.ios .rt-stars:hover .rt-star { color: inherit; }
-html.ios .rt-star:hover, html.ios .rt-star:hover ~ .rt-star { color: inherit !important; transform: none; }
-html.ios .rt-star.on, html.ios .rt-star.on ~ .rt-star { color: var(--accent) !important; }
+/* au doigt : pas d'effet de survol « collant » (la prévisualisation de rating.js est réservée à la souris) ;
+   toucher la moitié gauche d'une étoile = demi-note, comme au clic */
+html.ios .rt-star:hover { transform: none; }
+html.ios .rp { height: 56px; padding: 0 14px 0 9px; }
+html.ios .ctx .rp-s { padding: 4px 3px; }
+html.ios .ctx .rp-s svg { width: 28px; height: 28px; }
+html.ios .rp-val { font-size: 14px; }
 html.ios .np-info .seekrow { width: 100%; margin-top: 14px; }
 html.ios .np-info .seek.wave { height: 44px; }
 html.ios .np .controls { width: 100%; justify-content: space-between; gap: 0; margin-top: 12px; }
