@@ -8,6 +8,20 @@
 	<array>
 		<string>audio</string>
 	</array>
+	<!-- Liens larsen://jam/… (jams). Le plugin deep-link l'ajoute aussi depuis son build.rs, mais
+	     seulement quand ce script est réexécuté : avec le cache de compilation de la CI et un projet
+	     Xcode régénéré, il ne l'est pas toujours. Déclaré ici, il est toujours présent. -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER).larsen</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>larsen</string>
+			</array>
+		</dict>
+	</array>
 	<!-- Serveurs Plex / Subsonic de l'utilisateur, souvent en http:// sur le réseau local :
 	     flux lus par AVFoundation (ForMedia) et pochettes affichées par la page (InWebContent).
 	     Les appels d'API passent par le Rust (rustls), non concerné par ATS. -->
