@@ -6,6 +6,7 @@ mod lyrics;
 mod multi;
 mod plex;
 mod stream;
+mod subsonic;
 mod system;
 
 use plex::{Config, ServerInfo};
@@ -45,12 +46,24 @@ struct Session {
     client_id: String,
     has_account: bool,
     server: Option<ServerInfo>,
+    /// Compte Plex désactivé dans Réglages › Sources.
+    plex_off: bool,
+    /// Sources Subsonic actives (id, nom) : l'app démarre sans Plex s'il y en a.
+    subsonic: Vec<(String, String)>,
+    default_source: String,
 }
 
 #[tauri::command]
 fn get_session(app: State<App>) -> Session {
     let c = app.snapshot();
-    Session { client_id: c.client_id, has_account: c.user_token.is_some(), server: c.server }
+    Session {
+        client_id: c.client_id,
+        has_account: c.user_token.is_some(),
+        server: c.server,
+        plex_off: c.plex_off,
+        subsonic: c.sources.iter().filter(|s| s.enabled).map(|s| (s.id.clone(), s.name.clone())).collect(),
+        default_source: c.default_source,
+    }
 }
 
 #[tauri::command]
@@ -108,6 +121,7 @@ fn logout(app: State<App>) -> Result<(), String> {
     app.update(|c| {
         c.user_token = None;
         c.server = None;
+        c.plex_off = false;
     })
 }
 
@@ -141,6 +155,19 @@ async fn plex_send(method: String, path: String, app: State<'_, App>) -> Result<
 
 #[tauri::command]
 async fn palette(url: String, app: State<'_, App>) -> Result<Vec<String>, String> {
+    // Pochette d'une source Subsonic : URL du proxy (…/ss/{id}/cover?id=…), lue directement côté Rust.
+    if let Ok(u) = reqwest::Url::parse(&url) {
+        let host = u.host_str().unwrap_or("");
+        let parts: Vec<&str> = u.path().trim_start_matches('/').split('/').collect();
+        let local = host.starts_with("plexstream") || u.scheme() == "plexstream";
+        if let (true, Some(i)) = (local, parts.iter().position(|p| *p == "ss")) {
+            let (Some(id), Some(&"cover")) = (parts.get(i + 1), parts.get(i + 2)) else { return Err("URL de pochette invalide.".into()) };
+            let cover = u.query_pairs().find(|(k, _)| k == "id").map(|(_, v)| v.into_owned()).unwrap_or_default();
+            let c = subsonic::conn(&app, id).await?;
+            let (bytes, _) = subsonic::cover_bytes(&app.http, &c, &cover, Some(64)).await?;
+            return plex::palette_of(&bytes);
+        }
+    }
     plex::palette(&app.http, &url).await
 }
 
@@ -157,6 +184,13 @@ fn main() {
                 let c = app.snapshot();
                 let http = app.http.clone();
                 let path = request.uri().path().trim_start_matches('/').to_string();
+                // « /ss/{sourceId}/part|transcode|cover » : source Subsonic (voir stream.rs).
+                if let Some(rest) = path.strip_prefix("ss/") {
+                    let (id, route) = rest.split_once('/').unwrap_or((rest, ""));
+                    let conn = subsonic::conn(&app, id).await;
+                    let route = route.to_string();
+                    return responder.respond(stream::serve_subsonic(http, conn, &route, request).await);
+                }
                 let server = match path.split_once('/') {
                     Some((id, _)) if !id.is_empty() => match multi::resolve(&app, id).await {
                         Ok(s) => Some(s),
@@ -210,6 +244,13 @@ fn main() {
             multi::multi_test,
             multi::plex_get_on,
             multi::plex_send_on,
+            subsonic::sources_list,
+            subsonic::sources_test,
+            subsonic::sources_add,
+            subsonic::sources_edit,
+            subsonic::sources_remove,
+            subsonic::sources_set,
+            subsonic::subsonic_get,
             index::index_status,
             index::index_sync,
             index::index_cancel,

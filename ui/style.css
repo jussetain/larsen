@@ -454,3 +454,41 @@ body.paused .np-art, body.paused .np-art::before { animation-play-state: paused;
 .ctx button.on { color: var(--accent); }
 .ctx button.on svg { color: var(--accent); }
 .ctx button:disabled { opacity: .38; cursor: default; background: none; }
+
+/* ── Sources : premier lancement, formulaire Subsonic, Réglages › Sources ── */
+.auth-h { font-size: 17px; font-weight: 800; letter-spacing: -.01em; margin: -6px 0 16px; }
+.auth .src-choices + .link { display: block; margin: 14px auto 0; }
+.src-choices { display: grid; gap: 10px; }
+.src-choice { display: flex; align-items: center; gap: 14px; width: 100%; padding: 15px 16px; border-radius: 18px; background: rgba(255,255,255,.05); text-align: left; transition: background .2s, transform .35s var(--spring); }
+.src-choice:hover { background: rgba(255,255,255,.1); transform: translateY(-2px); }
+.src-choice > span:nth-child(2) { flex: 1; display: grid; gap: 3px; }
+.src-choice small { color: var(--faint); font-size: 12px; font-weight: 600; line-height: 1.4; }
+.src-choice > svg { width: 16px; height: 16px; color: var(--faint); }
+.src-ic { display: grid; place-items: center; width: 42px; height: 42px; flex: none; border-radius: 13px; background: linear-gradient(135deg, var(--accent-soft), rgba(255,255,255,.06)); color: var(--accent); transition: color 1.4s; }
+.src-ic svg { width: 22px; height: 22px; }
+.src-ic.sm { width: 26px; height: 26px; border-radius: 8px; }
+.src-ic.sm svg { width: 15px; height: 15px; }
+.ss-form { display: grid; text-align: left; }
+.ss-form .field[hidden] { display: none; }
+.ss-mode { justify-self: start; margin: 0 0 12px 4px; }
+.ss-result { display: flex; align-items: center; gap: 10px; min-height: 0; font-size: 12.5px; font-weight: 600; line-height: 1.5; border-radius: 12px; }
+.ss-result:not(:empty) { padding: 10px 13px; margin-bottom: 12px; }
+.ss-result.ok { background: rgba(61,220,132,.1); color: #9ff0c2; }
+.ss-result.err { background: rgba(255,90,90,.12); color: #ffb9b9; }
+.ss-result.wait { background: rgba(255,255,255,.05); color: var(--muted); }
+.ss-result svg { width: 16px; height: 16px; flex: none; }
+.ss-actions { display: flex; gap: 10px; }
+.ss-actions .btn-primary { flex: 1; justify-content: center; }
+.auth .ss-actions .btn-primary { width: auto; }
+.ss-note { margin-top: 14px; font-size: 11.5px; color: var(--faint) !important; line-height: 1.55; }
+.spinner.sm { width: 16px; height: 16px; border-width: 2px; margin: 0; flex: none; }
+.src-dlg { width: min(460px, calc(100vw - 48px)); }
+.src-dlg .dlg-actions { margin-top: 14px; }
+.src-dlg .ss-form .field { margin-bottom: 10px; }
+.src-card .src-dl { margin: 8px 0 12px 18px; grid-template-columns: 130px minmax(0, 1fr); }
+.src-card .src-dl dt, .src-card .src-dl dd { padding: 8px 0; font-size: 12.5px; }
+.src-card .src-dl dd svg { width: 14px; height: 14px; }
+.src-card .set-actions { padding-left: 18px; }
+.src-card.off .src-dl { opacity: .6; }
+.src-err { color: #ff8a95; }
+.mc-head .sw { margin-left: 10px; }

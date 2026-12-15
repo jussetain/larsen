@@ -27,8 +27,8 @@
   async function trackDetails(t) {
     const rk = trackKey(t); // bibliothèque commune : même ratingKey possible sur deux serveurs
     if (!details.has(rk)) {
-      details.set(rk, api(`/library/metadata/${t.ratingKey}?includeExternalMedia=1`, { srv: srvOf(t) })
-        .then((mc) => (mc.Metadata || [])[0] || t)
+      details.set(rk, (isSub(t) ? OndeSub.song(t._srv, t.ratingKey) : api(`/library/metadata/${t.ratingKey}?includeExternalMedia=1`, { srv: srvOf(t) })
+        .then((mc) => (mc.Metadata || [])[0] || t))
         .catch((e) => { details.delete(rk); throw e; }));
       if (details.size > 60) details.delete(details.keys().next().value);
     }
@@ -168,8 +168,13 @@
     LYR.rk = rk; LYR.lines = []; LYR.idx = -1; LYR.timed = false;
     lyrMsg('Chargement des paroles…');
     let plex = null, plexErr = null;
-    // 1) Plex (LyricFind ou fichiers .lrc/.txt du serveur)
-    try {
+    const src = isSub(t) ? 'Subsonic' : 'Plex';
+    // 1) Serveur du titre : Plex (LyricFind ou fichiers .lrc/.txt), ou Subsonic
+    //    (getLyricsBySongId de l'extension OpenSubsonic « songLyrics », sinon getLyrics, texte brut).
+    if (isSub(t)) {
+      try { plex = await OndeSub.lyrics(t); } catch (e) { plexErr = e; }
+      if (LYR.rk !== rk) return;
+    } else try {
       const d = await trackDetails(t);
       if (LYR.rk !== rk) return;
       const st = pickLyricStream(d);
@@ -182,7 +187,7 @@
       }
     } catch (e) { plexErr = e; }
     if (LYR.rk !== rk) return;
-    if (plex?.timed) return showLyrics(plex, 'Plex');
+    if (plex?.timed) return showLyrics(plex, src);
     // 2) LRCLIB, seulement si l'utilisateur l'a activé
     if (window.OndePrefs?.get('lrclib')) {
       if (!plex) lyrMsg('Recherche des paroles sur LRCLIB…');
@@ -198,8 +203,8 @@
       } catch { /* LRCLIB injoignable : on garde ce qu'on a */ }
       if (LYR.rk !== rk) return;
     }
-    // 3) texte simple de Plex, ou rien
-    if (plex) return showLyrics(plex, 'Plex');
+    // 3) texte simple du serveur, ou rien
+    if (plex) return showLyrics(plex, src);
     if (plexErr) { LYR.rk = null; return lyrMsg(`Paroles indisponibles (${esc(String(plexErr))}).`); }
     lyrMsg(window.OndePrefs?.get('lrclib') ? 'Pas de paroles pour ce titre.' : 'Pas de paroles pour ce titre. Tu peux activer LRCLIB dans Réglages › Lecture › Paroles.');
   }
@@ -277,7 +282,8 @@
     if (a.gain != null) rows.push(['Gain (ReplayGain)', `${(+a.gain).toFixed(1)} dB`]);
     if (a.loudness != null) rows.push(['Sonie', `${(+a.loudness).toFixed(1)} LUFS`]);
     rows.push(['Lecture', PL.transcoding() ? `Transcodage (MP3 ${window.OndeEngine?.state().bitrate || 320} kbit/s)` : 'Directe (fichier original)']);
-    if (isFar(t)) { const c = S.servers[t._srv] || {}; rows.push(['Serveur', `${srvName(t._srv)}${c.kind === 'relay' ? ' · relais Plex' : c.kind === 'local' ? ' · réseau local' : ' · Internet'}`]); }
+    if (isSub(t)) { const c = S.servers[t._srv] || {}; rows.push(['Source', `${srvName(t._srv)} · Subsonic${c.local ? ' · réseau local' : ' · Internet'}`]); }
+    else if (isFar(t)) { const c = S.servers[t._srv] || {}; rows.push(['Serveur', `${srvName(t._srv)}${c.kind === 'relay' ? ' · relais Plex' : c.kind === 'local' ? ' · réseau local' : ' · Internet'}`]); }
     const lyr = pickLyricStream(d);
     if (lyr) rows.push(['Paroles', `${(lyr.codec || lyr.format || 'txt').toUpperCase()}${lyr.provider ? ` · ${lyr.provider.replace(/^com\.plexapp\.agents\./, '')}` : ''}`]);
     techBox.innerHTML = `<dl>${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
@@ -405,7 +411,8 @@
     const thumb = trackThumb(t);
     call('desktop_now_playing', {
       title: t.title || '', artist: trackArtist(t), album: t.parentTitle || '',
-      cover: thumb ? art(thumb, 512, srvOf(t)) : null, durationMs: t.duration ? Math.round(t.duration) : null,
+      // (Pochette Subsonic : servie par le proxy de l'app, illisible pour Windows : pas de vignette.)
+      cover: thumb && isPlex(t) ? art(thumb, 512, srvOf(t)) : null, durationMs: t.duration ? Math.round(t.duration) : null,
     });
     desktopState();
   }

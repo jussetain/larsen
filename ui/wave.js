@@ -36,6 +36,8 @@
   async function levelsFor(t) {
     const rk = String(t.ratingKey), srv = srvOf(t); // niveaux demandés au serveur du titre
     const key = trackKey(t);
+    // Source Subsonic : pas de niveaux (propres à l'analyse sonore de Plex) → barres régulières.
+    if (isSub(t)) return null;
     if (cache.has(key)) return cache.get(key);
     const job = (async () => {
       try {

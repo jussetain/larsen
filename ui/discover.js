@@ -27,8 +27,9 @@
     const rk = String(item.ratingKey), srv = srvOf(item);
     const same = (t) => String(t.ratingKey) === rk && srvOf(t) === srv;
     try {
-      // -1 efface la note (comme python-plexapi).
-      await send('PUT', `/:/rate?key=${enc(rk)}&identifier=${LIB}&rating=${rating}`, srv);
+      // Subsonic : setRating 1–5 (0 efface). Plex : -1 efface la note (comme python-plexapi).
+      if (isSubSrv(srv)) await OndeSub.setRating(item, rating < 0 ? 0 : Math.round(rating / 2));
+      else await send('PUT', `/:/rate?key=${enc(rk)}&identifier=${LIB}&rating=${rating}`, srv);
     } catch (e) { return toast(`Note non enregistrée : ${e}`); }
     const v = rating < 0 ? undefined : rating;
     item.userRating = v;
@@ -43,7 +44,7 @@
     });
     $$(`[data-rating-for="${CSS.escape(id)}"]`).forEach((el) => { el.innerHTML = ratingBadge({ userRating: v }); });
     cache.forEach((_, k) => { if (k.includes('userRating')) cache.delete(k); });
-    toast(v ? (v >= 10 ? `« ${item.title} » : j'aime` : `« ${item.title} » noté ${stars(v)}/5`) : 'Note effacée');
+    toast(v ? (v >= 10 && !isSubSrv(srv) ? `« ${item.title} » : j'aime` : `« ${item.title} » noté ${stars(v)}/5`) : 'Note effacée');
   }
   let lastXY = [0, 0];
   document.addEventListener('contextmenu', (e) => { lastXY = [e.clientX, e.clientY]; }, true);
@@ -54,7 +55,10 @@
       '-', { label: 'Effacer la note', icon: 'x', run: () => rate(item, -1) },
     ]), 0);
   }
-  const likeEntry = (item) => (item.userRating >= 10
+  // Subsonic : « J'aime » = favori du serveur (star / unstar), indépendant de la note.
+  const likeEntry = (item) => (isSub(item)
+    ? { label: item._starred ? 'Je n’aime plus' : 'J’aime', icon: 'heart', run: () => OndeSub.like(item, !item._starred).catch((e) => toast(String(e))) }
+    : item.userRating >= 10
     ? { label: 'Je n’aime plus', icon: 'heart', run: () => rate(item, -1) }
     : { label: 'J’aime', icon: 'heart', run: () => rate(item, 10) });
 
@@ -182,6 +186,8 @@
   /* ── Lanceurs de radio ── */
   async function radioFor(kind, item) {
     item = pickSource(item);
+    // Source Subsonic : titres similaires du serveur (getSimilarSongs / getSimilarSongs2).
+    if (isSub(item)) return OndeSub.radio(kind, item);
     const rk = String(item.ratingKey), srv = srvOf(item);
     const title = item.title || 'Radio';
     // 1) station fournie par le serveur de l'élément (includeStations=1), comme Plexamp.
@@ -209,6 +215,7 @@
   async function libraryRadio() {
     // Bibliothèque commune : chaque bibliothèque choisie fournit des titres au prorata de sa taille.
     if (window.OndeMulti?.active()) return startRadio('Bibliothèque commune', () => OndeMulti.mix(30));
+    if (browsingSub()) { const srv = S.browse || S.home, folder = S.section?.key; return startRadio(S.section.title, () => OndeSub.random(srv, 30, { folder })); }
     const st = (await sectionStations()).find((s) => /library|biblioth/i.test(`${s.title} ${s.key}`));
     if (st) return startRadio(st.title, stationFill(st.key, S.browse));
     // Approximation : titres aléatoires de toute la bibliothèque.
@@ -427,7 +434,7 @@
     'disc-radio': busy(async (el) => {
       const kind = el.dataset.kind, id = el.dataset.id;
       const { rk, srv } = unref(id);
-      const m = ITEMS.get(id) || items(await api(`/library/metadata/${rk}`, { srv }))[0] || { ratingKey: rk };
+      const m = ITEMS.get(id) || (isSubSrv(srv) ? { ratingKey: rk, _srv: srv } : items(await api(`/library/metadata/${rk}`, { srv }))[0]) || { ratingKey: rk };
       await radioFor(kind, m);
     }),
     'disc-libradio': busy(libraryRadio),
@@ -438,6 +445,22 @@
   });
 
   MENU_HOOKS.push((kind, item) => {
+    // Éléments Subsonic : seulement ce que l'API Subsonic sait faire (titres similaires, favoris, notes).
+    if (isSub(item)) {
+      if (kind === 'track') {
+        return ['-',
+          { label: 'Lancer la radio du titre', icon: 'sparkle', run: () => radioFor('track', item).catch((e) => toast(String(e))) },
+          { label: 'Titres similaires', icon: 'note', run: () => go('similar', refOf(item)) },
+          likeEntry(item), { label: 'Noter…', icon: 'more', run: () => rateMenu(item) }];
+      }
+      if (kind === 'album' || kind === 'artist') {
+        const out = ['-', { label: kind === 'album' ? 'Radio de l’album' : 'Radio de l’artiste', icon: 'sparkle', run: () => radioFor(kind, item).catch((e) => toast(String(e))) }];
+        if (item.title) out.push(likeEntry(item));
+        if (kind === 'album' && item.title) out.push({ label: 'Noter…', icon: 'more', run: () => rateMenu(item) });
+        return out;
+      }
+      return [];
+    }
     if (kind === 'track') {
       return ['-',
         { label: 'Lancer la radio du titre', icon: 'sparkle', run: () => radioFor('track', item).catch((e) => toast(String(e))) },

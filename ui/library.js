@@ -827,11 +827,20 @@
   // les résultats arrivent au fil de l'eau (onPartial) et sont fusionnés / dédoublonnés.
   async function searchAll(q, limit, onPartial) {
     // Les playlists sont celles du serveur maison (une playlist Plex ne mélange pas les serveurs).
-    const plsP = api('/playlists?playlistType=audio', { ttl: MIN, srv: S.home }).then(items).catch(() => []);
+    // (Source d'accueil ou bibliothèque parcourue Subsonic : ses playlists, via getPlaylists.)
+    const plsP = Promise.all([
+      (isSubSrv(S.home) ? OndeSub.playlists(S.home) : api('/playlists?playlistType=audio', { ttl: MIN, srv: S.home }).then(items)).catch(() => []),
+      browsingSub() && S.browse !== S.home ? OndeSub.playlists(S.browse).catch(() => []) : [],
+    ]).then((a) => a.flat());
     if (window.OndeMulti?.active()) {
       const pls = await plsP;
       const fin = (m) => finishSearch(q, limit, m, pls);
       return fin(await OndeMulti.search(q, limit, (m) => onPartial?.(fin(m))));
+    }
+    if (browsingSub()) {
+      // Bibliothèque Subsonic parcourue : search3.
+      const [r, pls] = await Promise.all([OndeSub.searchLib(S.browse || S.home, q, limit, S.section?.key), plsP]);
+      return finishSearch(q, limit, r, pls);
     }
     const [mc, pls] = await Promise.all([
       api(`/hubs/search?query=${enc(q)}&limit=${limit}&sectionId=${sid()}`, { ttl: MIN }),
@@ -1114,5 +1123,7 @@
     },
     recentSearches: { list: recents, clear: () => localStorage.removeItem(RECENT_KEY) },
     albumKind,
+    // Pour les vues des sources Subsonic (subsonic.js) : grille virtualisée et ligne de titre.
+    virtual, trackRow,
   };
 })();

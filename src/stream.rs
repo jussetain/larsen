@@ -136,6 +136,12 @@ async fn direct(
     range: Option<Range>,
     head: bool,
 ) -> Response<Body> {
+    relay(upstream(http, cid, s, &format!("{}{}", s.uri, key)), key, range, head, None, "Plex").await
+}
+
+/// Relaie une plage bornée (CHUNK) d'une requête GET amont, Plex ou Subsonic.
+/// `keep` : clé de cache où garder le fichier entier si le serveur ignore Range.
+async fn relay(rb: reqwest::RequestBuilder, key: &str, range: Option<Range>, head: bool, keep: Option<String>, who: &str) -> Response<Body> {
     let want = match range {
         None => "bytes=0-".to_string(),
         Some(Range::From(a, b)) => {
@@ -144,7 +150,7 @@ async fn direct(
         }
         Some(Range::Suffix(n)) => format!("bytes=-{}", n.min(CHUNK)),
     };
-    let r = match upstream(http, cid, s, &format!("{}{}", s.uri, key))
+    let r = match rb
         .header(header::RANGE, &want)
         .timeout(Duration::from_secs(30))
         .send()
@@ -184,14 +190,128 @@ async fn direct(
         }
         return b.body(Cow::Borrowed(&[][..])).unwrap();
     }
+    if st.is_success() && (ctype.contains("json") || ctype.contains("xml")) {
+        // Subsonic répond en JSON/XML (HTTP 200) quand le flux est refusé ou introuvable.
+        let msg = r.bytes().await.ok().and_then(|b| crate::subsonic::parse_response(&b).err()).map(|f| f.msg).unwrap_or_else(|| "Flux refusé par le serveur.".into());
+        return fail(StatusCode::BAD_GATEWAY, msg);
+    }
     if st.is_success() {
-        // Le serveur a ignoré Range : on découpe nous-mêmes (cas rare).
+        // Le serveur a ignoré Range : on découpe nous-mêmes (cas rare chez Plex ; certains
+        // serveurs Subsonic) et on garde le fichier pour les plages suivantes.
         return match r.bytes().await {
-            Ok(all) => from_buffer(&all, parse_range(Some(&want)), &ctype, head),
+            Ok(all) => {
+                let resp = from_buffer(&all, parse_range(Some(&want)), &ctype, head);
+                if let Some(k) = keep {
+                    let buf: Transcode = futures::future::ready(Ok(Arc::new(all.to_vec()))).boxed().shared();
+                    remember(k, buf);
+                }
+                resp
+            }
             Err(e) => fail(StatusCode::BAD_GATEWAY, e.to_string()),
         };
     }
-    fail(StatusCode::from_u16(st.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY), format!("Plex a répondu {st}"))
+    fail(StatusCode::from_u16(st.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY), format!("{who} a répondu {st}"))
+}
+
+fn remember(key: String, f: Transcode) {
+    let mut c = cache().lock().unwrap();
+    c.retain(|(k, _)| *k != key);
+    c.push((key, f));
+    if c.len() > TRANSCODE_CACHE {
+        drop(c.remove(0));
+    }
+}
+fn cached(key: &str) -> Option<Transcode> {
+    cache().lock().unwrap().iter().find(|(k, _)| k == key).map(|(_, f)| f.clone())
+}
+
+/* ───────────────────────── Sources Subsonic ─────────────────────────
+   Routes « /ss/{sourceId}/… » (le préfixe est retiré par main.rs) :
+     part?key=<id du titre>          fichier original (stream&format=raw), plages relayées
+     transcode?rk=<id>&br=320        MP3 au débit plafonné (stream&maxBitRate=…&format=mp3),
+                                     récupéré en entier une fois puis servi par plages
+     cover?id=<coverArt>&size=300    pochette (getCoverArt)
+   Les identifiants Subsonic sont ajoutés ici, jamais dans l'URL de la page. */
+pub async fn serve_subsonic(http: Client, conn: Result<crate::subsonic::Conn, String>, route: &str, req: Request<Vec<u8>>) -> Response<Body> {
+    if req.method() == "OPTIONS" {
+        return base(StatusCode::NO_CONTENT).body(Cow::Borrowed(&[][..])).unwrap();
+    }
+    let c = match conn {
+        Ok(c) => c,
+        Err(e) => return fail(StatusCode::SERVICE_UNAVAILABLE, e),
+    };
+    let url = match reqwest::Url::parse(&req.uri().to_string()) {
+        Ok(u) => u,
+        Err(e) => return fail(StatusCode::BAD_REQUEST, e.to_string()),
+    };
+    let param = |k: &str| url.query_pairs().find(|(n, _)| n == k).map(|(_, v)| v.into_owned());
+    let range = parse_range(req.headers().get("range").and_then(|v| v.to_str().ok()));
+    let head = req.method() == "HEAD";
+    let id_ok = |s: &String| crate::subsonic::valid_id(s);
+    match route {
+        "part" => {
+            let Some(id) = param("key").filter(id_ok) else { return fail(StatusCode::BAD_REQUEST, "Identifiant de titre invalide.") };
+            let key = format!("{}|{id}|raw", c.id);
+            if let Some(f) = cached(&key) {
+                if let Ok(buf) = f.await {
+                    return from_buffer(&buf, range, guess_type(""), head);
+                }
+            }
+            let u = match crate::subsonic::stream_url(&c, &id, None) {
+                Ok(u) => u,
+                Err(e) => return fail(StatusCode::BAD_REQUEST, e),
+            };
+            relay(http.get(u), "", range, head, Some(key), "Le serveur Subsonic").await
+        }
+        "transcode" => {
+            let Some(id) = param("rk").filter(id_ok) else { return fail(StatusCode::BAD_REQUEST, "Identifiant de titre invalide.") };
+            let br = param("br").and_then(|b| b.parse::<u32>().ok()).unwrap_or(320).clamp(64, 320);
+            let key = format!("{}|{id}|{br}", c.id);
+            let fut = match cached(&key) {
+                Some(f) => f,
+                None => {
+                    let f: Transcode = fetch_subsonic(http, c, id, br).boxed().shared();
+                    remember(key.clone(), f.clone());
+                    f
+                }
+            };
+            match fut.await {
+                Ok(buf) => from_buffer(&buf, range, "audio/mpeg", head),
+                Err(e) => {
+                    cache().lock().unwrap().retain(|(k, _)| *k != key);
+                    fail(StatusCode::BAD_GATEWAY, e)
+                }
+            }
+        }
+        "cover" => {
+            let Some(id) = param("id").filter(id_ok) else { return fail(StatusCode::BAD_REQUEST, "Identifiant de pochette invalide.") };
+            let size = param("size").and_then(|s| s.parse::<u32>().ok()).map(|s| s.clamp(32, 2000));
+            match crate::subsonic::cover_bytes(&http, &c, &id, size).await {
+                Ok((bytes, ct)) => base(StatusCode::OK)
+                    .header("Content-Type", ct)
+                    .header("Cache-Control", "max-age=86400")
+                    .header("Content-Length", bytes.len().to_string())
+                    .body(Cow::Owned(if head { Vec::new() } else { bytes }))
+                    .unwrap(),
+                Err(e) => fail(StatusCode::NOT_FOUND, e),
+            }
+        }
+        _ => fail(StatusCode::NOT_FOUND, "Route inconnue."),
+    }
+}
+
+async fn fetch_subsonic(http: Client, c: crate::subsonic::Conn, id: String, br: u32) -> Result<Arc<Vec<u8>>, String> {
+    let u = crate::subsonic::stream_url(&c, &id, Some(br))?;
+    let r = http.get(u).timeout(Duration::from_secs(900)).send().await.map_err(|e| format!("Transcodage impossible : {e}"))?;
+    if !r.status().is_success() {
+        return Err(format!("Le serveur Subsonic a répondu {}", r.status()));
+    }
+    let ct = r.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let bytes = r.bytes().await.map_err(|e| e.to_string())?;
+    if ct.contains("json") || ct.contains("xml") {
+        return Err(crate::subsonic::parse_response(&bytes).err().map(|f| f.msg).unwrap_or_else(|| "Flux refusé par le serveur.".into()));
+    }
+    Ok(Arc::new(bytes.to_vec()))
 }
 
 /// Sert une plage (bornée à CHUNK) d'un tampon complet en mémoire.

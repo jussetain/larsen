@@ -1,6 +1,6 @@
 # Larsen
 
-Un lecteur de musique pour **Plex**, rapide et soigné, pour Windows et Linux.
+Un lecteur de musique pour **Plex** et **Subsonic / OpenSubsonic** (Navidrome, Gonic, Airsonic…), rapide et soigné, pour Windows et Linux.
 Tauri 2 (Rust) + interface web légère, sans Electron.
 
 ## Télécharger
@@ -12,12 +12,13 @@ Les versions prêtes à installer sont dans les [Releases](../../releases) :
 
 ## Fonctions
 
-- Connexion à Plex par le navigateur, choix du serveur, connexion locale / distante / relais
+- Sources : Plex (connexion par le navigateur, choix du serveur, connexion locale / distante / relais) et/ou serveurs Subsonic / OpenSubsonic (jeton salé ou clé d'API ; mots de passe dans le trousseau du système)
+- Sur les titres Subsonic, seulement les fonctions natives de l'API : listes d'albums, recherche, titres similaires, meilleurs titres, favoris, notes, playlists, paroles (songLyrics), ReplayGain
 - Lecture sans blanc, fondu enchaîné (« fondus intelligents »), nivellement du volume via l'analyse Plex, égaliseur 10 bandes
 - Ambiance aux couleurs de la pochette, écran « En lecture » avec paroles synchronisées, visualiseur, onde sonore
 - Radios et stations Plex, titres soniquement proches, notes et titres aimés, exploration par genre / style / ambiance / décennie
 - Playlists (création, ajout, réordonnancement), file d'attente modifiable, minuteur de sommeil
-- Bibliothèque commune (optionnelle) : recherche, mix et lecture sur plusieurs serveurs Plex, index local facultatif
+- Bibliothèque commune (optionnelle) : recherche, mix et lecture sur plusieurs serveurs Plex et sources Subsonic, dédoublonnage (MusicBrainz, sinon texte), index local facultatif
 - Paroles de secours via [LRCLIB](https://lrclib.net) (optionnel, désactivé par défaut)
 - Intégration système : contrôles multimédia, zone de notification, mini-lecteur, raccourcis globaux, lancement au démarrage
 

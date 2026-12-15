@@ -60,6 +60,7 @@
   const PRIVATE = /^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|localhost$|\[?::1\]?$|\[?f[cd])/i;
   function connKind(s = S.server) {
     if (!s) return '';
+    if (s.kind === 'subsonic') return S.servers[s.machine_id]?.local ? 'local' : 'remote';
     if (s.kind && s.kind !== 'manual') return s.kind;
     let host = '';
     try { host = new URL(s.uri).hostname; } catch { return 'remote'; }
@@ -485,7 +486,7 @@
     stream: () => {
       const st = E.state();
       if (!P.cur) return 'Rien en lecture.';
-      return st.transcoding ? `Titre en cours : transcodé par Plex en MP3 ${st.bitrate || 320} kbit/s` : 'Titre en cours : fichier original';
+      return st.transcoding ? `Titre en cours : transcodé par ${isSub(P.cur) ? 'le serveur Subsonic' : 'Plex'} en MP3 ${st.bitrate || 320} kbit/s` : 'Titre en cours : fichier original';
     },
     sinkNote: () => {
       if (!E.canSink) return 'Ce moteur web ne permet pas de choisir la sortie : le son part vers la sortie par défaut de Windows.';
@@ -621,7 +622,7 @@
   const SECTIONS = [
     ['lecture', 'Lecture', 'play'], ['apparence', 'Apparence', 'palette'], ['bibliotheque', 'Bibliothèque', 'disc'],
     ...(window.OndeMulti ? [['commune', 'Bibliothèque commune', 'users']] : []),
-    ['systeme', 'Système', 'monitor'], ['integrations', 'Intégrations', 'plug'], ['compte', 'Compte et serveur', 'server'],
+    ['systeme', 'Système', 'monitor'], ['integrations', 'Intégrations', 'plug'], ['sources', 'Sources', 'server'],
     ['raccourcis', 'Raccourcis', 'keyboard'], ['apropos', 'À propos', 'info'],
   ];
   const fmtHz = (f) => (f >= 1000 ? `${f / 1000}k` : String(f));
@@ -653,7 +654,7 @@
         ${row('sweetFades', 'Fondus intelligents', 'Pas de fondu entre deux titres consécutifs d’un même album.', sw('sweetFades', 'Fondus intelligents'), { sub: true })}
         ${row('stopAfter', 'Arrêter après ce titre', '<span data-live="stopAfter"></span>', sw('stopAfter', 'Arrêter après ce titre'))}
         ${group('Volume')}
-        ${row('leveling', 'Nivellement du volume', 'Utilise l’analyse sonore de Plex (façon ReplayGain). « Auto » : niveau de l’album quand ses titres se suivent, sinon niveau du titre. Les titres non analysés sont baissés de 6 dB.',
+        ${row('leveling', 'Nivellement du volume', 'Utilise l’analyse sonore de Plex, ou le ReplayGain que fournit un serveur OpenSubsonic. « Auto » : niveau de l’album quand ses titres se suivent, sinon niveau du titre. Les titres sans analyse sont baissés de 6 dB.',
           seg('leveling', [['off', 'Désactivé'], ['auto', 'Auto'], ['track', 'Titre'], ['album', 'Album']], 'Nivellement du volume'))}
         ${row('preamp', 'Pré-amplification', 'Ajoutée au gain de nivellement, sans jamais dépasser le pic du titre (pas de saturation). Double-clic : 0 dB.', `${rng('preamp', 'Pré-amplification', { bipolar: true })}${out('preamp')}`, { block: true, sub: true })}
         ${group('Égaliseur')}
@@ -666,7 +667,7 @@
         ${group('Sortie et qualité')}
         ${row('sink', 'Sortie audio', '<span data-live="sinkNote"></span>', `${sel('sink', [], 'Sortie audio')}`)}
         <div class="set-inline" data-row="sink">${!OUT.labels ? btn('sink-labels', 'Afficher toutes les sorties', 'sliders', 'sm') : ''}</div>
-        ${row('qualityLocal', 'Qualité en réseau local', 'Original : le fichier tel quel (FLAC, ALAC…). Sinon Plex transcode en MP3 au débit choisi.', sel('qualityLocal', QLAB, 'Qualité en réseau local'))}
+        ${row('qualityLocal', 'Qualité en réseau local', 'Original : le fichier tel quel (FLAC, ALAC…). Sinon le serveur (Plex ou Subsonic) transcode en MP3 au débit choisi.', sel('qualityLocal', QLAB, 'Qualité en réseau local'))}
         ${row('qualityRemote', 'Qualité en connexion distante', 'Utilisée quand le serveur est joint par Internet ou par relais : un débit plus faible évite les coupures.', sel('qualityRemote', QLAB, 'Qualité en connexion distante'))}
         <p class="set-note"><span data-live="conn"></span></p>
         <p class="set-note set-faint" data-live="stream"></p>
@@ -674,7 +675,7 @@
         ${row('resume', 'Reprendre là où je m’étais arrêté', 'Restaure la file d’attente et la position dans le titre au lancement de Larsen.', sw('resume', 'Reprendre là où je m’étais arrêté'))}
         ${row('autoplay', 'Relancer la lecture automatiquement', 'Sinon, la lecture reste en pause jusqu’à ce que tu appuies sur lecture.', sw('autoplay', 'Relancer la lecture automatiquement'), { sub: true })}
         ${group('Paroles')}
-        ${row('lrclib', 'Compléter les paroles avec LRCLIB', 'Quand Plex n’a pas de paroles pour un titre, ou seulement du texte non synchronisé, Larsen les cherche sur <a data-set="url" data-url="https://lrclib.net/" tabindex="0">LRCLIB</a>, une base communautaire gratuite. LRCLIB reçoit alors l’artiste, le titre, l’album et la durée du morceau, ainsi que ton adresse IP. Les résultats sont gardés en cache sur ce PC.', sw('lrclib', 'Compléter les paroles avec LRCLIB'))}
+        ${row('lrclib', 'Compléter les paroles avec LRCLIB', 'Quand le serveur (Plex ou Subsonic) n’a pas de paroles pour un titre, ou seulement du texte non synchronisé, Larsen les cherche sur <a data-set="url" data-url="https://lrclib.net/" tabindex="0">LRCLIB</a>, une base communautaire gratuite. LRCLIB reçoit alors l’artiste, le titre, l’album et la durée du morceau, ainsi que ton adresse IP. Les résultats sont gardés en cache sur ce PC.', sw('lrclib', 'Compléter les paroles avec LRCLIB'))}
       </section>
 
       <section class="set-sec" id="set-apparence" aria-labelledby="h-apparence">
@@ -726,20 +727,11 @@
         <div class="lf" data-live="lastfm"></div>
       </section>
 
-      <section class="set-sec" id="set-compte" aria-labelledby="h-compte">
-        <h2 id="h-compte">Compte et serveur</h2>
-        <div class="srv-card">
-          <div class="srv-name"><span class="kicker">Serveur</span><b>${esc(S.server?.name || '—')}</b></div>
-          <dl class="srv-dl">
-            <dt>Connexion</dt><dd data-live="conn"></dd>
-            <dt>Adresse</dt><dd><code class="sel-text">${esc(S.server?.uri || '')}</code></dd>
-            <dt>Bibliothèque</dt><dd>${esc(S.section?.title || '')}</dd>
-            <dt>Temps de réponse</dt><dd><span id="pingOut" class="set-faint">—</span> ${btn('ping', 'Tester', 'clock', 'sm ghost')}</dd>
-          </dl>
-          <div class="set-actions">${btn('change-server', S.hasAccount ? 'Changer de serveur' : 'Connexion manuelle', 'server')}${btn('logout', 'Se déconnecter', 'logout')}</div>
-        </div>
+      <section class="set-sec" id="set-sources" aria-labelledby="h-sources">
+        <h2 id="h-sources">Sources</h2>
+        ${window.OndeSources?.settingsSection() || ''}
         ${group('Données')}
-        ${row(null, 'Analyser la bibliothèque', 'Demande au serveur Plex de rechercher les fichiers ajoutés ou modifiés dans « ' + esc(S.section?.title || '') + ' ».', btn('scan-library', 'Analyser', 'refresh', 'sm'))}
+        ${browsingSub() ? '' : row(null, 'Analyser la bibliothèque', 'Demande au serveur Plex de rechercher les fichiers ajoutés ou modifiés dans « ' + esc(S.section?.title || '') + ' ».', btn('scan-library', 'Analyser', 'refresh', 'sm'))}
         ${row(null, 'Actualiser l’affichage', 'Recharge les listes depuis le serveur sans attendre l’expiration du cache.', btn('reload-ui', 'Actualiser', 'refresh', 'sm'))}
         ${row(null, 'Vider les caches', 'Réponses du serveur, couleurs des pochettes et flux transcodés gardés en mémoire.', btn('clear-cache', 'Vider', 'trash', 'sm'))}
       </section>
@@ -753,7 +745,7 @@
       <section class="set-sec" id="set-apropos" aria-labelledby="h-apropos">
         <h2 id="h-apropos">À propos</h2>
         <div class="about"><span class="logo-mark big"></span>
-          <div><b class="about-name">Larsen</b><p class="set-faint">Un lecteur de musique pour Plex, beau et rapide.</p>
+          <div><b class="about-name">Larsen</b><p class="set-faint">Un lecteur de musique pour Plex et Subsonic, beau et rapide.</p>
             <p class="about-v" data-live="version"></p></div></div>
         <div class="set-actions">
           ${btn('url', 'Plex', 'link').replace('data-set="url"', 'data-set="url" data-url="https://www.plex.tv/"')}

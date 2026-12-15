@@ -43,16 +43,22 @@
       S.servers[s.machine_id] = { ...s, offlineAt: s.status === 'offline' ? Date.now() : 0 };
     }
   }
+  /* Sources Subsonic (subsonic.js) : toujours listées, avec ou sans Plex ni compte Plex. */
+  const subEntries = () => window.OndeSub?.libEntries() || [];
+  const ALL = () => [...LIST.filter((s) => !isSubSrv(s.machine_id)), ...subEntries()];
+  // Serveur maison Plex sans compte plex.tv (connexion manuelle) : pas de découverte des serveurs d'amis.
+  const homeOnly = () => (S.server && !isSubSrv(S.home) ? [{ machine_id: S.home, name: S.server.name, owned: true, home: true, status: 'online', kind: S.server.kind,
+    latency_ms: 0, error: '', libraries: S.sections.map((s) => ({ key: String(s.key), title: s.title })) }] : []);
   async function load(refresh = false) {
     if (!CFG.enabled) return LIST;
     if (loading) return loading;
     loading = (async () => {
       try {
-        absorb(await invoke('multi_servers', { refresh }));
+        absorb(S.hasAccount && !isSubSrv(S.home) ? await invoke('multi_servers', { refresh }) : homeOnly());
         loadErr = ''; loadedAt = Date.now();
-        // Première activation : toutes les bibliothèques des amis sont cochées.
+        // Première activation : toutes les bibliothèques (amis, sources Subsonic) sont cochées.
         if (!CFG.libraries.length) {
-          const all = LIST.flatMap((s) => s.libraries.map((l) => libId(s.machine_id, l.key)));
+          const all = ALL().flatMap((s) => s.libraries.map((l) => libId(s.machine_id, l.key)));
           if (all.length) await setCfg({ libraries: all });
         }
       } catch (e) { loadErr = String(e); }
@@ -78,7 +84,8 @@
   function selectedLibs() {
     const hs = homeSection();
     const out = hs ? [{ srv: S.home, key: String(hs.key), title: hs.title, name: S.server?.name || '' }] : [];
-    for (const s of LIST) {
+    if (!CFG.enabled) return out;
+    for (const s of ALL()) {
       for (const l of s.libraries) {
         if (s.home && String(l.key) === String(hs?.key)) continue;
         if (CFG.libraries.includes(libId(s.machine_id, l.key))) out.push({ srv: s.home ? S.home : s.machine_id, key: String(l.key), title: l.title, name: s.name });
@@ -88,7 +95,7 @@
   }
   const active = () => CFG.enabled && selectedLibs().length > 1;
   function sectionFor(srv) {
-    const s = LIST.find((x) => x.machine_id === srv);
+    const s = ALL().find((x) => x.machine_id === srv);
     if (!s) return null;
     const l = s.libraries.find((x) => CFG.libraries.includes(libId(srv, x.key))) || s.libraries[0];
     return l ? l.key : null;
@@ -98,21 +105,25 @@
      Clé globale : GUID Plex (plex://album/…, plex://artist/…, plex://track/…), identique d'un
      serveur à l'autre. Sinon : artiste / album / titre normalisés (+ durée à ±2 s pour un titre). */
   const plexGuid = (m) => (typeof m.guid === 'string' && m.guid.startsWith('plex://') ? m.guid : null);
+  // Identifiant MusicBrainz : Guid[] de Plex (includeGuids=1) ou guid « mbid://… » des éléments Subsonic.
+  const mbOf = (m) => m._mbid || (Array.isArray(m.Guid) && m.Guid.map((g) => String(g.id || '')).find((g) => g.startsWith('mbid://'))?.slice(7))
+    || (typeof m.guid === 'string' && m.guid.startsWith('mbid://') ? m.guid.slice(7) : null) || null;
   function textKey(type, m) {
     if (type === 'artist') return norm(m.title);
     if (type === 'album') return `${norm(m.parentTitle)}|${norm(m.title)}`;
     return `${norm(m.grandparentTitle || m.originalTitle)}|${norm(m.parentTitle)}|${norm(m.title)}`;
   }
   function merger(type) {
-    const groups = [], byGuid = new Map(), byText = new Map();
+    const groups = [], byGuid = new Map(), byMb = new Map(), byText = new Map();
     return {
       add(m, rank, order) {
-        const g0 = plexGuid(m), tk = textKey(type, m);
-        let g = (g0 && byGuid.get(g0)) || null;
+        const g0 = plexGuid(m), mb = mbOf(m), tk = textKey(type, m);
+        let g = (g0 && byGuid.get(g0)) || (mb && byMb.get(mb)) || null;
         if (!g) {
           const cands = byText.get(tk) || [];
-          // Repli texte seulement si l'un des deux n'a pas de GUID Plex (deux GUID différents = deux œuvres).
-          g = cands.find((c) => (!g0 || !plexGuid(c.alts[0])) && (type !== 'track' || Math.abs((c.alts[0].duration || 0) - (m.duration || 0)) <= 2000)) || null;
+          // Repli texte seulement si les identifiants ne se contredisent pas (deux GUID Plex ou deux MBID différents = deux œuvres).
+          g = cands.find((c) => (!g0 || !plexGuid(c.alts[0])) && !(mb && c.alts.some((x) => mbOf(x) && mbOf(x) !== mb))
+            && (type !== 'track' || Math.abs((c.alts[0].duration || 0) - (m.duration || 0)) <= 2000)) || null;
         }
         if (!g) { g = { alts: [], rank, order }; groups.push(g); }
         // Un même serveur ne compte qu'une fois par groupe.
@@ -120,6 +131,7 @@
         g.alts.push(m);
         g.rank = Math.min(g.rank, rank);
         if (g0) byGuid.set(g0, g);
+        if (mb) byMb.set(mb, g);
         if (!byText.has(tk)) byText.set(tk, []);
         if (!byText.get(tk).includes(g)) byText.get(tk).push(g);
       },
@@ -146,7 +158,16 @@
     const snap = () => ({ artists: M.artist.list(), albums: M.album.list(), tracks: M.track.list(), pending });
     await Promise.all(libs.map(async (l) => {
       try {
-        const mc = await within(api(`/hubs/search?query=${enc(q)}&limit=${limit}&sectionId=${enc(l.key)}`, { ttl: MIN, srv: l.srv }), SEARCH_TIMEOUT);
+        if (isSubSrv(l.srv)) {
+          // Source Subsonic : search3 (artistes, albums, titres) dans le dossier choisi.
+          const r = await within(OndeSub.searchLib(l.srv, q, limit, l.key), SEARCH_TIMEOUT);
+          const o = order++;
+          for (const [type, list] of [['artist', r.artists], ['album', r.albums], ['track', r.tracks]]) list.forEach((m, i) => M[type].add(m, i, o));
+          pending--;
+          if (pending > 0) onPartial?.(snap());
+          return;
+        }
+        const mc = await within(api(`/hubs/search?query=${enc(q)}&limit=${limit}&sectionId=${enc(l.key)}&includeGuids=1`, { ttl: MIN, srv: l.srv }), SEARCH_TIMEOUT);
         const o = order++;
         for (const h of mc.Hub || []) {
           const type = h.type;
@@ -167,6 +188,7 @@
   async function libSize(l) {
     const k = libId(l.srv, l.key), hit = SIZES.get(k);
     if (hit && Date.now() - hit.t < 10 * MIN) return hit.n;
+    if (isSubSrv(l.srv)) return OndeSub.libSize(l.srv);
     try {
       const mc = await within(api(`/library/sections/${enc(l.key)}/all?type=10&X-Plex-Container-Start=0&X-Plex-Container-Size=0`, { srv: l.srv }), 5000);
       const n = +(mc.totalSize ?? mc.size ?? 0) || 0;
@@ -181,6 +203,7 @@
     if (!total) return [];
     const got = await Promise.all(libs.map((l, i) => {
       const k = sizes[i] ? Math.max(1, Math.round((n * sizes[i]) / total)) : 0;
+      if (k && isSubSrv(l.srv)) return within(OndeSub.random(l.srv, k, { folder: l.key }), 8000).catch(() => []); // getRandomSongs
       return k ? within(api(`/library/sections/${enc(l.key)}/all?type=10&sort=random&X-Plex-Container-Start=0&X-Plex-Container-Size=${k}`, { srv: l.srv }), 8000).then(items).catch(() => []) : [];
     }));
     return shuffled(dedupe('track', got.flat())).slice(0, n);
@@ -223,7 +246,7 @@
     // les signale « ignorées » et garde leurs anciennes données au lieu de les effacer.
     for (const id of CFG.libraries) {
       const [srv, key] = [id.slice(0, id.lastIndexOf('/')), id.slice(id.lastIndexOf('/') + 1)];
-      const s = LIST.find((x) => x.machine_id === srv);
+      const s = ALL().find((x) => x.machine_id === srv);
       if (s && !s.home && !s.libraries.length && !out.some((l) => l.machine_id === srv && l.key === key)) out.push({ machine_id: srv, key, title: key, name: s.name });
     }
     return out;
@@ -245,7 +268,7 @@
         delete m.partKey; delete m.codec; delete m.bitrate;
       }
       delete m.srv; delete m.lib;
-      if (a.srv !== S.home) m._srv = a.srv;
+      if (a.srv !== S.home || isSubSrv(a.srv)) m._srv = a.srv;
       return m;
     });
     return list.length > 1 ? { ...pickSource({ _alts: list }), _alts: list } : list[0];
@@ -256,10 +279,12 @@
   }
 
   /* ── Sélecteur de bibliothèque (parcourir celle d'un ami à part) ── */
-  const friendLibs = () => LIST.filter((s) => !s.home && s.libraries.length);
+  // Autres bibliothèques du sélecteur : celles des amis (option activée) et les sources Subsonic (toujours).
+  const friendLibs = () => [...(CFG.enabled ? LIST.filter((s) => !s.home && !isSubSrv(s.machine_id) && s.libraries.length) : []),
+    ...subEntries().filter((s) => !s.home && s.libraries.length)];
   const baseRenderSections = window.renderSections;
   window.renderSections = function () {
-    if (!CFG.enabled || !friendLibs().length || !S.section) return baseRenderSections();
+    if (!friendLibs().length || !S.section) return baseRenderSections();
     const far = S.browse && S.browse !== S.home;
     if (merged) {
       $('#sectionPick').innerHTML = `<button class="sec-item on lib-switch" data-act="mc-switch" title="Changer de bibliothèque">${I.users}<span>Toutes les bibliothèques</span>${I.caret}</button>`;
@@ -281,12 +306,13 @@
       go(['albums', 'artists', 'tracks'].includes(here) ? here : 'albums');
       return;
     }
-    if (srv === S.home) {
+    if (srv === S.home || srv == null) {
+      srv = S.home;
       const sec = S.sections.find((s) => String(s.key) === String(key)) || homeSec || S.sections[0];
       S.browse = S.home; S.section = sec; homeSec = null;
       localStorage.setItem('onde.section', sec.key);
     } else {
-      const s = LIST.find((x) => x.machine_id === srv), l = s?.libraries.find((x) => String(x.key) === String(key));
+      const s = ALL().find((x) => x.machine_id === srv), l = s?.libraries.find((x) => String(x.key) === String(key)) || (key == null || key === 'all' ? s?.libraries[0] : null);
       if (!l) return;
       if (S.browse === S.home) homeSec = S.section;
       S.browse = srv; S.section = { key: String(l.key), title: l.title, type: 'artist' };
@@ -300,12 +326,12 @@
     const r = el.getBoundingClientRect();
     const entries = [];
     if (idxReady()) entries.push({ label: 'Toutes les bibliothèques', icon: 'users', on: merged, badge: 'index local', run: () => switchTo('*') }, '-');
-    entries.push({ head: `${S.server?.name || 'Mon serveur'} · à toi` },
+    entries.push({ head: `${S.server?.name || 'Mon serveur'}${isSubSrv(S.home) ? '' : ' · à toi'}` },
       ...S.sections.map((s) => ({ label: s.title, icon: 'disc', on: !merged && S.browse === S.home && s.key === S.section.key, run: () => switchTo(S.home, s.key) })));
     for (const s of friendLibs()) {
       const off = !srvUp(s.machine_id);
-      entries.push('-', { head: `${s.name}${off ? ' · hors ligne' : s.status === 'relay' ? ' · relais' : ''}` },
-        ...s.libraries.map((l) => ({ label: l.title, icon: 'users', disabled: off, on: !merged && S.browse === s.machine_id && String(l.key) === String(S.section.key), run: () => switchTo(s.machine_id, l.key) })));
+      entries.push('-', { head: `${s.name}${s.sub ? ' · Subsonic' : ''}${off ? ' · hors ligne' : s.status === 'relay' ? ' · relais' : ''}` },
+        ...s.libraries.map((l) => ({ label: l.title, icon: s.sub ? 'subsonic' : 'users', disabled: off, on: !merged && S.browse === s.machine_id && String(l.key) === String(S.section.key), run: () => switchTo(s.machine_id, l.key) })));
     }
     openMenu(r.left, r.bottom + 8, entries);
   };
@@ -331,11 +357,13 @@
     // Option coupée : les titres d'amis d'une ancienne file ne sont pas restaurés (aucune requête vers leurs serveurs).
     if (!CFG.enabled && S.server) {
       const k = `onde.queue.${S.server.machine_id}`;
+      // (Les titres des sources Subsonic restent : ce ne sont pas des serveurs d'amis.)
+      const friend = (t) => t._srv && t._srv !== S.home && !isSubSrv(t._srv);
       try {
         const s = JSON.parse(localStorage.getItem(k) || 'null');
-        if (s?.queue?.some((t) => t._srv && t._srv !== S.home)) {
+        if (s?.queue?.some(friend)) {
           const cur = s.queue[s.i];
-          s.queue = s.queue.filter((t) => !t._srv || t._srv === S.home);
+          s.queue = s.queue.filter((t) => !friend(t));
           const i = s.queue.indexOf(cur);
           s.i = i >= 0 ? i : 0;
           if (i < 0) s.pos = 0;
@@ -346,12 +374,13 @@
     return baseRestore.apply(this, a);
   };
   function purgeFar() {
-    // Retire de la file les titres des amis (option désactivée).
-    const n = P.queue.filter(isFar).length;
+    // Retire de la file les titres des amis (option désactivée) ; ceux des sources Subsonic restent.
+    const friend = (t) => isFar(t) && !isSub(t);
+    const n = P.queue.filter(friend).length;
     if (!n) return;
-    const cur = P.cur, curFar = isFar(cur);
-    P.queue = P.queue.filter((t) => !isFar(t));
-    P.original = P.original.filter((t) => !isFar(t));
+    const cur = P.cur, curFar = friend(cur);
+    P.queue = P.queue.filter((t) => !friend(t));
+    P.original = P.original.filter((t) => !friend(t));
     if (curFar) {
       OndeEngine.stop();
       P.i = Math.min(P.queue.length - 1, Math.max(0, P.i - 1));
@@ -384,7 +413,7 @@
   };
   const check = (on, attrs, label, dis = false) => `<button class="mc-check" role="checkbox" aria-checked="${on}" ${attrs}${dis ? ' disabled' : ''} aria-label="${esc(label)}">${I.check}</button>`;
   function serverCard(s) {
-    const st = S.servers[s.machine_id] || s;
+    const st = s.sub ? s : S.servers[s.machine_id] || s;
     const status = s.home ? s.status : (srvUp(s.machine_id) ? st.status : 'offline');
     const [dot, text] = (STATUS[status] || STATUS.offline)(st);
     const hs = homeSection();
@@ -396,7 +425,7 @@
         <span class="mc-lib-t">${esc(l.title)}</span>${locked ? '<span class="set-faint">toujours incluse</span>' : ''}</div>`;
     }).join('') || `<div class="mc-lib set-faint">${status === 'offline' ? 'Bibliothèques inconnues tant que le serveur est hors ligne.' : 'Aucune bibliothèque musicale.'}</div>`;
     return `<div class="mc-srv${status === 'offline' ? ' off' : ''}">
-      <div class="mc-head"><span class="set-dot ${dot}"></span><b>${esc(s.name)}</b><span class="set-faint">${s.home ? 'ton serveur' : s.owned ? 'à toi' : 'partagé par un ami'}</span>
+      <div class="mc-head"><span class="set-dot ${dot}"></span><b>${esc(s.name)}</b><span class="set-faint">${s.sub ? `source Subsonic${s.home ? ' · accueil' : ''}` : s.home ? 'ton serveur' : s.owned ? 'à toi' : 'partagé par un ami'}</span>
         <span class="mc-sp"></span><span class="mc-st" title="${esc(st.error || '')}">${esc(text)}</span>
         ${s.home ? '' : `<button class="btn-pill set-btn sm ghost" data-mc="test" data-srv="${esc(s.machine_id)}"${busy.has(s.machine_id) ? ' disabled' : ''}>${I.clock}${busy.has(s.machine_id) ? 'Test…' : 'Tester'}</button>`}</div>
       <div class="mc-libs">${libs}</div></div>`;
@@ -404,13 +433,14 @@
   const sw = (k, on, label) => `<button class="sw" role="switch" aria-checked="${on}" data-mc="${k}" aria-label="${esc(label)}"><i></i></button>`;
   const setRow = (title, hint, ctl, cls = '') => `<div class="set-row${cls}"><div class="set-lbl"><div class="set-t">${title}</div>${hint ? `<p>${hint}</p>` : ''}</div><div class="set-ctl">${ctl}</div></div>`;
   function body() {
-    let h = setRow('Réunir les bibliothèques', 'La recherche, le « Mix aléatoire », la radio de la bibliothèque et la file d’attente puisent dans toutes les bibliothèques cochées ci-dessous : la tienne et celles que des amis partagent avec toi. Désactivé : seulement ta bibliothèque, comme avant.',
+    let h = setRow('Réunir les bibliothèques', 'La recherche, le « Mix aléatoire », la radio de la bibliothèque et la file d’attente puisent dans toutes les bibliothèques cochées ci-dessous : les tiennes (Plex et sources Subsonic) et celles que des amis partagent avec toi. Désactivé : seulement la bibliothèque ouverte, comme avant.',
       sw('enabled', CFG.enabled, 'Réunir les bibliothèques'));
-    if (!CFG.enabled) return h + '<p class="set-note set-faint">Active l’option pour voir les bibliothèques musicales partagées avec ton compte Plex. Tant qu’elle est coupée, Larsen ne contacte pas les serveurs de tes amis.</p>';
-    if (!S.hasAccount) return h + '<p class="set-note set-faint">Nécessite une connexion avec un compte Plex (pas de connexion manuelle) : c’est plex.tv qui liste les serveurs partagés avec toi.</p>';
+    if (!CFG.enabled) return h + '<p class="set-note set-faint">Active l’option pour réunir tes sources et voir les bibliothèques musicales partagées avec ton compte Plex. Tant qu’elle est coupée, Larsen ne contacte pas les serveurs de tes amis.</p>';
+    const noFriends = !S.hasAccount && !isSubSrv(S.home) ? '<p class="set-note set-faint">Les bibliothèques de tes amis demandent une connexion avec un compte Plex (pas de connexion manuelle) : c’est plex.tv qui liste les serveurs partagés avec toi.</p>' : '';
     h += `<h3 class="set-group">Bibliothèques</h3><div class="mc-bar"><span class="set-faint">${loading ? 'Recherche des serveurs…' : loadErr ? esc(loadErr) : `${plural(selectedLibs().length, 'bibliothèque')} réunie${selectedLibs().length > 1 ? 's' : ''}`}</span>
       <button class="btn-pill set-btn sm" data-mc="refresh"${loading ? ' disabled' : ''}>${I.refresh || ''}Actualiser</button></div>`;
-    h += LIST.length ? LIST.map(serverCard).join('') : (loading ? '<div class="mc-wait"><div class="spinner"></div></div>' : '');
+    const all = ALL();
+    h += all.length ? all.map(serverCard).join('') + noFriends : (loading ? '<div class="mc-wait"><div class="spinner"></div></div>' : noFriends);
     h += idxBlock();
     h += '<h3 class="set-group">Confidentialité</h3>';
     h += setRow('Signaler mes écoutes aux serveurs de mes amis', 'Activé (comme toute appli Plex), tes amis voient ce que tu écoutes dans « Lecture en cours » de leur Plex et leurs compteurs d’écoutes avancent.',
@@ -514,6 +544,13 @@
     if (a === 'test') {
       const srv = b.dataset.srv;
       busy.add(srv); paint();
+      if (isSubSrv(srv)) {
+        await OndeSub.load(true);
+        const x = S.servers[srv] || {};
+        toast(x.status === 'online' ? `« ${x.name} » répond en ${x.latency_ms} ms` : `« ${x.name} » ne répond pas`);
+        busy.delete(srv); paint(); renderSections();
+        return;
+      }
       try {
         const r = await invoke('multi_test', { machineId: srv });
         const i = LIST.findIndex((x) => x.machine_id === srv);
@@ -527,7 +564,7 @@
 
   window.OndeMulti = {
     active, enabled: () => CFG.enabled, reportFriends: () => CFG.report,
-    search, mix, dedupe, sectionFor, markOffline, load, settingsSection,
+    search, mix, dedupe, sectionFor, markOffline, load, settingsSection, switchTo, paint,
     merged: () => merged && idxReady(), indexPage, indexDate: () => IDX?.last_sync || 0,
     libCount: () => selectedLibs().length, selected: selectedLibs,
   };

@@ -96,16 +96,23 @@
   const CHUNK = 150; // URL raisonnable même pour une longue file
   const chunks = (a) => { const out = []; for (let i = 0; i < a.length; i += CHUNK) out.push(a.slice(i, i + CHUNK)); return out; };
   const dropCache = () => { for (const k of [...cache.keys()]) if (k.startsWith('/playlists')) cache.delete(k); };
-  // Playlists : celles du serveur maison. Plex ne mélange pas les serveurs dans une playlist (bibliothèque commune).
-  const listPlaylists = async () => items(await api('/playlists?playlistType=audio', { ttl: MIN, srv: S.home }));
-  const FAR_TIP = 'Une playlist Plex ne peut pas mélanger plusieurs serveurs : ce titre vient de la bibliothèque d’un ami.';
+  // Playlists : celles du serveur maison Plex, ou celles d'une source Subsonic pour ses propres titres.
+  // Une playlist ne mélange jamais deux serveurs (Plex comme Subsonic).
+  const listPlaylists = async (srv = S.home) => (isSubSrv(srv) ? OndeSub.playlists(srv) : items(await api('/playlists?playlistType=audio', { ttl: MIN, srv: S.home })));
+  const FAR_TIP = 'Une playlist ne peut pas mélanger plusieurs serveurs : ce titre vient de la bibliothèque d’un ami.';
+  const MIX_TIP = 'Une playlist ne peut pas mélanger plusieurs serveurs : la sélection vient de plusieurs sources.';
   const keysOf = (tracks) => tracks.map((t) => String(t.ratingKey)).filter(Boolean);
+  // Serveur où ranger une playlist de ces éléments : leur source Subsonic, ou le serveur Plex maison (null : impossible).
+  const targetOf = (m) => (isSub(m) ? m._srv : isFar(m) ? null : S.home);
+  const targetAll = (list) => { const t = [...new Set(list.map(targetOf))]; return t.length === 1 ? t[0] : null; };
 
-  async function addKeys(id, keys) {
+  async function addKeys(id, keys, srv = S.home) {
+    if (isSubSrv(srv)) return OndeSub.PL.add(srv, id, keys);
     for (const c of chunks(keys)) await send('PUT', `/playlists/${id}/items?uri=${enc(uriFor(c))}`);
     dropCache();
   }
-  async function createPlaylist(title, keys) {
+  async function createPlaylist(title, keys, srv = S.home) {
+    if (isSubSrv(srv)) return OndeSub.PL.create(srv, title, keys);
     const [first, ...rest] = chunks(keys);
     const mc = (await send('POST', `/playlists?type=audio&title=${enc(title)}&smart=0&uri=${enc(uriFor(first))}`))?.MediaContainer || {};
     const p = items(mc)[0];
@@ -128,18 +135,20 @@
     try {
       const tracks = await getTracks();
       if (!tracks?.length) return toast('Rien à ajouter');
-      await addKeys(p.ratingKey, keysOf(tracks));
+      if (targetAll(tracks) !== srvOf(p)) return toast(MIX_TIP);
+      await addKeys(p.ratingKey, keysOf(tracks), srvOf(p));
       toast(tracks.length > 1 ? `${tracks.length} titres ajoutés à « ${p.title} »` : `« ${tracks[0].title} » ajouté à « ${p.title} »`);
       refreshView(viewing(p.ratingKey));
     } catch (e) { toast(`Ajout impossible : ${e}`); }
   }
-  async function newPlaylistFrom(getTracks, { suggested = '', text = '' } = {}) {
-    const name = await dialog({ title: 'Nouvelle playlist', text, input: { value: suggested, placeholder: 'Nom de la playlist' }, ok: 'Créer' });
+  async function newPlaylistFrom(getTracks, { suggested = '', text = '', srv = S.home } = {}) {
+    const name = await dialog({ title: 'Nouvelle playlist', text: isSubSrv(srv) && srv !== S.home ? `${text ? `${text} · ` : ''}sur « ${srvName(srv)} »` : text, input: { value: suggested, placeholder: 'Nom de la playlist' }, ok: 'Créer' });
     if (!name) return;
     try {
       const tracks = await getTracks();
       if (!tracks?.length) return toast('Rien à ajouter');
-      const p = await createPlaylist(name, keysOf(tracks));
+      if (targetAll(tracks) !== srv) return toast(MIX_TIP);
+      const p = await createPlaylist(name, keysOf(tracks), srv);
       toast(`Playlist « ${name} » créée · ${plural(tracks.length, 'titre')}`);
       refreshView(viewing(p.ratingKey));
     } catch (e) { toast(`Création impossible : ${e}`); }
@@ -147,7 +156,7 @@
   async function renamePlaylist(p) {
     const name = await dialog({ title: 'Renommer la playlist', input: { value: p.title, placeholder: 'Nom de la playlist' }, ok: 'Renommer' });
     if (!name || name === p.title) return;
-    try { await send('PUT', `/playlists/${p.ratingKey}?title=${enc(name)}`); } catch (e) { return toast(`Renommage impossible : ${e}`); }
+    try { if (isSub(p)) await OndeSub.PL.rename(p._srv, p.ratingKey, name); else await send('PUT', `/playlists/${p.ratingKey}?title=${enc(name)}`); } catch (e) { return toast(`Renommage impossible : ${e}`); }
     p.title = name;
     dropCache();
     toast('Playlist renommée');
@@ -156,10 +165,10 @@
   async function deletePlaylist(p) {
     const ok = await dialog({
       title: `Supprimer « ${p.title} » ?`, ok: 'Supprimer', danger: true,
-      text: 'La playlist sera supprimée de ton serveur Plex, pour tous tes appareils. Les titres eux-mêmes restent dans ta bibliothèque.',
+      text: `La playlist sera supprimée de ${isSub(p) ? `« ${srvName(p._srv)} »` : 'ton serveur Plex'}, pour tous tes appareils. Les titres eux-mêmes restent dans ta bibliothèque.`,
     });
     if (!ok) return;
-    try { await send('DELETE', `/playlists/${p.ratingKey}`); } catch (e) { return toast(`Suppression impossible : ${e}`); }
+    try { if (isSub(p)) await OndeSub.PL.del(p._srv, p.ratingKey); else await send('DELETE', `/playlists/${p.ratingKey}`); } catch (e) { return toast(`Suppression impossible : ${e}`); }
     dropCache();
     ITEMS.delete(String(p.ratingKey));
     toast(`Playlist « ${p.title} » supprimée`);
@@ -173,12 +182,14 @@
 
   // Entrée de menu « Ajouter à la playlist › » (sous-menu chargé à la demande).
   function playlistEntry(getTracks, opts = {}) {
-    if (opts.far) return { label: 'Ajouter à la playlist', icon: 'playlist', disabled: true, title: FAR_TIP };
+    if (opts.far || opts.srv === null) return { label: 'Ajouter à la playlist', icon: 'playlist', disabled: true, title: opts.mixed ? MIX_TIP : FAR_TIP };
+    const srv = opts.srv || S.home;
+    opts = { ...opts, srv };
     return {
-      label: 'Ajouter à la playlist', icon: 'playlist',
+      label: 'Ajouter à la playlist', icon: 'playlist', badge: isSubSrv(srv) && srv !== S.home ? srvName(srv) : '',
       sub: async () => {
         let list = [];
-        try { list = (await listPlaylists()).filter((p) => !isSmart(p) && String(p.ratingKey) !== unref(opts.exclude).rk); } catch { /* hors ligne : on peut quand même créer */ }
+        try { list = (await listPlaylists(srv)).filter((p) => !isSmart(p) && String(p.ratingKey) !== unref(opts.exclude).rk); } catch { /* hors ligne : on peut quand même créer */ }
         return [{ label: 'Nouvelle playlist…', icon: 'plus', run: () => newPlaylistFrom(getTracks, opts) },
           ...(list.length ? ['-'] : []),
           ...list.map((p) => ({ label: p.title, icon: 'playlist', run: () => addTo(p, getTracks) }))];
@@ -205,6 +216,12 @@
     const ids = tracks.map((t) => t.playlistItemID).filter((x) => x != null).map(String);
     if (!ids.length) return toast('Impossible de retirer ce titre (identifiant de playlist manquant)');
     clearSel();
+    if (isSub(c.p)) {
+      // Subsonic : songIndexToRemove (positions dans la playlist), puis relecture de la playlist.
+      try { await OndeSub.PL.remove(c.p._srv, c.p.ratingKey, ids); } catch (e) { toast(`Retrait impossible : ${e}`); return refreshView(); }
+      toast(ids.length > 1 ? `${ids.length} titres retirés de « ${c.p.title} »` : `« ${tracks[0].title} » retiré de « ${c.p.title} »`);
+      return refreshView();
+    }
     try {
       for (const id of ids) await send('DELETE', `/playlists/${c.rk}/items/${id}`);
     } catch (e) { toast(`Retrait impossible : ${e}`); return refreshView(); }
@@ -223,6 +240,12 @@
     clearSel();
     syncRows(c);
     const after = to > 0 ? c.list[to - 1] : null;
+    if (isSub(c.p)) {
+      // Subsonic : createPlaylist avec playlistId remplace la liste des titres dans le nouvel ordre.
+      try { await OndeSub.PL.reorder(c.p._srv, c.p.ratingKey, keysOf(c.list)); c.list.forEach((x, i) => { x.playlistItemID = i; }); }
+      catch (e) { toast(`Déplacement impossible : ${e}`); refreshView(); }
+      return;
+    }
     try {
       await send('PUT', `/playlists/${c.rk}/items/${t.playlistItemID}/move${after ? `?after=${after.playlistItemID}` : ''}`);
       dropCache();
@@ -344,8 +367,10 @@
   }
   function saveQueueAsPlaylist() {
     if (!P.queue.length) return toast('La file d’attente est vide');
-    // Bibliothèque commune : seuls les titres du serveur maison peuvent entrer dans une playlist.
-    const tracks = P.queue.filter((t) => !isFar(t));
+    // Bibliothèque commune / sources : seuls les titres de la source d'accueil (ou, à défaut, de la source
+    // du titre en cours) peuvent entrer dans une playlist.
+    const target = P.queue.some((t) => targetOf(t) === S.home) ? S.home : targetOf(P.cur);
+    const tracks = target ? P.queue.filter((t) => targetOf(t) === target) : [];
     const skipped = P.queue.length - tracks.length;
     if (!tracks.length) return toast('Aucun titre de ta bibliothèque dans la file : une playlist ne peut pas mélanger les serveurs');
     const dur = tracks.reduce((s, t) => s + (t.duration || 0), 0);
@@ -353,6 +378,7 @@
     newPlaylistFrom(async () => tracks, {
       suggested: `File du ${d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' })}`,
       text: `À partir de la file d’attente · ${plural(tracks.length, 'titre')}, ${fmtLong(dur)}${skipped ? ` (${plural(skipped, 'titre')} d’autres serveurs ignoré${skipped > 1 ? 's' : ''})` : ''}`,
+      srv: target,
     });
   }
 
@@ -395,7 +421,7 @@
     if (i !== P.i) entries.push({ label: 'Lire maintenant', icon: 'play', run: () => jump(i) });
     if (i > P.i + 1) entries.push({ label: 'Lire ensuite', icon: 'playNext', run: () => moveQueue(i, P.i + 1) });
     if (i !== P.i) entries.push({ label: 'Retirer de la file', icon: 'x', run: () => removeWithUndo(i) });
-    entries.push(playlistEntry(async () => [t], { suggested: t.title, far: isFar(t) }), '-',
+    entries.push(playlistEntry(async () => [t], { suggested: t.title, srv: targetOf(t) }), '-',
       { label: 'Aller à l’album', icon: 'disc', run: () => { $('#np').classList.remove('open'); go('album', ref(t.parentRatingKey, t._srv)); } },
       { label: 'Aller à l’artiste', icon: 'user', run: () => { $('#np').classList.remove('open'); go('artist', ref(t.grandparentRatingKey, t._srv)); } });
     openMenu(e.clientX, e.clientY, entries);
@@ -461,11 +487,12 @@
   new MutationObserver(clearSel).observe(main, { childList: true });
 
   function selPlaylistMenu(anchor, tracks) {
-    if (tracks.some(isFar)) return toast('Une playlist ne peut pas mélanger plusieurs serveurs : la sélection contient des titres d’amis');
+    const srv = targetAll(tracks);
+    if (!srv) return toast(tracks.some((t) => !targetOf(t)) ? 'Une playlist ne peut pas mélanger plusieurs serveurs : la sélection contient des titres d’amis' : MIX_TIP);
     const r = anchor.getBoundingClientRect();
     const exclude = plContext(selRows()[0])?.rk;
     const get = async () => { clearSel(); return tracks; };
-    playlistEntry(get, { text: `${plural(tracks.length, 'titre')} sélectionné${tracks.length > 1 ? 's' : ''}`, exclude }).sub().then((entries) => {
+    playlistEntry(get, { text: `${plural(tracks.length, 'titre')} sélectionné${tracks.length > 1 ? 's' : ''}`, exclude, srv }).sub().then((entries) => {
       openMenu(r.left, r.top, entries);
       if (ctxEl) ctxEl.style.top = `${Math.max(8, r.top - ctxEl.offsetHeight - 10)}px`;
     });
@@ -491,7 +518,7 @@
       { label: `Lire les ${n}`, icon: 'play', run: () => { clearSel(); playTracks(tracks, 0); } },
       { label: 'Lire ensuite', icon: 'playNext', run: () => { clearSel(); playNext(tracks); } },
       { label: 'Ajouter à la file d’attente', icon: 'queue', run: () => { clearSel(); enqueue(tracks); } },
-      playlistEntry(async () => { clearSel(); return tracks; }, { text: `${n} sélectionnés`, exclude: c?.rk, far: tracks.some(isFar) }),
+      playlistEntry(async () => { clearSel(); return tracks; }, { text: `${n} sélectionnés`, exclude: c?.rk, srv: targetAll(tracks), mixed: new Set(tracks.map(targetOf)).size > 1 }),
     ];
     if (c) entries.push('-', { label: 'Retirer de la playlist', icon: 'trash', run: () => removeFromPlaylist(c, tracks) });
     openMenu(e.clientX, e.clientY, entries);
@@ -520,10 +547,12 @@
       after: (root) => {
         const p = ITEMS.get(String(rk)) || { ratingKey: rk };
         const smart = isSmart(p);
-        $('.album-head .actions', root)?.insertAdjacentHTML('beforeend',
+        if (!(isSub(p) && p.readonly)) $('.album-head .actions', root)?.insertAdjacentHTML('beforeend',
           `<button class="btn-pill icon-pill" data-act="pl-rename" data-id="${esc(rk)}" title="Renommer">${I.edit}</button>
            <button class="btn-pill icon-pill" data-act="pl-delete" data-id="${esc(rk)}" title="Supprimer la playlist">${I.trash}</button>`);
-        if (smart) $('.album-head .album-sub', root)?.insertAdjacentHTML('afterend', `<div class="chips"><span class="chip" title="Ses titres sont choisis par des règles dans Plex">${I.sparkle}Intelligente · lecture seule</span></div>`);
+        if (smart) $('.album-head .album-sub', root)?.insertAdjacentHTML('afterend', isSub(p)
+          ? `<div class="chips"><span class="chip" title="${p.owner ? `Playlist de ${esc(p.owner)}` : 'Playlist en lecture seule sur le serveur'}">Lecture seule</span></div>`
+          : `<div class="chips"><span class="chip" title="Ses titres sont choisis par des règles dans Plex">${I.sparkle}Intelligente · lecture seule</span></div>`);
         const box = $('.tracks', root);
         if (box) {
           box.dataset.pl = String(rk);
@@ -550,18 +579,19 @@
   });
 
   MENU_HOOKS.push((kind, item, el) => {
-    const rk = String(item.ratingKey), id = refOf(item), far = isFar(item);
+    const rk = String(item.ratingKey), id = refOf(item), srv = targetOf(item), far = !srv;
     if (kind === 'track') {
       const c = plContext(el);
-      const out = ['-', playlistEntry(async () => [item], { suggested: item.title, exclude: c?.rk, far })];
+      const out = ['-', playlistEntry(async () => [item], { suggested: item.title, exclude: c?.rk, srv })];
       if (c) out.push({ label: 'Retirer de la playlist', icon: 'trash', run: () => removeFromPlaylist(c, [item]) });
       return out;
     }
-    if (kind === 'album') return ['-', playlistEntry(() => albumTracks(id), { suggested: item.title || '', text: item.title ? `À partir de l’album « ${item.title} »` : '', far })];
-    if (kind === 'artist') return ['-', playlistEntry(() => artistTracks(id), { suggested: item.title || '', text: item.title ? `Tous les titres de ${item.title}` : '', far })];
+    if (kind === 'album') return ['-', playlistEntry(() => albumTracks(id), { suggested: item.title || '', text: item.title ? `À partir de l’album « ${item.title} »` : '', srv })];
+    if (kind === 'artist') return ['-', playlistEntry(() => artistTracks(id), { suggested: item.title || '', text: item.title ? `Tous les titres de ${item.title}` : '', srv })];
     if (kind === 'playlist') {
       if (far) return [];
-      return ['-', playlistEntry(() => playlistTracks(id), { suggested: item.title ? `${item.title} (copie)` : '', exclude: rk }),
+      if (isSub(item) && (ITEMS.get(id) || item).readonly) return ['-', playlistEntry(() => playlistTracks(id), { suggested: item.title ? `${item.title} (copie)` : '', exclude: rk, srv })];
+      return ['-', playlistEntry(() => playlistTracks(id), { suggested: item.title ? `${item.title} (copie)` : '', exclude: rk, srv }),
         { label: 'Renommer…', icon: 'edit', run: () => renamePlaylist(ITEMS.get(id) || item) },
         { label: 'Supprimer…', icon: 'trash', run: () => deletePlaylist(ITEMS.get(id) || item) }];
     }

@@ -81,6 +81,16 @@ const unref = (id) => { const s = String(id ?? ''), k = s.lastIndexOf('@'); retu
 const trackKey = (t) => (isFar(t) ? `${t.ratingKey}@${t._srv}` : String(t?.ratingKey)); // unique quel que soit le serveur parcouru
 const ctxSrv = () => S.view || S.browse || S.home;
 const srvConn = (srv) => (!srv || srv === S.home ? S.server : S.servers[srv]) || null;
+/* ── Sources Subsonic (ui/subsonic.js) ──
+   Identifiants « ss-… » : leurs éléments portent toujours `_srv` (même quand la source est la
+   source d'accueil) ; isPlex(m) dit si les fonctions propres à Plex s'appliquent à un élément. */
+const isSubSrv = (srv) => typeof srv === 'string' && srv.startsWith('ss-');
+const isSub = (m) => isSubSrv(srvOf(m));
+const isPlex = (m) => !isSub(m);
+const browsingSub = () => isSubSrv(S.browse || S.home);
+const streamBase = (() => { const c = window.__TAURI__?.core; return c?.convertFileSrc ? c.convertFileSrc('', 'plexstream') : 'plexstream://localhost/'; })();
+// Pochette Subsonic : par le proxy (identifiants ajoutés côté Rust, jamais dans l'URL de la page).
+const subCover = (id, size, srv) => (id ? `${streamBase}ss/${encodeURIComponent(srv)}/cover?id=${encodeURIComponent(id)}&size=${Math.min(1200, size || 300)}` : '');
 const srvName = (srv) => srvConn(srv)?.name || 'serveur';
 const srvBadge = (m) => (isFar(m) ? `<span class="srv-badge" title="Bibliothèque de ${esc(srvName(m._srv))}">${esc(srvName(m._srv))}</span>` : '');
 function tagSrv(node, srv) {
@@ -95,6 +105,7 @@ function tagSrv(node, srv) {
 const cache = new Map();
 async function api(path, { ttl = 0, srv } = {}) {
   srv = srv || ctxSrv();
+  if (isSubSrv(srv)) throw new Error('Fonction propre à Plex');
   const far = !!srv && srv !== S.home;
   const ck = far ? `${srv}|${path}` : path;
   if (ttl) {
@@ -108,18 +119,18 @@ async function api(path, { ttl = 0, srv } = {}) {
   return v;
 }
 /* Requête « brute » (PUT/POST…) vers le serveur d'un élément. */
-const sendOn = (srv, method, path) => (srv && srv !== S.home
+const sendOn = (srv, method, path) => (isSubSrv(srv) || isSubSrv(S.home && !srv ? S.home : '') ? Promise.reject(new Error('Fonction propre à Plex')) : srv && srv !== S.home
   ? invoke('plex_send_on', { machineId: srv, method, path })
   : invoke('plex_send', { method, path }));
 const MIN = 60_000;
 // Pochettes : servies par le serveur de l'élément, avec le jeton de CE serveur.
-const art = (thumb, size = 300, srv) => { const c = srvConn(srv || ctxSrv()); return thumb && c
+const art = (thumb, size = 300, srv) => { srv = srv || ctxSrv(); if (isSubSrv(srv)) return subCover(thumb, size, srv); const c = srvConn(srv); return thumb && c
   ? `${c.uri}/photo/:/transcode?width=${size}&height=${size}&minSize=1&upscale=1&url=${encodeURIComponent(thumb)}&X-Plex-Token=${c.token}`
   : ''; };
-const artWide = (thumb, srv) => { const c = srvConn(srv || ctxSrv()); return thumb && c
+const artWide = (thumb, srv) => { srv = srv || ctxSrv(); if (isSubSrv(srv)) return subCover(thumb, 1200, srv); const c = srvConn(srv); return thumb && c
   ? `${c.uri}/photo/:/transcode?width=1800&height=1000&minSize=1&upscale=1&url=${encodeURIComponent(thumb)}&X-Plex-Token=${c.token}`
   : ''; };
-const img = (thumb, size, ph = 'disc', srv) => `${thumb && srvConn(srv || ctxSrv()) ? `<img loading="lazy" decoding="async" src="${art(thumb, size, srv)}" alt="">` : ''}<span class="ph">${I[ph]}</span>`;
+const img = (thumb, size, ph = 'disc', srv) => `${thumb && (isSubSrv(srv || ctxSrv()) || srvConn(srv || ctxSrv())) ? `<img loading="lazy" decoding="async" src="${art(thumb, size, srv)}" alt="">` : ''}<span class="ph">${I[ph]}</span>`;
 const trackThumb = (t) => t?.parentThumb || t?.thumb || t?.grandparentThumb;
 const trackArtist = (t) => t?.originalTitle || t?.grandparentTitle || '';
 const items = (mc) => mc.Metadata || mc.Directory || [];
@@ -361,7 +372,9 @@ async function render() {
   // Serveur de la page : celui de l'élément affiché, sinon le serveur parcouru (api() s'y adresse par défaut).
   S.view = ROUTED.has(entry.name) && String(entry.arg ?? '').includes('@') ? unref(entry.arg).srv : null;
   let out;
-  try { out = await VIEWS[entry.name](entry.arg); }
+  // Page d'un élément Subsonic, ou bibliothèque Subsonic parcourue : vues natives (ui/subsonic.js).
+  const subView = window.OndeSub?.view(entry.name, entry.arg);
+  try { out = await (subView ? subView() : VIEWS[entry.name](entry.arg)); }
   catch (e) { out = { html: emptyState('Oups, ça n’a pas marché', String(e)) }; }
   clearTimeout(spin);
   if (seq !== renderSeq) return;
@@ -417,10 +430,13 @@ const VIEWS = {
   },
 
   async playlists() {
-    const list = remember(items(await api('/playlists?playlistType=audio', { ttl: MIN, srv: S.home })).filter((p) => !p.smart || p.leafCount));
+    const plex = isSubSrv(S.home) ? [] : remember(items(await api('/playlists?playlistType=audio', { ttl: MIN, srv: S.home })).filter((p) => !p.smart || p.leafCount));
+    // Sources Subsonic : leurs playlists (chacune reste propre à son serveur).
+    const subs = window.OndeSub ? await OndeSub.allPlaylists() : [];
+    const list = [...plex, ...remember(subs)];
     return {
       html: `<div class="page"><div class="page-head"><h1 class="page-title">Playlists<span class="count">${list.length}</span></h1></div>
-        ${list.length ? `<div class="grid">${list.map(playlistCard).join('')}</div>` : emptyState('Aucune playlist', 'Crée des playlists dans Plex, elles apparaîtront ici.')}</div>`,
+        ${list.length ? `<div class="grid">${list.map(playlistCard).join('')}</div>` : emptyState('Aucune playlist', 'Crée des playlists sur ton serveur, elles apparaîtront ici.')}</div>`,
     };
   },
 
@@ -484,17 +500,21 @@ const VIEWS = {
   },
 
   async playlist(id) {
-    const { rk } = unref(id);
-    const [meta, list] = await Promise.all([api(`/playlists/${rk}`), api(`/playlists/${rk}/items`)]);
-    const p = items(meta)[0] || {};
+    const { rk, srv: psrv } = unref(id);
+    let p, tracks;
+    if (isSubSrv(psrv)) ({ p, tracks } = await OndeSub.playlist(psrv, rk));
+    else {
+      const [meta, list] = await Promise.all([api(`/playlists/${rk}`), api(`/playlists/${rk}/items`)]);
+      p = items(meta)[0] || {};
+      tracks = items(list).filter((t) => t.type === 'track');
+    }
     ITEMS.set(String(id), p);
-    const tracks = items(list).filter((t) => t.type === 'track');
     const dur = tracks.reduce((s, t) => s + (t.duration || 0), 0);
     const thumb = p.composite || p.thumb;
     return {
       html: `<div class="page"><div class="page-tint"></div>
-        <div class="album-head"><div class="album-cover">${img(thumb, 520, 'playlist')}</div>
-          <div class="album-meta"><div class="kicker">Playlist</div><h1 class="album-title">${esc(p.title)}</h1>
+        <div class="album-head"><div class="album-cover">${img(thumb, 520, 'playlist', srvOf(p))}</div>
+          <div class="album-meta"><div class="kicker">Playlist${srvBadge(p)}</div><h1 class="album-title">${esc(p.title)}</h1>
             <div class="album-sub"><span>${plural(tracks.length, 'titre')}, ${fmtLong(dur)}</span></div>
             <div class="actions"><button class="btn-play-big" data-act="play-playlist" data-id="${id}">${I.play}</button>
               <button class="btn-pill" data-act="play-playlist" data-shuffle="1" data-id="${id}">${I.shuffle}Aléatoire</button></div></div></div>
@@ -519,9 +539,9 @@ const VIEWS = {
 };
 
 /* ── Récupération des pistes ── */
-const albumTracks = async (id) => { const { rk, srv } = unref(id); return items(await api(`/library/metadata/${rk}/children`, { srv })); };
-const artistTracks = async (id) => { const { rk, srv } = unref(id); return items(await api(`/library/metadata/${rk}/allLeaves`, { srv })); };
-const playlistTracks = async (id) => { const { rk, srv } = unref(id); return items(await api(`/playlists/${rk}/items`, { srv })).filter((t) => t.type === 'track'); };
+const albumTracks = async (id) => { const { rk, srv } = unref(id); if (isSubSrv(srv)) return OndeSub.albumTracks(srv, rk); return items(await api(`/library/metadata/${rk}/children`, { srv })); };
+const artistTracks = async (id) => { const { rk, srv } = unref(id); if (isSubSrv(srv)) return OndeSub.artistTracks(srv, rk); return items(await api(`/library/metadata/${rk}/allLeaves`, { srv })); };
+const playlistTracks = async (id) => { const { rk, srv } = unref(id); if (isSubSrv(srv)) return (await OndeSub.playlist(srv, rk)).tracks; return items(await api(`/playlists/${rk}/items`, { srv })).filter((t) => t.type === 'track'); };
 
 /* ───────────────────────── Lecteur ───────────────────────── */
 // Moteur audio (ui/audio-engine.js) : Web Audio, gapless, fondu enchaîné,
@@ -580,12 +600,14 @@ OndeEngine.setHooks({
   },
   // Flux d'un autre serveur : routé par le proxy (« /{machineId}/part… ») ; qualité « distante » sauf connexion locale.
   route: (t) => {
+    // Source Subsonic : « /ss/{id}/part|transcode » (stream, avec maxBitRate pour la qualité distante).
+    if (isSub(t)) { const c = S.servers[t._srv] || {}; return { prefix: `ss/${encodeURIComponent(t._srv)}/`, remote: !c.local, relay: false }; }
     if (!isFar(t)) return null;
     const kind = S.servers[t._srv]?.kind || 'remote';
     return { prefix: `${encodeURIComponent(t._srv)}/`, remote: kind !== 'local', relay: kind === 'relay' };
   },
   // Métadonnées complètes (nivellement) depuis le serveur du titre.
-  meta: (t) => api(`/library/metadata/${t.ratingKey}`, { srv: srvOf(t) }).then((mc) => mc.Metadata?.[0] || null),
+  meta: (t) => (isSub(t) ? OndeSub.song(t._srv, t.ratingKey) : api(`/library/metadata/${t.ratingKey}`, { srv: srvOf(t) }).then((mc) => mc.Metadata?.[0] || null)),
 });
 const duration = () => { const d = audio.duration; return isFinite(d) && d > 0 ? d : (P.cur?.duration || 0) / 1000; };
 
@@ -688,12 +710,15 @@ function removeAt(i) {
 
 /* Rapports à Plex (« En cours » dans Plex, compteur d'écoutes), envoyés au serveur du titre.
    Bibliothèque commune : rien vers les serveurs des amis si l'option « Signaler mes écoutes » est coupée. */
-const reportsTo = (t) => !isFar(t) || window.OndeMulti?.reportFriends() !== false;
-const getOn = (srv, path) => (srv && srv !== S.home ? invoke('plex_get_on', { machineId: srv, path }) : invoke('plex_get', { path }));
+const reportsTo = (t) => isSub(t) || !isFar(t) || window.OndeMulti?.reportFriends() !== false;
+const getOn = (srv, path) => (isSubSrv(srv || S.home) ? Promise.reject(new Error('Fonction propre à Plex'))
+  : srv && srv !== S.home ? invoke('plex_get_on', { machineId: srv, path }) : invoke('plex_get', { path }));
 function report(state) {
   const t = P.cur;
   if (!t) return;
   P.lastReport = Date.now();
+  // Subsonic : « en cours » = scrobble submission=false (une fois par titre).
+  if (isSub(t)) { if (state === 'playing') OndeSub.nowPlaying(t); return; }
   if (!reportsTo(t)) return;
   const q = `ratingKey=${t.ratingKey}&key=${encodeURIComponent(`/library/metadata/${t.ratingKey}`)}&state=${state}&time=${Math.round(audio.currentTime * 1000)}&duration=${t.duration || 0}&identifier=com.plexapp.plugins.library`;
   getOn(srvOf(t), `/:/timeline?${q}`).catch(() => {});
@@ -702,6 +727,7 @@ function scrobble() {
   const t = P.cur;
   if (!t || P.scrobbled) return;
   P.scrobbled = true;
+  if (isSub(t)) return OndeSub.scrobble(t);
   if (!reportsTo(t)) return;
   getOn(srvOf(t), `/:/scrobble?identifier=com.plexapp.plugins.library&key=${t.ratingKey}`).catch(() => {});
 }
@@ -725,8 +751,8 @@ audio.addEventListener('error', () => {
   const t = P.cur;
   if (!t || !P.wantPlay) return;
   if (isFar(t)) {
-    // Titre d'un ami : son serveur répond-il encore ? Sinon on saute ses titres (sans compter d'erreur).
-    getOn(t._srv, '/identity').then(() => {
+    // Titre d'un ami ou d'une source Subsonic : son serveur répond-il encore ? Sinon on saute ses titres (sans compter d'erreur).
+    (isSub(t) ? OndeSub.ping(t._srv) : getOn(t._srv, '/identity')).then(() => {
       P.errors++;
       toast(`Impossible de lire « ${t.title} »`);
       if (P.errors < 4 && nextIndex() >= 0) setTimeout(next, 600);
@@ -890,6 +916,13 @@ function saveQueue() {
 function restoreQueue() {
   try {
     const s = JSON.parse(localStorage.getItem(`onde.queue.${S.server.machine_id}`) || 'null');
+    // Titres d'une source Subsonic retirée ou désactivée depuis : non restaurés.
+    if (s?.queue?.some((t) => isSubSrv(t._srv) && !S.subIds?.includes(t._srv))) {
+      const cur = s.queue[s.i];
+      s.queue = s.queue.filter((t) => !isSubSrv(t._srv) || S.subIds?.includes(t._srv));
+      s.i = Math.max(0, s.queue.indexOf(cur));
+      if (!s.queue.includes(cur)) s.pos = 0;
+    }
     if (!s?.queue?.length) return;
     P.queue = s.queue; P.original = [...s.queue]; P.i = clamp(s.i, 0, s.queue.length - 1);
     P.shuffle = !!s.shuffle; P.repeat = s.repeat || 'off'; P.restorePos = s.pos || 0;
@@ -928,16 +961,19 @@ const ACTIONS = {
   'play-playlist': (el) => withTracks(playlistTracks(el.dataset.id), (t) => playTracks(t, 0, !!el.dataset.shuffle)),
   'enqueue-album': (el) => withTracks(albumTracks(el.dataset.id), enqueue),
   'play-track': (el) => playTracks(LISTS.get(el.dataset.list) || [], +el.dataset.i),
-  'mix': () => withTracks(window.OndeMulti?.active() ? OndeMulti.mix(150) : api(`/library/sections/${S.section.key}/all?type=10&sort=random&X-Plex-Container-Start=0&X-Plex-Container-Size=150`).then(items), (t) => playTracks(t, 0)),
+  'mix': () => withTracks(window.OndeMulti?.active() ? OndeMulti.mix(150)
+    : browsingSub() ? OndeSub.random(S.browse || S.home, 150, { folder: S.section?.key })
+      : api(`/library/sections/${S.section.key}/all?type=10&sort=random&X-Plex-Container-Start=0&X-Plex-Container-Size=150`).then(items), (t) => playTracks(t, 0)),
   'album-sort': (el) => { localStorage.setItem('onde.albumSort', el.dataset.sort); render(); },
   'shelf': (el) => { const row = el.closest('.shelf').querySelector('.shelf-row'); row.scrollBy({ left: +el.dataset.dir * row.clientWidth * 0.8, behavior: 'smooth' }); },
   'expand': (el) => el.classList.toggle('open'),
   'section': (el) => { S.section = S.sections.find((s) => s.key === el.dataset.key) || S.section; localStorage.setItem('onde.section', S.section.key); renderSections(); H.stack = []; H.i = -1; go('home'); },
   'server-menu': (el) => {
     const r = el.getBoundingClientRect();
-    const entries = [{ label: 'Réglages', icon: 'gear', run: () => go('settings') }];
-    if (S.hasAccount) entries.push({ label: 'Changer de serveur', icon: 'server', run: () => { pauseForAuth(); chooseServer(); } });
-    entries.push({ label: 'Se déconnecter', icon: 'logout', run: logout });
+    const entries = [{ label: 'Réglages', icon: 'gear', run: () => go('settings') }, { label: 'Sources', icon: 'server', run: () => go('settings', 'sources') }];
+    const plexHome = !isSubSrv(S.home);
+    if (S.hasAccount && plexHome) entries.push({ label: 'Changer de serveur', icon: 'server', run: () => { pauseForAuth(); chooseServer(); } });
+    if (plexHome) entries.push({ label: 'Se déconnecter de Plex', icon: 'logout', run: logout });
     entries.unshift({ label: S.server?.name || 'Serveur', icon: 'server', run: () => {} }, '-');
     openMenu(r.right + 12, r.bottom - 14 - entries.length * 36, entries);
   },
@@ -987,7 +1023,8 @@ document.addEventListener('contextmenu', (e) => {
     ];
     const m = ITEMS.get(id);
     if (kind === 'album' && m?.parentRatingKey) entries.push('-', { label: 'Aller à l’artiste', icon: 'user', run: () => go('artist', ref(m.parentRatingKey, m._srv)) });
-    openMenu(e.clientX, e.clientY, entries.concat(menuExtra(kind, m || { ratingKey: unref(id).rk, ...(unref(id).srv !== S.home ? { _srv: unref(id).srv } : {}) }, card)));
+    const u = unref(id);
+    openMenu(e.clientX, e.clientY, entries.concat(menuExtra(kind, m || { ratingKey: u.rk, ...(u.srv !== S.home || isSubSrv(u.srv) ? { _srv: u.srv } : {}) }, card)));
   }
 });
 
@@ -1042,9 +1079,16 @@ function showAuth(state, data) {
   clearInterval(pollTimer);
   const b = $('#authBody');
   const msg = typeof data === 'string' && data ? `<div class="auth-msg">${esc(data)}</div>` : '';
-  if (state === 'start') {
+  $('.auth .tag').textContent = 'Ta musique, enfin belle.';
+  if (state === 'welcome' && window.OndeSources) {
+    // Aucune source : Plex (connexion par le navigateur) ou Subsonic / OpenSubsonic.
+    OndeSources.welcome(b, msg);
+  } else if (state === 'subsonic' && window.OndeSources) {
+    OndeSources.subsonicForm(b, msg);
+  } else if (state === 'start' || state === 'welcome') {
     b.innerHTML = `${msg}<button class="btn-primary" data-auth="plex">Se connecter avec Plex</button>
-      <button class="link" data-auth="manual">Connexion manuelle (adresse + token)</button>`;
+      <button class="link" data-auth="manual">Connexion manuelle (adresse + token)</button>
+      ${window.OndeSources ? '<button class="link" data-auth="sources">Autres sources (Subsonic…)</button>' : ''}`;
   } else if (state === 'loading') {
     b.innerHTML = `<div class="auth-wait"><div class="spinner"></div><p>${esc(data || 'Un instant…')}</p></div>`;
   } else if (state === 'waiting') {
@@ -1075,7 +1119,9 @@ auth.addEventListener('click', (e) => {
   const a = el.dataset.auth;
   if (a === 'plex') loginPlex();
   else if (a === 'manual') showAuth('manual');
-  else if (a === 'back' || a === 'cancel') showAuth('start');
+  else if (a === 'back' || a === 'cancel') showAuth(S.noSource ? 'welcome' : 'start');
+  else if (a === 'sources') showAuth('welcome');
+  else if (a === 'subsonic') showAuth('subsonic');
   else if (a === 'server') connectTo(el.dataset.id);
   else if (a === 'logout') logout();
 });
@@ -1105,6 +1151,8 @@ async function connectTo(id) {
   showAuth('loading', 'Connexion au serveur…');
   try {
     S.server = await invoke('select_server', { machineId: id });
+    // Session ouverte sur une source Subsonic : on relance l'app sur Plex, proprement.
+    if (isSubSrv(S.home)) return location.reload();
     startApp();
   } catch (e) { showAuth('start', String(e)); }
 }
@@ -1114,7 +1162,11 @@ async function logout() {
   P.queue = []; P.original = []; P.i = -1;
   await invoke('logout');
   S.server = null; S.section = null; S.hasAccount = false;
-  showAuth('start');
+  // D'autres sources restent : l'app redémarre dessus ; sinon, écran d'accueil.
+  const s = await invoke('get_session').catch(() => null);
+  if (s?.subsonic?.length) return location.reload();
+  S.noSource = true;
+  showAuth('welcome');
 }
 
 function renderSections() {
@@ -1125,11 +1177,16 @@ function renderSections() {
 }
 
 async function startApp() {
-  S.home = S.server.machine_id; S.browse = S.home; S.view = null;
+  S.home = S.server.machine_id; S.browse = S.home; S.view = null; S.noSource = false;
   try {
-    const secs = items(await api('/library/sections'));
-    S.sections = secs.filter((s) => s.type === 'artist');
+    // Source d'accueil Subsonic : ses dossiers de musique tiennent lieu de bibliothèques.
+    if (isSubSrv(S.home)) S.sections = await OndeSub.sections(S.home);
+    else {
+      const secs = items(await api('/library/sections'));
+      S.sections = secs.filter((s) => s.type === 'artist');
+    }
   } catch (e) {
+    if (isSubSrv(S.home)) return OndeSources.offline(e);
     return showAuth('start', `Serveur injoignable : ${e}`);
   }
   auth.classList.add('hidden');
@@ -1151,7 +1208,14 @@ async function boot() {
   const s = await invoke('get_session');
   S.clientId = s.client_id;
   S.hasAccount = s.has_account;
-  if (s.server) {
+  const subs = s.subsonic || [];
+  S.subIds = subs.map((x) => x[0]);
+  await window.OndeSub?.ready();
+  // Sans Plex (ou Plex désactivé) : l'app démarre sur la source Subsonic par défaut, sinon la première.
+  // Avec Plex, Plex reste la source d'accueil ; une source par défaut Subsonic est ouverte au démarrage (subsonic.js).
+  const subHome = subs.find((x) => x[0] === s.default_source) || subs[0];
+  S.defaultSource = s.default_source || '';
+  if (s.server && !s.plex_off) {
     S.server = s.server;
     try {
       await api('/identity');
@@ -1159,10 +1223,13 @@ async function boot() {
     } catch {
       // L'adresse a peut-être changé : on redécouvre le serveur via plex.tv.
       if (s.has_account && s.server.machine_id) return connectTo(s.server.machine_id);
+      if (subHome) { toast('Le serveur Plex ne répond pas'); return OndeSub.startOn(subHome); }
       return showAuth('start', 'Le serveur ne répond pas.');
     }
   }
-  if (s.has_account) return chooseServer();
-  showAuth('start');
+  if (subHome) return OndeSub.startOn(subHome);
+  if (s.has_account && !s.plex_off) return chooseServer();
+  S.noSource = true;
+  showAuth('welcome');
 }
 boot();

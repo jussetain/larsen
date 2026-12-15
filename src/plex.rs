@@ -18,6 +18,12 @@ pub struct Config {
     pub server: Option<ServerInfo>,
     /// « Bibliothèque commune » : bibliothèques des autres serveurs (voir multi.rs).
     pub multi: crate::multi::MultiCfg,
+    /// Sources Subsonic / OpenSubsonic (sans secret : voir subsonic.rs).
+    pub sources: Vec<crate::subsonic::SubCfg>,
+    /// Compte Plex désactivé dans Réglages › Sources (la session est gardée).
+    pub plex_off: bool,
+    /// Source ouverte au démarrage : "" (Plex, ou la première source), ou un identifiant « ss-… ».
+    pub default_source: String,
 }
 
 #[derive(Default, Clone, Serialize, Deserialize)]
@@ -294,7 +300,12 @@ pub async fn palette(http: &Client, url: &str) -> Result<Vec<String>, String> {
         .bytes()
         .await
         .map_err(err)?;
-    let img = image::load_from_memory(&bytes).map_err(err)?.thumbnail(48, 48).to_rgb8();
+    palette_of(&bytes)
+}
+
+/// Couleurs dominantes d'une image déjà téléchargée (pochettes Subsonic, lues par le proxy).
+pub fn palette_of(bytes: &[u8]) -> Result<Vec<String>, String> {
+    let img = image::load_from_memory(bytes).map_err(err)?.thumbnail(48, 48).to_rgb8();
 
     let mut bins: HashMap<u16, (u32, u32, u32, u32)> = HashMap::new();
     for p in img.pixels() {
