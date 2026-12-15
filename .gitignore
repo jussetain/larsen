@@ -1,0 +1,6 @@
+﻿target/
+/gen/
+*.exe
+*.dll
+
+!resources/WebView2Loader.dll

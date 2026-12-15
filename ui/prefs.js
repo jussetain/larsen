@@ -1,0 +1,58 @@
+'use strict';
+/* Larsen — préférences d'interface (localStorage « onde.prefs »).
+   Chargé dans <head>, avant tout le reste : applique tout de suite les classes
+   d'apparence sur <html> (ambiance, animations, densité, accueil) pour éviter un
+   flash au démarrage. Les réglages audio restent dans OndeEngine (« onde.audio »),
+   les réglages système côté Rust (system.json).
+
+   API : OndePrefs.get(k), OndePrefs.all(), OndePrefs.set(patch), OndePrefs.on(fn) */
+(() => {
+  const KEY = 'onde.prefs';
+  const DEFAULTS = {
+    ambient: 'normal',        // off | subtle | normal | intense
+    motion: 'normal',         // normal | reduced
+    accentMode: 'cover',      // cover | fixed
+    accentColor: '#f2b134',
+    compact: false,
+    hero: true,               // message d'accueil sur la page d'accueil
+    defaultSection: '',       // '' = la dernière bibliothèque ouverte
+    defaultAlbumSort: '',     // '' = le dernier tri choisi
+    hiddenShelves: [],        // titres des rayons masqués sur l'accueil
+    resume: true,             // restaurer la file et la position au démarrage
+    autoplay: false,          // … et relancer la lecture
+    lrclib: false,            // compléter les paroles avec LRCLIB (service tiers) quand Plex n'en a pas
+  };
+  const ENUMS = { ambient: ['off', 'subtle', 'normal', 'intense'], motion: ['normal', 'reduced'], accentMode: ['cover', 'fixed'] };
+  const state = (() => {
+    let s = {};
+    try { s = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch { s = {}; }
+    const out = { ...DEFAULTS, ...s };
+    for (const [k, vals] of Object.entries(ENUMS)) if (!vals.includes(out[k])) out[k] = DEFAULTS[k];
+    if (!/^#[0-9a-f]{6}$/i.test(out.accentColor)) out.accentColor = DEFAULTS.accentColor;
+    if (!Array.isArray(out.hiddenShelves)) out.hiddenShelves = [];
+    return out;
+  })();
+  const subs = new Set();
+
+  function apply() {
+    const h = document.documentElement;
+    h.dataset.ambient = state.ambient;
+    h.classList.toggle('reduce-motion', state.motion === 'reduced');
+    h.classList.toggle('compact', !!state.compact);
+    h.classList.toggle('no-hero', !state.hero);
+  }
+  function set(patch) {
+    Object.assign(state, patch);
+    try { localStorage.setItem(KEY, JSON.stringify(state)); } catch { /* quota */ }
+    apply();
+    subs.forEach((fn) => { try { fn(patch, state); } catch (e) { console.error(e); } });
+  }
+  apply();
+  window.OndePrefs = {
+    DEFAULTS,
+    get: (k) => (Array.isArray(state[k]) ? state[k].slice() : state[k]),
+    all: () => ({ ...state, hiddenShelves: state.hiddenShelves.slice() }),
+    set,
+    on: (fn) => { subs.add(fn); return () => subs.delete(fn); },
+  };
+})();

@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Larsen</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="nowplaying.css">
+  <link rel="stylesheet" href="playlists.css">
+  <link rel="stylesheet" href="library.css">
+  <link rel="stylesheet" href="settings.css">
+  <script src="prefs.js"></script>
+</head>
+<body class="paused">
+  <div class="ambient"><i class="b1"></i><i class="b2"></i><i class="b3"></i><div class="grain"></div></div>
+
+  <nav class="rail">
+    <div class="rail-logo" data-tauri-drag-region><span class="logo-mark"></span></div>
+    <a class="nav-item" data-go="home" data-tip="Accueil"><span data-i="home"></span></a>
+    <a class="nav-item" data-go="explore" data-tip="Explorer"><span data-i="sparkle"></span></a>
+    <a class="nav-item" data-go="albums" data-tip="Albums"><span data-i="disc"></span></a>
+    <a class="nav-item" data-go="artists" data-tip="Artistes"><span data-i="user"></span></a>
+    <a class="nav-item" data-go="tracks" data-tip="Titres"><span data-i="note"></span></a>
+    <a class="nav-item" data-go="recent" data-tip="Récemment ajoutés"><span data-i="added"></span></a>
+    <a class="nav-item" data-go="playlists" data-tip="Playlists"><span data-i="playlist"></span></a>
+    <a class="nav-item" data-go="liked" data-tip="Titres aimés"><span data-i="heart"></span></a>
+    <div class="rail-sp" data-tauri-drag-region></div>
+    <button class="server" data-act="server-menu" data-tip="Serveur et réglages">
+      <span class="dot"></span><span class="server-name" id="serverName">—</span>
+    </button>
+  </nav>
+
+  <header class="topbar" data-tauri-drag-region>
+    <div class="hist">
+      <button id="backBtn" class="icon-btn" data-act="back" title="Retour" data-i="back"></button>
+      <button id="fwdBtn" class="icon-btn" data-act="fwd" title="Suivant" data-i="fwd"></button>
+    </div>
+    <label class="search"><span data-i="search"></span><input id="search" placeholder="Rechercher un artiste, un album, un titre" spellcheck="false" autocomplete="off"><kbd>Ctrl F</kbd></label>
+    <div id="sectionPick"></div>
+    <div class="winctl">
+      <button data-act="win-min" title="Réduire" data-i="min"></button>
+      <button data-act="win-max" title="Agrandir" data-i="max"></button>
+      <button class="close" data-act="win-close" title="Fermer" data-i="close"></button>
+    </div>
+  </header>
+
+  <main id="main"></main>
+
+  <aside class="queue">
+    <div class="queue-inner">
+      <div class="q-head"><h3>File d'attente</h3><button class="link sm" data-act="queue-clear">Vider</button></div>
+      <div id="qList" class="q-list"></div>
+    </div>
+  </aside>
+
+  <footer class="player">
+    <div class="pb-left">
+      <div class="pb-disc" data-act="np-open" title="Plein écran"><div id="pbCover" class="pb-cover"></div></div>
+      <div class="pb-meta">
+        <div id="pbTitle" class="pb-title">Rien en lecture</div>
+        <div id="pbArtist" class="pb-artist">Choisis un album pour commencer</div>
+      </div>
+    </div>
+    <div class="pb-center">
+      <div class="controls">
+        <button class="ctl btn-shuffle" data-act="shuffle" title="Aléatoire (S)" data-i="shuffle"></button>
+        <button class="ctl" data-act="prev" title="Précédent (Ctrl ←)" data-i="prev"></button>
+        <button class="play-btn btn-toggle" data-act="toggle" title="Lecture / pause (Espace)" data-i="play"></button>
+        <button class="ctl" data-act="next" title="Suivant (Ctrl →)" data-i="next"></button>
+        <button class="ctl btn-repeat" data-act="repeat" title="Répéter (R)" data-i="repeat"></button>
+      </div>
+      <div class="seekrow">
+        <span class="t-cur">0:00</span>
+        <div class="slider seek wave"><div class="track"><div class="fill"></div></div><div class="knob"></div><div class="wave-tip"></div></div>
+        <span class="t-dur">0:00</span>
+      </div>
+    </div>
+    <div class="pb-right">
+      <button class="ctl btn-queue" data-act="queue" title="File d'attente (Q)" data-i="queue"></button>
+      <button class="ctl btn-mute" data-act="mute" title="Muet (M)" data-i="volume"></button>
+      <div class="slider vol"><div class="track"><div class="fill"></div></div><div class="knob"></div></div>
+      <button class="ctl" data-act="np-open" title="Plein écran (F)" data-i="expand"></button>
+    </div>
+  </footer>
+
+  <section id="np" class="np">
+    <div class="np-bg"><img id="npBgA" alt=""><img id="npBgB" class="b" alt=""><div class="np-shade"></div></div>
+    <div class="np-top" data-tauri-drag-region>
+      <button class="icon-btn" data-act="np-close" title="Réduire (Échap)" data-i="chevronDown"></button>
+      <div class="winctl">
+        <button data-act="win-min" data-i="min"></button>
+        <button data-act="win-max" data-i="max"></button>
+        <button class="close" data-act="win-close" data-i="close"></button>
+      </div>
+    </div>
+    <div class="np-body">
+      <div class="np-info">
+        <div class="np-art"><div id="npCover" class="np-cover"></div></div>
+        <h1 id="npTitle" class="np-title">—</h1>
+        <div class="np-by"><span id="npArtist" class="np-artist"></span><span id="npAlbum" class="np-album"></span></div>
+        <div class="seekrow">
+          <span class="t-cur">0:00</span>
+          <div class="slider seek wave"><div class="track"><div class="fill"></div></div><div class="knob"></div><div class="wave-tip"></div></div>
+          <span class="t-dur">0:00</span>
+        </div>
+        <div class="controls">
+          <button class="ctl btn-shuffle" data-act="shuffle" data-i="shuffle"></button>
+          <button class="ctl" data-act="prev" data-i="prev"></button>
+          <button class="play-btn btn-toggle" data-act="toggle" data-i="play"></button>
+          <button class="ctl" data-act="next" data-i="next"></button>
+          <button class="ctl btn-repeat" data-act="repeat" data-i="repeat"></button>
+        </div>
+      </div>
+      <div class="np-next">
+        <div class="kicker">À suivre</div>
+        <div id="npNext"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="auth" class="auth hidden">
+    <div class="ambient"><i class="b1"></i><i class="b2"></i><i class="b3"></i><div class="grain"></div></div>
+    <div class="np-top" data-tauri-drag-region>
+      <span></span>
+      <div class="winctl">
+        <button data-act="win-min" data-i="min"></button>
+        <button data-act="win-max" data-i="max"></button>
+        <button class="close" data-act="win-close" data-i="close"></button>
+      </div>
+    </div>
+    <div class="auth-card">
+      <div class="auth-logo"><span class="logo-mark big"></span></div>
+      <h1>Larsen</h1>
+      <p class="tag">Ta musique Plex, enfin belle.</p>
+      <div id="authBody"></div>
+    </div>
+  </section>
+
+  <div id="toasts"></div>
+  <script src="audio-engine.js"></script>
+  <script src="app.js"></script>
+  <script src="multi.js"></script>
+  <script src="discover.js"></script>
+  <script src="library.js"></script>
+  <script src="nowplaying.js"></script>
+  <script src="wave.js"></script>
+  <script src="playlists.js"></script>
+  <script src="settings.js"></script>
+</body>
+</html>

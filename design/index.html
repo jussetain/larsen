@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><title>Onde — Directions visuelles</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,300..600;1,9..144,300..600&family=Big+Shoulders+Display:wght@800&family=Archivo:wdth,wght@62..125,400..900&family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Hanken+Grotesk:wght@400..700&display=swap');
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#E7E4DE;color:#1A1917;font:400 15px/1.55 'Hanken Grotesk',system-ui,sans-serif;padding:64px 0 90px;-webkit-font-smoothing:antialiased}
+.wrap{width:1120px;margin:0 auto}
+header{display:flex;justify-content:space-between;align-items:end;border-bottom:1px solid #1A1917;padding-bottom:22px;margin-bottom:36px}
+header h1{font:300 64px/1 'Fraunces',serif;letter-spacing:-.04em}
+header h1 em{font-style:italic}
+header p{max-width:460px;color:#5E5A52;font-size:14px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:24px}
+a.card{display:flex;flex-direction:column;text-decoration:none;min-height:360px;padding:30px 32px 26px;position:relative;overflow:hidden;transition:transform .2s}
+a.card:hover{transform:translateY(-3px)}
+.no{font:500 11px ui-monospace,Consolas,monospace;letter-spacing:.16em;opacity:.6}
+.card h2{font-size:64px;line-height:1;margin:18px 0 16px;letter-spacing:-.02em}
+.card p.pitch{font-size:14.5px;max-width:470px;opacity:.85}
+.card .fonts{font:500 11px ui-monospace,Consolas,monospace;letter-spacing:.04em;margin-top:18px;opacity:.7}
+.card .foot{margin-top:auto;padding-top:22px;display:flex;justify-content:space-between;align-items:center}
+.sw{display:flex}
+.sw i{width:26px;height:26px;display:block;box-shadow:0 0 0 1px rgba(128,128,128,.25)}
+.go{font:700 11px 'Hanken Grotesk';letter-spacing:.16em;text-transform:uppercase}
+.note{margin-top:34px;color:#5E5A52;font-size:13.5px;max-width:760px}
+</style></head><body><div class="wrap">
+<header><h1>Onde, <em>quatre</em> directions</h1><p>Quatre pistes visuelles pour le lecteur Plex. Chaque maquette montre l’accueil, une page album et l’écran de lecture, en 1320×840. Polices sous licence libre (OFL), à embarquer localement dans l’app.</p></header>
+<div class="grid">
+<a class="card" href="papier.html" style="background:#F2EDE3;color:#1C1A16">
+<span class="no">01</span>
+<h2 style="font-family:'Fraunces',serif;font-style:italic;font-weight:300;color:#1C1A16">Papier</h2>
+<p class="pitch">Une interface claire comme un livret de disque imprimé : papier crème, encre presque noire, filets fins, titres en grand serif. Navigation en haut, sans barre latérale. La pochette n’apporte qu’une seule couleur d’accent, posée avec parcimonie (progression, piste en cours).</p>
+<p class="fonts">Fraunces (OFL, variable, axes SOFT/WONK) + Hanken Grotesk (OFL)</p>
+<div class="foot"><span class="sw"><i style="background:#F2EDE3"></i><i style="background:#E8E1D3"></i><i style="background:#1C1A16"></i><i style="background:#6F685C"></i><i style="background:#D4532E"></i></span><span class="go" style="color:#D4532E">Voir la maquette →</span></div></a>
+<a class="card" href="platine.html" style="background:#15110D;color:#EFE5D4">
+<span class="no">02</span>
+<h2 style="font-family:'Big Shoulders Display',sans-serif;font-weight:800;text-transform:uppercase;color:#EFE5D4">Platine</h2>
+<p class="pitch">Une chaîne hi-fi des années 70 : bois sombre, façade en alu brossé, afficheur fluorescent ambre, VU-mètres et vrais boutons. Les albums sortent de leur pochette comme des vinyles, les pistes sont numérotées A1, B2… L’écran de lecture est une platine.</p>
+<p class="fonts">Big Shoulders Display + IBM Plex Sans + IBM Plex Mono (OFL)</p>
+<div class="foot"><span class="sw"><i style="background:#15110D"></i><i style="background:#1D1813"></i><i style="background:#C9C4B9"></i><i style="background:#FFB13B"></i><i style="background:#EFE5D4"></i></span><span class="go" style="color:#FFB13B">Voir la maquette →</span></div></a>
+<a class="card" href="affiche.html" style="background:#F6F5F1;color:#0C0C0C">
+<span class="no">03</span>
+<h2 style="font-family:'Archivo',sans-serif;font-weight:800;text-transform:uppercase;font-stretch:62%;font-size:84px;line-height:.85;color:#0C0C0C">Affiche</h2>
+<p class="pitch">Affiche suisse : grille stricte, noir et blanc, typographie condensée géante, chiffres en mono. La couleur dominante de la pochette devient un aplat franc : la barre de lecture, puis tout l’écran de lecture. Navigation en onglets numérotés.</p>
+<p class="fonts">Archivo variable, axe de largeur 62–125 % (OFL) + JetBrains Mono (OFL)</p>
+<div class="foot"><span class="sw"><i style="background:#F6F5F1"></i><i style="background:#0C0C0C"></i><i style="background:#77746D"></i><i style="background:#E63B2E"></i><i style="background:#FFFFFF"></i></span><span class="go" style="color:#E63B2E">Voir la maquette →</span></div></a>
+<a class="card" href="mosaique.html" style="background:#0F2318;color:#F3EED6">
+<span class="no">04</span>
+<h2 style="font-family:'Bricolage Grotesque',sans-serif;font-weight:800;color:#F3EED6">Mosaïque</h2>
+<p class="pitch">La pochette en cours repeint toute l’application : le fond devient un vert profond, l’accent un jaune tiré du disque. L’accueil est un mur de pochettes serrées, le lecteur reste visible dans une colonne à droite (plus de barre en bas). Lecture plein écran avec paroles.</p>
+<p class="fonts">Bricolage Grotesque (OFL, variable opsz) + Geist Mono (OFL)</p>
+<div class="foot"><span class="sw"><i style="background:#0F2318"></i><i style="background:#14301F"></i><i style="background:#F3EED6"></i><i style="background:#F2C230"></i><i style="background:#1F7A4D"></i></span><span class="go" style="color:#F2C230">Voir la maquette →</span></div></a>
+</div>
+<p class="note">Dans les quatre cas, la couleur d’accent reste tirée de la pochette en cours, comme aujourd’hui. Ce qui change, c’est le rôle qu’on lui donne : une touche (Papier), une lumière d’ambiance (Platine), un aplat (Affiche) ou toute l’interface (Mosaïque).</p>
+</div></body></html>

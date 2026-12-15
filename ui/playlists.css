@@ -1,0 +1,75 @@
+﻿/* Onde · playlists, file d'attente, sélection, minuteur — style Aura */
+
+/* Sous-menus contextuels */
+.ctx button > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctx .has-sub > svg:last-child { width: 14px; height: 14px; margin-right: -4px; }
+.ctx .has-sub.open { background: rgba(255,255,255,.08); }
+.ctx.sub { max-height: min(60vh, 420px); max-width: 300px; overflow-y: auto; transform-origin: top left; }
+
+/* Boîte de dialogue */
+.dlg-scrim { position: fixed; inset: 0; z-index: 120; display: grid; place-items: center; background: rgba(6,6,8,.5); backdrop-filter: blur(6px); animation: dlg-in .25s ease; }
+.dlg-scrim.out { opacity: 0; transition: opacity .2s; }
+@keyframes dlg-in { from { opacity: 0; } }
+.dlg { width: min(420px, calc(100vw - 48px)); padding: 30px 28px 24px; border-radius: 24px; background: rgba(20,20,26,.82); backdrop-filter: blur(40px) saturate(1.6); box-shadow: 0 40px 90px -24px rgba(0,0,0,.75), 0 0 80px -40px var(--accent-soft), inset 0 0 0 1px rgba(255,255,255,.08); animation: pop .35s var(--spring); }
+.dlg h2 { font-size: 22px; font-weight: 800; margin-bottom: 8px; overflow-wrap: anywhere; }
+.dlg p { color: var(--muted); font-size: 13.5px; line-height: 1.6; margin-bottom: 18px; }
+.dlg h2 + .field, .dlg h2 + .dlg-actions { margin-top: 12px; }
+.dlg .field { margin-bottom: 0; }
+.dlg-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 22px; }
+.dlg .btn-pill, .dlg .btn-primary { height: 42px; }
+.btn-primary.danger { background: #ff5d6c; color: #fff; box-shadow: 0 10px 30px -8px rgba(255,93,108,.5); }
+.dlg.shake { animation: shake .35s ease; }
+@keyframes shake { 25% { transform: translateX(-6px); } 50% { transform: translateX(5px); } 75% { transform: translateX(-3px); } }
+
+/* Toast avec action */
+.toast.has-act { display: flex; align-items: center; gap: 14px; padding-right: 8px; pointer-events: auto; }
+.toast.has-act button { height: 28px; padding: 0 12px; border-radius: 99px; background: rgba(255,255,255,.1); color: var(--accent); font-weight: 800; font-size: 12.5px; transition: background .2s; }
+.toast.has-act button:hover { background: rgba(255,255,255,.18); }
+
+/* Glisser-déposer */
+body.sorting, body.sorting * { cursor: grabbing !important; }
+.sort-shift { transition: transform .22s var(--ease); }
+.sort-drag { position: relative; z-index: 5; background: rgba(40,40,50,.92) !important; box-shadow: 0 18px 40px -12px rgba(0,0,0,.8), inset 0 0 0 1px rgba(255,255,255,.1); transition: box-shadow .2s; }
+.tracks.sortable .trow { touch-action: none; }
+.q-item img, .trow img { -webkit-user-drag: none; }
+.q-item:not(.cur) { touch-action: none; }
+
+/* File d'attente : en-tête */
+.q-head { flex-wrap: wrap; gap: 0 12px; }
+.q-sum { flex-basis: 100%; color: var(--faint); font-size: 12px; font-weight: 600; margin-top: 3px; font-variant-numeric: tabular-nums; }
+.q-sum:empty { display: none; }
+.q-tools { display: flex; gap: 14px; flex: none; }
+.link.sm { font-size: 12.5px; }
+.np-sum { color: rgba(255,255,255,.5); font-size: 12.5px; font-weight: 600; margin: -6px 0 10px; font-variant-numeric: tabular-nums; }
+
+/* Sélection multiple */
+.trow.sel { background: color-mix(in srgb, var(--accent) 16%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent); }
+.trow.sel:hover { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.selbar {
+  position: fixed; z-index: 31; bottom: 108px; left: calc(var(--rail) + (100vw - var(--rail) - var(--queue)) / 2);
+  display: flex; align-items: center; gap: 6px; padding: 6px 6px 6px 18px; border-radius: 99px;
+  background: rgba(14,14,18,.72); backdrop-filter: blur(32px) saturate(1.7);
+  box-shadow: 0 24px 60px -16px rgba(0,0,0,.85), inset 0 0 0 1px rgba(255,255,255,.08), 0 0 50px -24px var(--accent-soft);
+  opacity: 0; pointer-events: none; transform: translate(-50%, 16px) scale(.96);
+  transition: opacity .2s, transform .4s var(--spring), left .45s var(--ease);
+}
+body.has-sel .selbar { opacity: 1; pointer-events: auto; transform: translate(-50%, 0); }
+body:has(#np.open) .selbar { opacity: 0; pointer-events: none; }
+.sel-n { font-weight: 800; font-size: 13px; margin-right: 8px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.selbar .btn-pill { height: 36px; padding: 0 13px; font-size: 12.5px; white-space: nowrap; }
+.selbar .btn-pill svg { width: 15px; height: 15px; }
+.selbar .sel-rm { display: none; }
+.selbar.can-rm .sel-rm { display: inline-flex; }
+body.has-sel #toasts { bottom: 170px; }
+
+/* Page playlist : boutons icône */
+.btn-pill.icon-pill { width: 40px; padding: 0; justify-content: center; }
+.chip svg { width: 12px; height: 12px; display: inline-block; vertical-align: -2px; margin-right: 5px; }
+
+/* Minuteur de sommeil : bouton, puis pastille avec compte à rebours */
+.sleep-btn .sleep-t:empty { display: none; }
+.sleep-btn.on { width: auto; padding: 0 11px 0 9px; border-radius: 99px; display: inline-flex; align-items: center; gap: 6px; color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.sleep-btn.on:hover { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); transform: none; }
+.sleep-btn.on::after { display: none; }
+.sleep-t { font-size: 12px; font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: .01em; }
+.ctl.sleep-btn.on svg { width: 16px; height: 16px; }

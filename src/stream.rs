@@ -1,0 +1,294 @@
+//! Proxy audio `plexstream://` : la page lit les flux Plex via ce protocole
+//! (http://plexstream.localhost/… sous Windows) au lieu de l'URL du serveur.
+//!
+//! - le token Plex reste côté Rust (jamais dans les URL de la page) ;
+//! - les réponses portent `Access-Control-Allow-Origin`, ce qui permet de
+//!   brancher l'élément <audio> sur la Web Audio API (MediaElementSource) ;
+//! - les requêtes HTTP Range sont relayées au serveur par morceaux bornés
+//!   (CHUNK) : rien n'est mis en mémoire en entier pour la lecture directe,
+//!   le moteur média de WebView2 redemande la suite au fur et à mesure.
+//!
+//! Routes (préfixées de « /{machineId} » pour un autre serveur que le serveur
+//! maison — bibliothèque commune, voir multi.rs ; le jeton utilisé est alors
+//! celui de ce serveur) :
+//!   /part?key=/library/parts/…        fichier original (lecture directe)
+//!   /transcode?rk=<ratingKey>&br=320   MP3 (64–320 kbit/s) via le transcodeur universel
+//!     (le flux transcodé n'a pas de taille connue d'avance : il est récupéré
+//!      en entier une fois, gardé dans un petit cache, puis servi par plages).
+
+use crate::plex::{ServerInfo, PRODUCT};
+use futures::future::{BoxFuture, FutureExt, Shared};
+use reqwest::{header, Client, StatusCode};
+use std::borrow::Cow;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+use tauri::http::{Request, Response};
+
+/// Taille maximale d'une réponse à une requête Range.
+const CHUNK: u64 = 2 * 1024 * 1024;
+/// Nombre de flux transcodés gardés en mémoire.
+const TRANSCODE_CACHE: usize = 3;
+
+type Body = Cow<'static, [u8]>;
+type Transcode = Shared<BoxFuture<'static, Result<Arc<Vec<u8>>, String>>>;
+
+fn cache() -> &'static Mutex<Vec<(String, Transcode)>> {
+    static C: OnceLock<Mutex<Vec<(String, Transcode)>>> = OnceLock::new();
+    C.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn base(status: StatusCode) -> tauri::http::response::Builder {
+    Response::builder()
+        .status(status.as_u16())
+        .header("Access-Control-Allow-Origin", "*")
+        .header("Access-Control-Allow-Headers", "Range")
+        .header("Access-Control-Expose-Headers", "Content-Range, Content-Length, Accept-Ranges")
+        .header("Cache-Control", "no-store")
+}
+
+fn fail(status: StatusCode, msg: impl Into<String>) -> Response<Body> {
+    base(status)
+        .header("Content-Type", "text/plain; charset=utf-8")
+        .body(Cow::Owned(msg.into().into_bytes()))
+        .unwrap()
+}
+
+/// `bytes=a-b` / `bytes=a-` / `bytes=-n` → (début, fin incluse optionnelle | suffixe)
+enum Range {
+    From(u64, Option<u64>),
+    Suffix(u64),
+}
+
+fn parse_range(h: Option<&str>) -> Option<Range> {
+    let spec = h?.trim().strip_prefix("bytes=")?;
+    let first = spec.split(',').next()?.trim();
+    let (a, b) = first.split_once('-')?;
+    if a.is_empty() {
+        return b.trim().parse().ok().map(Range::Suffix);
+    }
+    let start = a.trim().parse().ok()?;
+    let end = if b.trim().is_empty() { None } else { b.trim().parse().ok() };
+    Some(Range::From(start, end))
+}
+
+fn upstream(http: &Client, cid: &str, s: &ServerInfo, url: &str) -> reqwest::RequestBuilder {
+    http.get(url)
+        .header("X-Plex-Token", &s.token)
+        .header("X-Plex-Client-Identifier", cid)
+        .header("X-Plex-Product", PRODUCT)
+        .header("X-Plex-Platform", "Chrome")
+        .header("X-Plex-Device", "Windows")
+}
+
+/// Serveur demandé injoignable (bibliothèque commune : serveur d'un ami hors ligne).
+pub fn unavailable(msg: String) -> Response<Body> {
+    fail(StatusCode::SERVICE_UNAVAILABLE, msg)
+}
+
+pub async fn serve(
+    http: Client,
+    cid: String,
+    server: Option<ServerInfo>,
+    req: Request<Vec<u8>>,
+) -> Response<Body> {
+    if req.method() == "OPTIONS" {
+        return base(StatusCode::NO_CONTENT).body(Cow::Borrowed(&[][..])).unwrap();
+    }
+    let Some(server) = server else {
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "Aucun serveur sélectionné.");
+    };
+    let url = match reqwest::Url::parse(&req.uri().to_string()) {
+        Ok(u) => u,
+        Err(e) => return fail(StatusCode::BAD_REQUEST, e.to_string()),
+    };
+    let param = |k: &str| url.query_pairs().find(|(n, _)| n == k).map(|(_, v)| v.into_owned());
+    let range = parse_range(req.headers().get("range").and_then(|v| v.to_str().ok()));
+    let head = req.method() == "HEAD";
+
+    match url.path().rsplit('/').next().unwrap_or("") {
+        "part" => {
+            let Some(key) = param("key").filter(|k| k.starts_with("/library/parts/") && !k.contains("..")) else {
+                return fail(StatusCode::BAD_REQUEST, "Clé de fichier invalide.");
+            };
+            direct(&http, &cid, &server, &key, range, head).await
+        }
+        "transcode" => {
+            let Some(rk) = param("rk").filter(|r| !r.is_empty() && r.chars().all(|c| c.is_ascii_digit())) else {
+                return fail(StatusCode::BAD_REQUEST, "ratingKey invalide.");
+            };
+            // Débit MP3 demandé (réglage « qualité du flux ») : 320 par défaut.
+            let br = param("br").and_then(|b| b.parse::<u32>().ok()).unwrap_or(320).clamp(64, 320);
+            match transcoded(http, cid, server, rk, br).await {
+                Ok(buf) => from_buffer(&buf, range, "audio/mpeg", head),
+                Err(e) => fail(StatusCode::BAD_GATEWAY, e),
+            }
+        }
+        _ => fail(StatusCode::NOT_FOUND, "Route inconnue."),
+    }
+}
+
+/// Lecture directe : relaie une plage bornée du fichier original.
+async fn direct(
+    http: &Client,
+    cid: &str,
+    s: &ServerInfo,
+    key: &str,
+    range: Option<Range>,
+    head: bool,
+) -> Response<Body> {
+    let want = match range {
+        None => "bytes=0-".to_string(),
+        Some(Range::From(a, b)) => {
+            let cap = a + CHUNK - 1;
+            format!("bytes={a}-{}", b.map_or(cap, |b| b.min(cap)))
+        }
+        Some(Range::Suffix(n)) => format!("bytes=-{}", n.min(CHUNK)),
+    };
+    let r = match upstream(http, cid, s, &format!("{}{}", s.uri, key))
+        .header(header::RANGE, &want)
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => return fail(StatusCode::BAD_GATEWAY, format!("Serveur injoignable : {e}")),
+    };
+    let st = r.status();
+    let ctype = r
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .filter(|t| !t.is_empty() && *t != "application/octet-stream")
+        .map(str::to_string)
+        .unwrap_or_else(|| guess_type(key).to_string());
+
+    if st == StatusCode::PARTIAL_CONTENT {
+        let crange = r.headers().get(header::CONTENT_RANGE).and_then(|v| v.to_str().ok()).map(str::to_string);
+        let body = match r.bytes().await {
+            Ok(b) => b.to_vec(),
+            Err(e) => return fail(StatusCode::BAD_GATEWAY, e.to_string()),
+        };
+        let mut b = base(StatusCode::PARTIAL_CONTENT)
+            .header("Content-Type", ctype)
+            .header("Accept-Ranges", "bytes")
+            .header("Content-Length", body.len().to_string());
+        if let Some(cr) = crange {
+            b = b.header("Content-Range", cr);
+        }
+        return b.body(Cow::Owned(if head { Vec::new() } else { body })).unwrap();
+    }
+    if st == StatusCode::RANGE_NOT_SATISFIABLE {
+        let mut b = base(st);
+        if let Some(cr) = r.headers().get(header::CONTENT_RANGE).and_then(|v| v.to_str().ok()) {
+            b = b.header("Content-Range", cr.to_string());
+        }
+        return b.body(Cow::Borrowed(&[][..])).unwrap();
+    }
+    if st.is_success() {
+        // Le serveur a ignoré Range : on découpe nous-mêmes (cas rare).
+        return match r.bytes().await {
+            Ok(all) => from_buffer(&all, parse_range(Some(&want)), &ctype, head),
+            Err(e) => fail(StatusCode::BAD_GATEWAY, e.to_string()),
+        };
+    }
+    fail(StatusCode::from_u16(st.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY), format!("Plex a répondu {st}"))
+}
+
+/// Sert une plage (bornée à CHUNK) d'un tampon complet en mémoire.
+fn from_buffer(buf: &[u8], range: Option<Range>, ctype: &str, head: bool) -> Response<Body> {
+    let total = buf.len() as u64;
+    if total == 0 {
+        return fail(StatusCode::BAD_GATEWAY, "Flux vide.");
+    }
+    let (start, end) = match range.unwrap_or(Range::From(0, None)) {
+        Range::From(a, b) => (a, b.unwrap_or(u64::MAX)),
+        Range::Suffix(n) => (total.saturating_sub(n), u64::MAX),
+    };
+    if start >= total {
+        return base(StatusCode::RANGE_NOT_SATISFIABLE)
+            .header("Content-Range", format!("bytes */{total}"))
+            .body(Cow::Borrowed(&[][..]))
+            .unwrap();
+    }
+    let end = end.min(total - 1).min(start + CHUNK - 1);
+    let body = if head { Vec::new() } else { buf[start as usize..=end as usize].to_vec() };
+    base(StatusCode::PARTIAL_CONTENT)
+        .header("Content-Type", ctype)
+        .header("Accept-Ranges", "bytes")
+        .header("Content-Range", format!("bytes {start}-{end}/{total}"))
+        .header("Content-Length", (end - start + 1).to_string())
+        .body(Cow::Owned(body))
+        .unwrap()
+}
+
+/// Récupère (une seule fois, même si plusieurs plages arrivent en même temps)
+/// le MP3 transcodé d'une piste.
+async fn transcoded(http: Client, cid: String, s: ServerInfo, rk: String, br: u32) -> Result<Arc<Vec<u8>>, String> {
+    let key = format!("{}|{rk}|{br}", s.machine_id);
+    let fut = {
+        let mut c = cache().lock().unwrap();
+        if let Some((_, f)) = c.iter().find(|(k, _)| *k == key) {
+            f.clone()
+        } else {
+            let f: Transcode = fetch_transcode(http, cid, s, rk, br).boxed().shared();
+            c.push((key.clone(), f.clone()));
+            if c.len() > TRANSCODE_CACHE {
+                drop(c.remove(0));
+            }
+            f
+        }
+    };
+    let out = fut.await;
+    if out.is_err() {
+        // On ne garde pas les échecs en cache : un nouvel essai refera la requête.
+        cache().lock().unwrap().retain(|(k, _)| *k != key);
+    }
+    out
+}
+
+/// Vide le cache des flux transcodés (réglages › « Vider les caches »).
+pub fn clear_cache() {
+    cache().lock().unwrap().clear();
+}
+
+async fn fetch_transcode(http: Client, cid: String, s: ServerInfo, rk: String, br: u32) -> Result<Arc<Vec<u8>>, String> {
+    let session = uuid::Uuid::new_v4().to_string();
+    let mut url = reqwest::Url::parse(&format!("{}/music/:/transcode/universal/start.mp3", s.uri)).map_err(|e| e.to_string())?;
+    url.query_pairs_mut()
+        .append_pair("path", &format!("/library/metadata/{rk}"))
+        .append_pair("mediaIndex", "0")
+        .append_pair("partIndex", "0")
+        .append_pair("protocol", "http")
+        .append_pair("directPlay", "0")
+        .append_pair("directStream", "0")
+        .append_pair("musicBitrate", &br.to_string())
+        .append_pair("hasMDE", "1")
+        .append_pair("session", &session)
+        .append_pair("X-Plex-Session-Identifier", &session)
+        .append_pair("X-Plex-Client-Identifier", &cid)
+        .append_pair("X-Plex-Product", PRODUCT)
+        .append_pair("X-Plex-Platform", "Chrome");
+    let r = upstream(&http, &cid, &s, url.as_str())
+        .timeout(Duration::from_secs(900))
+        .send()
+        .await
+        .map_err(|e| format!("Transcodage impossible : {e}"))?;
+    if !r.status().is_success() {
+        return Err(format!("Le transcodeur Plex a répondu {}", r.status()));
+    }
+    let bytes = r.bytes().await.map_err(|e| e.to_string())?;
+    Ok(Arc::new(bytes.to_vec()))
+}
+
+fn guess_type(key: &str) -> &'static str {
+    let ext = key.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "flac" => "audio/flac",
+        "mp3" => "audio/mpeg",
+        "m4a" | "mp4" | "aac" => "audio/mp4",
+        "ogg" | "oga" | "opus" => "audio/ogg",
+        "wav" => "audio/wav",
+        "webm" => "audio/webm",
+        _ => "application/octet-stream",
+    }
+}

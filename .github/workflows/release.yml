@@ -1,0 +1,59 @@
+# Larsen — builds Windows et Linux publiés en release publique à chaque tag « v* ».
+# Pour publier une version : mettre à jour "version" dans tauri.conf.json et Cargo.toml,
+# commiter, puis `git tag vX.Y.Z && git push origin vX.Y.Z`.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            platform: windows-latest
+            args: --bundles nsis
+          - name: Linux
+            platform: ubuntu-22.04
+            args: --bundles appimage,deb
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Dépendances système (Linux)
+        if: matrix.name == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev libxdo-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tauriScript: npx --yes @tauri-apps/cli@2.13.1
+          args: ${{ matrix.args }}
+          tagName: ${{ github.ref_name }}
+          releaseName: Larsen ${{ github.ref_name }}
+          releaseBody: |
+            **Windows** : `Larsen_…_x64-setup.exe` (installateur, sans droits administrateur).
+            Windows SmartScreen peut afficher un avertissement : l'installateur n'est pas signé (« Informations complémentaires » › « Exécuter quand même »).
+
+            **Linux** : `.AppImage` (à rendre exécutable puis lancer) ou `.deb` (Debian, Ubuntu…).
+          releaseDraft: false
+          prerelease: false
