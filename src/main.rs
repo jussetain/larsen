@@ -2,12 +2,14 @@
 
 mod desktop;
 mod index;
+mod listens;
 mod lyrics;
 mod multi;
 mod plex;
 mod stream;
 mod subsonic;
 mod system;
+mod update;
 
 use plex::{Config, ServerInfo};
 use serde::Serialize;
@@ -174,6 +176,7 @@ async fn palette(url: String, app: State<'_, App>) -> Result<Vec<String>, String
 fn main() {
     system::plugins(tauri::Builder::default())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         // Flux audio proxifiés (Range + CORS, token gardé côté Rust) : voir stream.rs
         // Route « /{machineId}/part… » : flux d'un autre serveur (bibliothèque commune),
         // relayé avec le jeton de CE serveur ; « /part… » : serveur maison.
@@ -215,12 +218,16 @@ fn main() {
                 .connect_timeout(Duration::from_secs(5))
                 .timeout(Duration::from_secs(60))
                 .build()?;
+            let http_l = http.clone();
             let state = App { cfg: Mutex::new(cfg), path, http, reg: Default::default() };
             if fresh {
                 let _ = state.update(|_| {});
             }
             app.manage(state);
             app.manage(index::Index::default());
+            app.manage(update::Pending::default());
+            app.manage(listens::Listens::new(app.path().app_config_dir()?, http_l));
+            listens::spawn_flusher(app.handle());
             system::setup(app)?;
             desktop::setup(app)?;
             Ok(())
@@ -271,7 +278,13 @@ fn main() {
             system::lastfm_connect,
             system::lastfm_finish,
             system::lastfm_disconnect,
-            system::lastfm_track
+            system::lastfm_track,
+            listens::listens_status,
+            listens::listens_configure,
+            listens::listens_test,
+            listens::listens_add,
+            update::update_check,
+            update::update_install
         ])
         .run(tauri::generate_context!())
         .expect("erreur au lancement de Larsen");

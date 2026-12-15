@@ -194,7 +194,8 @@
     if (!t || audio.paused) return;
     if (LF.rk !== t.ratingKey) Object.assign(LF, { rk: t.ratingKey, started: Math.floor(Date.now() / 1000), played: 0, done: false, np: false });
     LF.played += 1;
-    if (!lastfmOn()) return;
+    // gregoarr (Historique d'écoute) scrobble lui-même sur Last.fm : pas de double envoi
+    if (!lastfmOn() || window.OndeListens?.active()) return;
     const m = nowMeta();
     if (!LF.np) {
       LF.np = true;
@@ -716,6 +717,7 @@
 
       <section class="set-sec" id="set-integrations" aria-labelledby="h-integrations">
         <h2 id="h-integrations">Intégrations</h2>
+        ${window.OndeListens?.settingsSection() || ''}
         ${group('Discord')}
         ${row('discord', 'Afficher le titre en cours sur Discord', '<span class="set-status" data-live="discord"></span>', sw('discord', 'Afficher le titre en cours sur Discord'))}
         <details class="set-adv"><summary>Identifiant d’application Discord</summary>
@@ -723,7 +725,7 @@
           <div class="lf-form row"><input class="field set-field" id="discordId" data-k="discordId" placeholder="Application ID (ex. 1234567890123456789)" inputmode="numeric" spellcheck="false" autocomplete="off">${btn('discord-id', 'Enregistrer', 'check', 'sm')}</div>
         </details>
         ${group('Last.fm')}
-        ${row('lastfm', 'Scrobbler sur Last.fm', 'Chaque titre écouté à moitié (ou 4 minutes) est ajouté à ton profil Last.fm.', sw('lastfm', 'Scrobbler sur Last.fm'))}
+        ${row('lastfm', 'Scrobbler sur Last.fm', 'Chaque titre écouté à moitié (ou 4 minutes) est ajouté à ton profil Last.fm. Inactif quand l’historique d’écoute (gregoarr) est activé : c’est lui qui scrobble.', sw('lastfm', 'Scrobbler sur Last.fm'))}
         <div class="lf" data-live="lastfm"></div>
       </section>
 
@@ -747,6 +749,7 @@
         <div class="about"><span class="logo-mark big"></span>
           <div><b class="about-name">Larsen</b><p class="set-faint">Un lecteur de musique pour Plex et Subsonic, beau et rapide.</p>
             <p class="about-v" data-live="version"></p></div></div>
+        ${window.OndeUpdater?.settingsRow() || ''}
         <div class="set-actions">
           ${btn('url', 'Plex', 'link').replace('data-set="url"', 'data-set="url" data-url="https://www.plex.tv/"')}
           ${btn('url', 'Aide Plex', 'info').replace('data-set="url"', 'data-set="url" data-url="https://support.plex.tv/"')}
