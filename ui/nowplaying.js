@@ -266,6 +266,10 @@
     let d = t;
     try { d = await trackDetails(t); } catch { /* on affiche ce qu'on a */ }
     if (techBox.dataset.rk !== rk) return;
+    techBox.innerHTML = `<dl>${techRows(t, d, true).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
+  }
+  /* Lignes d'infos techniques d'un titre (d = métadonnées complètes). « Lecture » seulement pour le titre en cours. */
+  function techRows(t, d, current) {
     const m = d.Media?.[0] || {}, part = m.Part?.[0] || {};
     const a = streamsOf(d).find((s) => +s.streamType === 2) || {};
     const codec = (a.codec || m.audioCodec || '').toUpperCase();
@@ -281,13 +285,56 @@
     if (part.size) rows.push(['Taille', fmtSize(+part.size)]);
     if (a.gain != null) rows.push(['Gain (ReplayGain)', `${(+a.gain).toFixed(1)} dB`]);
     if (a.loudness != null) rows.push(['Sonie', `${(+a.loudness).toFixed(1)} LUFS`]);
-    rows.push(['Lecture', PL.transcoding() ? `Transcodage (MP3 ${window.OndeEngine?.state().bitrate || 320} kbit/s)` : 'Directe (fichier original)']);
+    if (current) rows.push(['Lecture', PL.transcoding() ? `Transcodage (MP3 ${window.OndeEngine?.state().bitrate || 320} kbit/s)` : 'Directe (fichier original)']);
     if (isSub(t)) { const c = S.servers[t._srv] || {}; rows.push(['Source', `${srvName(t._srv)} · Subsonic${c.local ? ' · réseau local' : ' · Internet'}`]); }
     else if (isFar(t)) { const c = S.servers[t._srv] || {}; rows.push(['Serveur', `${srvName(t._srv)}${c.kind === 'relay' ? ' · relais Plex' : c.kind === 'local' ? ' · réseau local' : ' · Internet'}`]); }
     const lyr = pickLyricStream(d);
     if (lyr) rows.push(['Paroles', `${(lyr.codec || lyr.format || 'txt').toUpperCase()}${lyr.provider ? ` · ${lyr.provider.replace(/^com\.plexapp\.agents\./, '')}` : ''}`]);
-    techBox.innerHTML = `<dl>${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
+    return rows;
   }
+
+  /* ── Clic droit › Informations : fenêtre avec le titre et ses infos techniques ── */
+  const fmtDate = (s) => (s ? new Date(+s * 1000).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' }) : '');
+  async function showTrackInfo(t) {
+    document.getElementById('trkInfo')?.remove();
+    const box = document.createElement('div');
+    box.id = 'trkInfo';
+    box.className = 'ti-overlay';
+    const thumb = trackThumb(t);
+    box.innerHTML = `<div class="ti-card" role="dialog" aria-label="Informations sur le titre">
+      <button class="ti-x" data-ti="close" title="Fermer">${I.x || '×'}</button>
+      <div class="ti-head">${thumb ? `<img class="ti-cover" src="${art(thumb, 240, srvOf(t))}" alt="">` : '<div class="ti-cover"></div>'}
+        <div class="ti-meta"><div class="kicker">Titre</div><h2>${esc(t.title || '')}</h2>
+          <p>${esc(trackArtist(t))}${t.parentTitle ? ` — ${esc(t.parentTitle)}` : ''}</p></div></div>
+      <div class="ti-body"><p class="set-faint">Chargement…</p></div></div>`;
+    document.body.append(box);
+    let d = t;
+    try { d = await trackDetails(t); } catch { /* ce qu'on a */ }
+    if (!box.isConnected) return;
+    const gen = [];
+    if (d.duration || t.duration) gen.push(['Durée', fmt(d.duration || t.duration)]);
+    const no = d.index ?? t.index;
+    if (no) gen.push(['Piste', `${no}${(d.parentIndex ?? t.parentIndex) > 1 ? ` (disque ${d.parentIndex ?? t.parentIndex})` : ''}`]);
+    const yr = d.parentYear || d.year || t.parentYear || t.year;
+    if (yr) gen.push(['Année', String(yr)]);
+    if (d.viewCount != null) gen.push(['Écoutes', String(d.viewCount)]);
+    if (d.lastViewedAt) gen.push(['Dernière écoute', fmtDate(d.lastViewedAt)]);
+    if (d.addedAt) gen.push(['Ajouté le', fmtDate(d.addedAt)]);
+    const r = Math.round((d.userRating ?? t.userRating ?? 0) / 2);
+    if (r) gen.push(['Note', `${'★'.repeat(r)} (${r}/5)`]);
+    const tech = techRows(t, d, P.cur && trackKey(P.cur) === trackKey(t));
+    const dl = (rows) => `<dl>${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
+    box.querySelector('.ti-body').innerHTML = `${gen.length ? `<h3 class="ti-sec">Général</h3>${dl(gen)}` : ''}${tech.length ? `<h3 class="ti-sec">Fichier</h3>${dl(tech)}` : ''}`;
+  }
+  document.addEventListener('click', (e) => {
+    const o = document.getElementById('trkInfo');
+    if (o && (e.target === o || e.target.closest('[data-ti="close"]'))) { e.stopPropagation(); o.remove(); }
+  }, true);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') document.getElementById('trkInfo')?.remove(); }, true);
+  if (typeof MENU_HOOKS !== 'undefined') {
+    MENU_HOOKS.push((kind, item) => (kind === 'track' && item?.title ? ['-', { label: 'Informations', icon: 'info', run: () => showTrackInfo(item) }] : []));
+  }
+  window.OndeTrackInfo = { show: showTrackInfo };
 
   /* ───────────────────────── Visualiseurs ───────────────────────── */
   const canvas = $('#npViz'), ctx = canvas.getContext('2d');
