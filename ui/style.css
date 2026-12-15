@@ -221,6 +221,9 @@ img.loaded ~ .ph { display: none; }
 .album-head .btn-pill { height: 40px; padding: 0 14px; }
 .summary { color: var(--muted); line-height: 1.7; max-width: 760px; margin-top: 36px; font-size: 14px; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; cursor: pointer; white-space: pre-line; }
 .summary.open { -webkit-line-clamp: unset; }
+/* Description de playlist, dans l'en-tête : 3 lignes, clic pour tout afficher */
+.summary.pl-desc { margin-top: 10px; max-width: 620px; -webkit-line-clamp: 3; font-size: 13.5px; line-height: 1.6; }
+.summary.pl-desc.open { -webkit-line-clamp: unset; }
 #moreBy .shelf { margin-top: 40px; }
 
 /* ── Artiste ── */

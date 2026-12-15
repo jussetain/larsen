@@ -516,6 +516,7 @@ const VIEWS = {
         <div class="album-head"><div class="album-cover">${img(thumb, 520, 'playlist', srvOf(p))}</div>
           <div class="album-meta"><div class="kicker">Playlist${srvBadge(p)}</div><h1 class="album-title">${esc(p.title)}</h1>
             <div class="album-sub"><span>${plural(tracks.length, 'titre')}, ${fmtLong(dur)}</span></div>
+            ${p.summary?.trim() ? `<p class="summary pl-desc" data-act="expand" title="Afficher tout">${esc(p.summary.trim())}</p>` : ''}
             <div class="actions"><button class="btn-play-big" data-act="play-playlist" data-id="${id}">${I.play}</button>
               <button class="btn-pill" data-act="play-playlist" data-shuffle="1" data-id="${id}">${I.shuffle}Aléatoire</button></div></div></div>
         ${tracks.length ? trackList(tracks, { album: true, cover: true }) : emptyState('Playlist vide')}</div>`,
