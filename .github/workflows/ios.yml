@@ -1,0 +1,239 @@
+# Larsen pour iOS : compilation sur macOS (GitHub), puis envoi sur TestFlight.
+#
+# - « build » : compile l'application pour le simulateur iOS, sans signature ni secret.
+#   C'est la preuve que tout compile (Rust pour iOS, plugin Swift native-audio, projet Xcode).
+# - « testflight » : ne tourne QUE si les 4 secrets Apple existent (APPLE_API_KEY_ID,
+#   APPLE_API_ISSUER, APPLE_API_KEY = contenu du fichier .p8, APPLE_TEAM_ID). Compile pour
+#   iPhone, signe automatiquement avec la clé d'API App Store Connect, exporte l'IPA
+#   « app-store-connect » et l'envoie sur App Store Connect (TestFlight).
+#
+# Identifiant iOS : com.jussetain.larsen (tauri.ios.conf.json ; « app.onde.player » est pris chez
+# Apple et reste celui de Windows / Linux dans tauri.conf.json).
+#
+# Le projet Xcode (gen/apple) n'est pas versionné : `tauri ios init` le régénère à chaque
+# exécution à partir de tauri.conf.json (+ tauri.ios.conf.json, Info.ios.plist, icons/ios).
+# Une seule source de vérité, rien à resynchroniser à la main quand la config change.
+name: iOS
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+    # Branches de travail iOS : compilation de vérification (le job TestFlight n'y tourne pas).
+    branches: ['feat/ios**']
+
+permissions:
+  contents: read
+
+env:
+  TAURI_CLI_VERSION: 2.13.1
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Compilation iOS (simulateur, sans signature)
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          key: ios-sim
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 20
+
+      - name: Xcode le plus récent (SDK iOS 26+ exigé par App Store Connect)
+        run: |
+          x=$(ls -d /Applications/Xcode_*.app | grep -v beta | sort -V | tail -n 1)
+          sudo xcode-select -s "$x"
+          xcodebuild -version
+
+      - name: CLI Tauri
+        run: |
+          npm install -g @tauri-apps/cli@${{ env.TAURI_CLI_VERSION }}
+          tauri --version
+          xcodebuild -version
+
+      - name: Projet Xcode (tauri ios init)
+        run: tauri ios init --ci
+
+      - name: Compilation pour le simulateur (arm64, debug, sans signature)
+        run: tauri ios build --target aarch64-sim --debug --ci
+
+      - name: Vérification de l'application produite
+        run: |
+          app=$(find gen/apple/build -name '*.app' -type d | head -n 1)
+          if [ -z "$app" ]; then echo "::error::Aucune application .app produite"; find gen/apple/build -maxdepth 4; exit 1; fi
+          echo "Application : $app"
+          plutil -p "$app/Info.plist"
+          # Lecture en arrière-plan et schéma larsen:// (jams) doivent être déclarés.
+          plutil -extract UIBackgroundModes json -o - "$app/Info.plist" | grep -q '"audio"'
+          plutil -extract CFBundleURLTypes json -o - "$app/Info.plist" | grep -q '"larsen"'
+          test "$(plutil -extract CFBundleIdentifier raw -o - "$app/Info.plist")" = "com.jussetain.larsen"
+          du -sh "$app"
+
+      - name: Lancement dans le simulateur (l'application doit démarrer sans planter)
+        run: |
+          app=$(find gen/apple/build -name '*.app' -type d | head -n 1)
+          udid=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k,v in d.items() if 'iOS' in k for x in v if x['name'].startswith('iPhone')))")
+          echo "Simulateur : $udid"
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl install "$udid" "$app"
+          pid=$(xcrun simctl launch "$udid" com.jussetain.larsen | awk '{print $NF}')
+          echo "PID : $pid"
+          sleep 30
+          xcrun simctl io "$udid" screenshot simulateur.png
+          xcrun simctl spawn "$udid" log show --last 3m --style compact --predicate 'process == "Larsen"' > simulateur.log || true
+          grep -i "native-audio\|error\|panick" simulateur.log | tail -40 || true
+          if ! kill -0 "$pid" 2>/dev/null; then echo "::error::L'application s'est arrêtée au démarrage"; tail -150 simulateur.log; exit 1; fi
+
+      - name: Capture d'écran et journal du simulateur
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: simulateur-ios
+          path: |
+            simulateur.png
+            simulateur.log
+          if-no-files-found: ignore
+
+  device:
+    name: Compilation iPhone (release, sans signature)
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          key: ios-device
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 20
+
+      - name: Xcode le plus récent (SDK iOS 26+ exigé par App Store Connect)
+        run: |
+          x=$(ls -d /Applications/Xcode_*.app | grep -v beta | sort -V | tail -n 1)
+          sudo xcode-select -s "$x"
+          xcodebuild -version
+
+      - name: CLI Tauri
+        run: npm install -g @tauri-apps/cli@${{ env.TAURI_CLI_VERSION }}
+
+      - name: Projet Xcode (tauri ios init)
+        run: tauri ios init --ci
+
+      # Même chemin que pour TestFlight (release, arm64, archive), sans la signature :
+      # prouve que la version iPhone compile même sans aucun secret.
+      - name: Compilation iPhone (release, arm64, IPA non signé)
+        run: |
+          tauri ios build --target aarch64 --no-sign --ci
+          ipa=$(find gen/apple/build -name '*.ipa' | head -n 1)
+          if [ -z "$ipa" ]; then echo "::error::Aucun IPA produit"; find gen/apple/build -maxdepth 4; exit 1; fi
+          ls -lh "$ipa"
+
+  # Les secrets ne sont pas lisibles dans un `if:` de job : on les teste ici.
+  secrets:
+    name: Secrets Apple présents ?
+    runs-on: ubuntu-latest
+    outputs:
+      ok: ${{ steps.check.outputs.ok }}
+    steps:
+      - id: check
+        env:
+          KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          KEY: ${{ secrets.APPLE_API_KEY }}
+          TEAM: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -n "$KEY_ID" ] && [ -n "$ISSUER" ] && [ -n "$KEY" ] && [ -n "$TEAM" ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Secrets Apple absents : envoi TestFlight ignoré (APPLE_API_KEY_ID, APPLE_API_ISSUER, APPLE_API_KEY, APPLE_TEAM_ID)."
+          fi
+
+  testflight:
+    name: TestFlight
+    # Indépendant des compilations de vérification (il recompile lui-même en release pour l'iPhone) :
+    # les runners macOS arm64 sont parfois saturés, inutile d'attendre trois machines à la suite.
+    needs: [secrets]
+    # Sur un tag v* ou à la demande (pas sur les poussées de branches de travail).
+    if: needs.secrets.outputs.ok == 'true' && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: macos-26
+    env:
+      # Signature automatique : la CLI Tauri passe à xcodebuild -allowProvisioningUpdates
+      # -authenticationKeyPath / -authenticationKeyID / -authenticationKeyIssuerID.
+      APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_API_KEY: ${{ secrets.APPLE_API_KEY_ID }}
+      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          key: ios-device
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 20
+
+      - name: Xcode le plus récent (SDK iOS 26+ exigé par App Store Connect)
+        run: |
+          x=$(ls -d /Applications/Xcode_*.app | grep -v beta | sort -V | tail -n 1)
+          sudo xcode-select -s "$x"
+          xcodebuild -version
+
+      - name: CLI Tauri
+        run: npm install -g @tauri-apps/cli@${{ env.TAURI_CLI_VERSION }}
+
+      - name: Clé d'API App Store Connect
+        env:
+          KEY_CONTENT: ${{ secrets.APPLE_API_KEY }}
+        run: |
+          # altool cherche la clé dans ~/private_keys/AuthKey_<ID>.p8 ; xcodebuild la reçoit par son chemin.
+          mkdir -p ~/private_keys
+          key="$HOME/private_keys/AuthKey_${APPLE_API_KEY}.p8"
+          printf '%s\n' "$KEY_CONTENT" > "$key"
+          chmod 600 "$key"
+          echo "APPLE_API_KEY_PATH=$key" >> "$GITHUB_ENV"
+
+      - name: Projet Xcode (tauri ios init)
+        run: tauri ios init --ci
+
+      - name: Compilation, signature et export IPA (App Store Connect)
+        run: |
+          # Numéro de build (CFBundleVersion) croissant exigé par App Store Connect : numéro d'exécution
+          # du workflow. (Pas --build-number : la CLI l'ajoute à la version, 0.3.3.N, refusé par Apple
+          # qui n'accepte que trois nombres.) La version affichée reste celle de tauri.conf.json.
+          # Avec APPLE_API_KEY / APPLE_API_ISSUER / APPLE_API_KEY_PATH, la CLI compile sans signer puis
+          # exporte avec xcodebuild -allowProvisioningUpdates -authenticationKey… (signature gérée par Apple).
+          tauri ios build --target aarch64 --export-method app-store-connect --ci \
+            --config "{\"bundle\":{\"iOS\":{\"bundleVersion\":\"${{ github.run_number }}\"}}}"
+
+      - name: Envoi sur TestFlight
+        run: |
+          ipa=$(find gen/apple/build -name '*.ipa' | head -n 1)
+          if [ -z "$ipa" ]; then echo "::error::Aucun IPA produit"; find gen/apple/build -maxdepth 4; exit 1; fi
+          echo "IPA : $ipa"
+          xcrun altool --upload-app --type ios --file "$ipa" \
+            --apiKey "$APPLE_API_KEY" --apiIssuer "$APPLE_API_ISSUER"
+
+      - name: Nettoyage de la clé
+        if: always()
+        run: rm -rf ~/private_keys

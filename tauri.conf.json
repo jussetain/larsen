@@ -36,7 +36,10 @@
                                 "icons/icon.png",
                                 "icons/icon.ico"
                             ],
-                   "createUpdaterArtifacts":  true
+                   "createUpdaterArtifacts":  true,
+                   "iOS":  {
+                               "minimumSystemVersion":  "15.0"
+                           }
                },
     "mainBinaryName":  "Larsen",
     "plugins":  {
@@ -50,6 +53,14 @@
                                                 }
                                 },
                     "deep-link":  {
+                                      "mobile":  [
+                                                     {
+                                                         "scheme":  [
+                                                                         "larsen"
+                                                                     ],
+                                                         "appLink":  false
+                                                     }
+                                                 ],
                                       "desktop":  {
                                                       "schemes":  [
                                                                       "larsen"

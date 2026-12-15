@@ -43,6 +43,10 @@ pub fn parse_code(input: &str) -> Option<String> {
 }
 
 fn show_main<R: Runtime>(app: &AppHandle<R>) {
+    // Mobile : l'application est déjà au premier plan quand iOS lui transmet le lien.
+    #[cfg(mobile)]
+    let _ = app;
+    #[cfg(desktop)]
     if let Some(w) = app.get_webview_window(MAIN) {
         let _ = w.unminimize();
         let _ = w.show();
@@ -61,6 +65,8 @@ fn deliver<R: Runtime>(app: &AppHandle<R>, url: &str) {
 
 /// Plugin « instance unique » : à enregistrer AVANT tous les autres plugins.
 /// Avec la fonction deep-link, les arguments (le lien) sont d'abord transmis au plugin deep-link.
+/// Bureau seulement : sur iOS, le système relaie lui-même le lien à l'application ouverte.
+#[cfg(desktop)]
 pub fn single_instance<R: Runtime>() -> tauri::plugin::TauriPlugin<R> {
     tauri_plugin_single_instance::init(|app, _argv, _cwd| show_main(app))
 }

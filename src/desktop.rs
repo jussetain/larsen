@@ -1,7 +1,7 @@
 //! Intégration bureau Windows : contrôles multimédias du système (SMTC : menu
 //! volume, touches multimédia du clavier), icône dans la zone de notification,
-//! « fermer dans la zone de notification », mode mini-lecteur, et lecture
-//! en texte brut des flux Plex (paroles).
+//! « fermer dans la zone de notification » et mode mini-lecteur.
+//! Module de bureau seulement : sur mobile, src/mobile.rs le remplace.
 //!
 //! Le lecteur vit dans la page : Rust ne fait que relayer. La page envoie
 //! l'état (`desktop_now_playing`, `desktop_playback`) et reçoit les commandes
@@ -268,33 +268,4 @@ pub fn desktop_mini(on: bool, window: WebviewWindow, d: State<Desktop>) -> Resul
         }
     }
     Ok(())
-}
-
-/// GET sur le serveur Plex, réponse en texte brut (paroles LRC/TXT de /library/streams/{id}).
-#[tauri::command]
-pub async fn plex_get_text(path: String, machine_id: Option<String>, app: State<'_, crate::App>) -> Result<String, String> {
-    let c = app.snapshot();
-    // machineId : titre d'un autre serveur (bibliothèque commune), joint avec son propre jeton.
-    let s = match machine_id.filter(|m| !m.is_empty()) {
-        Some(id) => crate::multi::resolve(&app, &id).await?,
-        None => c.server.ok_or("Aucun serveur sélectionné.")?,
-    };
-    if !path.starts_with('/') {
-        return Err("Chemin invalide.".into());
-    }
-    let r = app
-        .http
-        .get(format!("{}{}", s.uri, path))
-        .header("X-Plex-Token", &s.token)
-        .header("X-Plex-Client-Identifier", &c.client_id)
-        .header("X-Plex-Product", crate::plex::PRODUCT)
-        .send()
-        .await
-        .map_err(|e| format!("Connexion au serveur impossible : {e}"))?;
-    let st = r.status();
-    if !st.is_success() {
-        return Err(format!("Plex a répondu {st}"));
-    }
-    let bytes = r.bytes().await.map_err(|e| e.to_string())?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }

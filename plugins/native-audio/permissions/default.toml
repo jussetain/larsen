@@ -1,0 +1,20 @@
+"$schema" = "schemas/schema.json"
+
+[default]
+description = """
+Commandes du lecteur natif que la page peut appeler : pause, reprise, déplacement,
+volume, passage au titre préchargé, arrêt, et abonnement aux événements
+(temps, état, fin de titre, erreurs, commandes de l'écran verrouillé).
+Le chargement d'une URL (open / enqueue) et les métadonnées de l'écran verrouillé
+ne passent que par le Rust de l'application.
+"""
+permissions = [
+  "allow-pause",
+  "allow-resume",
+  "allow-seek",
+  "allow-volume",
+  "allow-skip",
+  "allow-stop",
+  "allow-register-listener",
+  "allow-remove-listener",
+]

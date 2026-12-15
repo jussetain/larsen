@@ -458,8 +458,9 @@
     const thumb = trackThumb(t);
     call('desktop_now_playing', {
       title: t.title || '', artist: trackArtist(t), album: t.parentTitle || '',
-      // (Pochette Subsonic : servie par le proxy de l'app, illisible pour Windows : pas de vignette.)
-      cover: thumb && isPlex(t) ? art(thumb, 512, srvOf(t)) : null, durationMs: t.duration ? Math.round(t.duration) : null,
+      // (Pochette Subsonic : servie par le proxy de l'app, illisible pour Windows : pas de vignette.
+      //  Sur iOS, le Rust la télécharge lui-même pour l'écran verrouillé : src/native_audio.rs.)
+      cover: thumb && (isPlex(t) || window.LARSEN_MOBILE) ? art(thumb, 512, srvOf(t)) : null, durationMs: t.duration ? Math.round(t.duration) : null,
     });
     desktopState();
   }

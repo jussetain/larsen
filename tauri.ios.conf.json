@@ -1,0 +1,13 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "identifier": "com.jussetain.larsen",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Larsen",
+        "backgroundColor": "#08080c"
+      }
+    ]
+  }
+}

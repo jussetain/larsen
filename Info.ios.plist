@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Fusionné par la CLI Tauri dans l'Info.plist du projet Xcode généré (tauri ios init / build). -->
+<plist version="1.0">
+<dict>
+	<!-- Lecture en arrière-plan / écran verrouillé (lecteur natif AVQueuePlayer, plugins/native-audio). -->
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
+	<!-- Liens larsen://jam/… (jams). Le plugin deep-link l'ajoute aussi depuis son build.rs, mais
+	     seulement quand ce script est réexécuté : avec le cache de compilation de la CI et un projet
+	     Xcode régénéré, il ne l'est pas toujours. Déclaré ici, il est toujours présent. -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER).larsen</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>larsen</string>
+			</array>
+		</dict>
+	</array>
+	<!-- Serveurs Plex / Subsonic de l'utilisateur, souvent en http:// sur le réseau local :
+	     flux lus par AVFoundation (ForMedia) et pochettes affichées par la page (InWebContent).
+	     Les appels d'API passent par le Rust (rustls), non concerné par ATS. -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoadsForMedia</key>
+		<true/>
+		<key>NSAllowsArbitraryLoadsInWebContent</key>
+		<true/>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<!-- iOS 14+ : accès au réseau local (serveur Plex / Subsonic à la maison). -->
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Larsen se connecte à ton serveur Plex ou Subsonic sur le réseau local pour lire ta musique.</string>
+	<!-- Uniquement du HTTPS / TLS standard : exempté des formalités d'exportation (TestFlight). -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+</dict>
+</plist>
