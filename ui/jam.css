@@ -1,0 +1,60 @@
+/* ───────────── Larsen · jams (écoute à plusieurs) — direction « Aura » ───────────── */
+
+/* Barre de lecture : bouton « Jam », remplacé par une pastille pendant une jam */
+.jam-chip { display: none; flex: none; white-space: nowrap; height: 30px; padding: 0 12px 0 9px; margin: 0 4px; border-radius: 99px; align-items: center; gap: 6px;
+  font-size: 12px; font-weight: 800; letter-spacing: .01em; color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent); transition: background .2s, transform .35s var(--spring); position: relative; }
+.jam-chip:hover { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.jam-chip:active { transform: scale(.94); }
+.jam-chip svg { width: 15px; height: 15px; }
+.jam-chip::before { content: ""; position: absolute; top: 5px; right: 6px; width: 6px; height: 6px; border-radius: 50%; background: #5ee08b; box-shadow: 0 0 8px #5ee08b; animation: jam-pulse 2s ease-in-out infinite; }
+.jam-chip.lost::before { background: #ffb547; box-shadow: 0 0 8px #ffb547; }
+body.in-jam .jam-chip { display: inline-flex; }
+body.in-jam .btn-jam { display: none; }
+@keyframes jam-pulse { 50% { opacity: .35; } }
+
+/* Panneau de la file : appel à l'action, puis panneau de la jam */
+.jam-cta { display: flex; align-items: center; gap: 14px; padding: 4px 22px 6px; }
+.btn-pill.sm { height: 34px; padding: 0 14px; font-size: 12.5px; gap: 7px; }
+.btn-pill.sm svg { width: 15px; height: 15px; }
+
+.jam-box { margin: 6px 12px 4px; padding: 16px 16px 12px; border-radius: 20px; background: rgba(255,255,255,.045);
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.06), 0 18px 40px -26px var(--accent-soft); animation: pop .35s var(--spring); }
+.jam-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+.jam-live { display: inline-flex; align-items: center; gap: 8px; font-size: 11px; text-transform: uppercase; letter-spacing: .16em; color: var(--accent); font-weight: 800; }
+.jam-live i { width: 7px; height: 7px; border-radius: 50%; background: #5ee08b; box-shadow: 0 0 8px #5ee08b; animation: jam-pulse 2s ease-in-out infinite; }
+.jam-live.off i { background: #ffb547; box-shadow: 0 0 8px #ffb547; }
+.jam-code { font: 800 13px var(--font); letter-spacing: .18em; padding: 4px 10px; border-radius: 99px; background: rgba(255,255,255,.07); color: #fff; user-select: text; }
+
+.jam-people { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; }
+.jam-p { display: flex; align-items: center; gap: 10px; padding: 4px 4px; border-radius: 12px; min-width: 0; }
+.jam-p.away { opacity: .5; }
+.jam-av { --h: 200; flex: none; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font-size: 11.5px; font-weight: 800; color: #fff;
+  background: linear-gradient(135deg, hsl(var(--h) 70% 58%), hsl(calc(var(--h) + 40) 65% 38%)); box-shadow: 0 6px 16px -8px hsl(var(--h) 70% 50%); }
+.jam-pn { flex: 1; min-width: 0; font-weight: 700; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.jam-pn small { color: var(--faint); font-weight: 600; font-size: 12px; }
+.jam-badge { flex: none; font-size: 10.5px; font-weight: 800; padding: 2px 8px; border-radius: 99px; color: #0a0a0c; background: var(--accent); }
+.jam-badge.dim { color: var(--muted); background: rgba(255,255,255,.08); }
+
+.jam-share { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 12px; border-radius: 99px; background: rgba(0,0,0,.22); margin-bottom: 12px; }
+.jam-url { flex: 1; min-width: 0; font-size: 12px; font-weight: 600; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: text; }
+.jam-set { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.jam-set > span { white-space: nowrap; font-size: 12px; font-weight: 700; color: var(--muted); }
+.jam-set .seg button { white-space: nowrap; height: 28px; padding: 0 11px; font-size: 11.5px; }
+.jam-note { color: var(--faint); font-size: 11.5px; line-height: 1.55; margin: 4px 2px 6px; }
+.jam-foot { display: flex; justify-content: flex-end; padding-top: 4px; }
+.jam-leave { color: #ff8b96; }
+.jam-leave:hover { color: #ff5d6c; }
+
+/* Boîte « Rejoindre la jam » */
+.jam-dlg-ic { width: 46px; height: 46px; border-radius: 15px; display: grid; place-items: center; margin-bottom: 14px; color: #fff;
+  background: linear-gradient(135deg, var(--c1), var(--c2)); box-shadow: 0 12px 30px -12px var(--accent-soft); }
+.jam-dlg-ic svg { width: 24px; height: 24px; }
+.jam-dlg-code { margin-bottom: 14px; color: var(--muted); font-size: 13px; font-weight: 600; }
+.jam-dlg-code b { margin-left: 6px; font-size: 15px; letter-spacing: .18em; color: #fff; }
+.jam-dlg-l { display: block; margin: 4px 2px 8px; color: var(--muted); font-size: 12px; font-weight: 700; }
+.jam-dlg .field + .jam-dlg-l { margin-top: 12px; }
+
+/* Titres indisponibles pour au moins un participant */
+.trow.jam-na { opacity: .38; }
+.trow.jam-na .ttitle::after { content: "indisponible dans la jam"; margin-left: 8px; font-size: 10.5px; font-weight: 700; padding: 1px 7px; border-radius: 99px; background: rgba(255,255,255,.08); color: var(--muted); vertical-align: 1px; }
