@@ -229,7 +229,7 @@ pub fn run() {
     #[cfg(desktop)]
     let builder = builder.plugin(jam::single_instance()).plugin(tauri_plugin_updater::Builder::new().build());
     // iOS : lecture audio native (AVQueuePlayer, écran verrouillé), voir native_audio.rs.
-    #[cfg(target_os = "ios")]
+    #[cfg(mobile)]
     let builder = builder.plugin(tauri_plugin_native_audio::init());
     let builder = system::plugins(builder)
         .plugin(tauri_plugin_deep_link::init())
@@ -331,9 +331,9 @@ pub fn run() {
             desktop::desktop_mini,
             plex_get_text,
             #[cfg(mobile)]
-            native_audio::native_audio_open,
+            native_audio::mobile::native_audio_open,
             #[cfg(mobile)]
-            native_audio::native_audio_enqueue,
+            native_audio::mobile::native_audio_enqueue,
             system::sys_get,
             system::sys_set,
             system::sys_notify,

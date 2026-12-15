@@ -25,7 +25,7 @@ pub async fn desktop_now_playing(
     duration_ms: Option<u64>,
     app: AppHandle,
 ) -> Result<(), String> {
-    crate::native_audio::now_playing(app, title, artist, album, cover, duration_ms).await
+    crate::native_audio::mobile::now_playing(app, title, artist, album, cover, duration_ms).await
 }
 
 #[tauri::command]

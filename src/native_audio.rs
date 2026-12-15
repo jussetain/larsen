@@ -154,10 +154,7 @@ pub fn base64(data: &[u8]) -> String {
 }
 
 #[cfg(mobile)]
-pub use mobile::*;
-
-#[cfg(mobile)]
-mod mobile {
+pub mod mobile {
     use super::*;
     use crate::App;
     use serde_json::{json, Value};

@@ -43,6 +43,10 @@ pub fn parse_code(input: &str) -> Option<String> {
 }
 
 fn show_main<R: Runtime>(app: &AppHandle<R>) {
+    // Mobile : l'application est déjà au premier plan quand iOS lui transmet le lien.
+    #[cfg(mobile)]
+    let _ = app;
+    #[cfg(desktop)]
     if let Some(w) = app.get_webview_window(MAIN) {
         let _ = w.unminimize();
         let _ = w.show();
