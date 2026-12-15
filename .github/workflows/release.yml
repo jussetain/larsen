@@ -1,6 +1,6 @@
-# Larsen — builds Windows et Linux publiés en release publique à chaque tag « v* ».
-# Pour publier une version : mettre à jour "version" dans tauri.conf.json et Cargo.toml,
-# commiter, puis `git tag vX.Y.Z && git push origin vX.Y.Z`.
+# Larsen : la version Windows est compilée et publiée depuis le PC (scripts/release.ps1),
+# qui crée la release et son tag. Ce tag lance ce workflow : il compile Linux et ajoute l'AppImage,
+# le .deb et leur entrée dans latest.json à la même release.
 name: Release
 
 on:
@@ -18,9 +18,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: Windows
-            platform: windows-latest
-            args: --bundles nsis
           - name: Linux
             platform: ubuntu-22.04
             args: --bundles appimage,deb
