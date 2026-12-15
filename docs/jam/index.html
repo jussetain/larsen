@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex">
+  <title>Rejoindre une jam · Larsen</title>
+  <meta name="description" content="Écoute la même musique, en même temps, avec tes amis dans Larsen.">
+  <meta name="theme-color" content="#08080c">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='32' y2='32'%3E%3Cstop stop-color='%238f7bff'/%3E%3Cstop offset='1' stop-color='%23ff6aa0'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='9' fill='url(%23g)'/%3E%3Cpath d='M6.5 16c1.6 0 1.9-5.5 3.9-5.5S12.6 21.5 15 21.5s2.4-11 4.6-11 2.2 5.5 3.8 5.5h2.1' stroke='%23fff' stroke-width='2.3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <style>
+    /* Direction « Aura » de Larsen : sombre, halos de couleur, une seule police. Page autonome (aucune ressource externe). */
+    :root {
+      --bg: #060608; --text: #f5f3f0; --muted: rgba(245,243,240,.62); --faint: rgba(245,243,240,.38);
+      --c1: #e0573a; --c2: #6b2bd9; --c3: #f2b134; --accent: #f2b134;
+      --font: "Manrope", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+      --spring: cubic-bezier(.34,1.7,.5,1);
+      color-scheme: dark;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { min-height: 100%; }
+    body { font-family: var(--font); color: var(--text); background: var(--bg); -webkit-font-smoothing: antialiased; display: grid; place-items: center; min-height: 100vh; padding: 32px 20px; overflow-x: hidden; }
+    .ambient { position: fixed; inset: 0; pointer-events: none; overflow: hidden; z-index: 0; }
+    .ambient i { position: absolute; border-radius: 50%; filter: blur(110px); mix-blend-mode: screen; }
+    .b1 { width: 70vmax; height: 70vmax; background: var(--c1); opacity: .32; left: -22vmax; top: -40vmax; animation: d1 26s ease-in-out infinite alternate; }
+    .b2 { width: 60vmax; height: 60vmax; background: var(--c2); opacity: .34; right: -24vmax; top: 10vh; animation: d2 31s ease-in-out infinite alternate; }
+    .b3 { width: 44vmax; height: 44vmax; background: var(--c3); opacity: .14; left: 24vw; bottom: -30vmax; animation: d3 22s ease-in-out infinite alternate; }
+    @keyframes d1 { to { transform: translate(10vw, 8vh) scale(1.15); } }
+    @keyframes d2 { to { transform: translate(-12vw, -6vh) scale(.9); } }
+    @keyframes d3 { to { transform: translate(-8vw, -10vh) scale(1.2); } }
+    @media (prefers-reduced-motion: reduce) { .ambient i { animation: none; } }
+
+    .card { position: relative; z-index: 1; width: min(520px, 100%); padding: 44px 40px 34px; border-radius: 30px; text-align: center;
+      background: rgba(18,18,24,.62); backdrop-filter: blur(40px) saturate(1.5); -webkit-backdrop-filter: blur(40px) saturate(1.5);
+      box-shadow: 0 50px 110px -40px rgba(0,0,0,.8), inset 0 0 0 1px rgba(255,255,255,.08); animation: pop .5s var(--spring); }
+    @keyframes pop { from { opacity: 0; transform: scale(.94) translateY(8px); } }
+    .logo { width: 64px; height: 64px; margin: 0 auto 22px; filter: drop-shadow(0 14px 30px rgba(255,106,160,.35)); }
+    .kicker { font-size: 11.5px; text-transform: uppercase; letter-spacing: .18em; color: var(--accent); font-weight: 800; margin-bottom: 10px; }
+    h1 { font-size: clamp(28px, 6vw, 38px); font-weight: 800; letter-spacing: -.035em; line-height: 1.08; margin-bottom: 14px; }
+    .lead { color: var(--muted); font-size: 15px; line-height: 1.6; margin: 0 auto 26px; max-width: 400px; }
+    .code { display: inline-flex; align-items: center; gap: 10px; padding: 8px 16px; margin-bottom: 26px; border-radius: 99px; background: rgba(255,255,255,.06);
+      box-shadow: inset 0 0 0 1px rgba(255,255,255,.07); color: var(--muted); font-size: 13px; font-weight: 600; }
+    .code b { color: #fff; font-size: 17px; letter-spacing: .2em; font-weight: 800; user-select: all; }
+    .actions { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 10px; height: 54px; padding: 0 30px; border-radius: 99px; font: 800 15.5px var(--font);
+      text-decoration: none; cursor: pointer; border: 0; transition: transform .35s var(--spring), background .2s, color .2s; }
+    .btn svg { width: 20px; height: 20px; flex: none; }
+    .btn:hover { transform: scale(1.04); }
+    .btn:active { transform: scale(.96); }
+    .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    .primary { background: #fff; color: #0a0a0c; box-shadow: 0 14px 36px -10px rgba(224,87,58,.45); min-width: 260px; }
+    .ghost { height: 46px; background: rgba(255,255,255,.07); color: rgba(255,255,255,.86); font-size: 14px; }
+    .ghost:hover { background: rgba(255,255,255,.13); color: #fff; }
+    .status { min-height: 20px; margin-top: 16px; color: var(--faint); font-size: 12.5px; font-weight: 600; }
+    .steps { margin-top: 30px; padding-top: 24px; border-top: 1px solid rgba(255,255,255,.07); text-align: left; display: grid; gap: 14px; }
+    .step { display: grid; grid-template-columns: 30px 1fr; gap: 12px; align-items: start; color: var(--muted); font-size: 13.5px; line-height: 1.55; }
+    .step span { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: rgba(255,255,255,.07); color: #fff; font-weight: 800; font-size: 13px; }
+    .step b { color: var(--text); }
+    .foot { margin-top: 22px; color: var(--faint); font-size: 11.5px; line-height: 1.6; }
+    .foot a { color: var(--muted); }
+    .bad .code, .bad #open { display: none; }
+    @media (max-width: 480px) { .card { padding: 36px 22px 28px; } .primary { min-width: 0; width: 100%; } }
+  </style>
+</head>
+<body>
+  <div class="ambient" aria-hidden="true"><i class="b1"></i><i class="b2"></i><i class="b3"></i></div>
+  <main class="card" id="card">
+    <svg class="logo" viewBox="0 0 32 32" fill="none" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="32" y2="32"><stop stop-color="#8f7bff"/><stop offset="1" stop-color="#ff6aa0"/></linearGradient></defs><rect width="32" height="32" rx="9" fill="url(#lg)"/><path d="M6.5 16c1.6 0 1.9-5.5 3.9-5.5S12.6 21.5 15 21.5s2.4-11 4.6-11 2.2 5.5 3.8 5.5h2.1" stroke="#fff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <div class="kicker">Jam Larsen</div>
+    <h1 id="title">On t’invite à une jam</h1>
+    <p class="lead" id="lead">Écoute la même musique, en même temps, avec tes amis. Chacun l’écoute depuis ses propres sources Plex ou Subsonic.</p>
+    <div class="code" id="codeBox">Code de la jam <b id="code">—</b></div>
+    <div class="actions">
+      <a class="btn primary" id="open" href="#">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7.5 4.8v14.4c0 .8.9 1.3 1.6.9l11.3-7.2c.6-.4.6-1.3 0-1.7L9.1 3.9c-.7-.4-1.6.1-1.6.9z"/></svg>
+        Ouvrir dans Larsen
+      </a>
+      <a class="btn ghost" href="https://github.com/jussetain/larsen/releases/latest" rel="noopener">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10.5l5 5 5-5M5 19.5h14"/></svg>
+        Télécharger Larsen
+      </a>
+    </div>
+    <p class="status" id="status" role="status" aria-live="polite"></p>
+    <div class="steps">
+      <div class="step"><span>1</span><div><b>Larsen installé ?</b> « Ouvrir dans Larsen » lance l’appli et te propose de rejoindre la jam. Ton navigateur peut te demander l’autorisation d’ouvrir Larsen.</div></div>
+      <div class="step"><span>2</span><div><b>Pas encore ?</b> Télécharge Larsen (Windows ou Linux), connecte tes sources, puis reviens sur ce lien — ou saisis le code dans Larsen : file d’attente › « Rejoindre une jam… ».</div></div>
+      <div class="step"><span>3</span><div><b>Un titre n’entre dans la file que si tout le monde y a accès</b> dans ses propres bibliothèques. Les applis se parlent directement, d’ordinateur à ordinateur.</div></div>
+    </div>
+    <p class="foot">Cette page ne transmet rien : elle se contente d’ouvrir <code>larsen://</code> sur ton ordinateur.<br><a href="https://github.com/jussetain/larsen" rel="noopener">Larsen sur GitHub</a></p>
+  </main>
+  <script>
+    (function () {
+      // Code lu dans l'ancre (#K7QM2X) : jamais envoyé à un serveur.
+      var raw = decodeURIComponent((location.hash || '').replace(/^#\/?/, '')).trim();
+      var code = (raw.match(/^[A-Za-z0-9-]{4,16}/) || [''])[0].replace(/-/g, '').toUpperCase();
+      var status = document.getElementById('status');
+      if (code.length < 4 || code.length > 12) {
+        document.getElementById('card').classList.add('bad');
+        document.getElementById('title').textContent = 'Lien de jam incomplet';
+        document.getElementById('lead').textContent = 'Ce lien ne contient pas de code de jam. Demande à ton ami de te renvoyer le lien, ou saisis son code dans Larsen (file d’attente › « Rejoindre une jam… »).';
+        return;
+      }
+      var deep = 'larsen://jam/' + code;
+      document.getElementById('code').textContent = code;
+      document.title = 'Jam ' + code + ' · Larsen';
+      var open = document.getElementById('open');
+      open.href = deep;
+      function attempt() {
+        status.textContent = 'Ouverture de Larsen…';
+        var left = false;
+        var onBlur = function () { left = true; };
+        window.addEventListener('blur', onBlur, { once: true });
+        document.addEventListener('visibilitychange', onBlur, { once: true });
+        window.location.href = deep;
+        setTimeout(function () {
+          status.textContent = left ? 'Larsen devrait s’ouvrir. Rien ne se passe ? Clique sur « Ouvrir dans Larsen ».'
+            : 'Larsen ne s’est pas ouvert ? Installe-le avec « Télécharger Larsen », puis réessaie.';
+        }, 1800);
+      }
+      open.addEventListener('click', function (e) { e.preventDefault(); attempt(); });
+      // Tentative automatique au chargement (le navigateur peut demander une confirmation).
+      setTimeout(attempt, 500);
+    })();
+  </script>
+</body>
+</html>

@@ -27,6 +27,9 @@ discord-rich-presence = "1"
 md5 = "0.8"
 # Index local optionnel de la bibliothèque commune (src/index.rs)
 rusqlite = { version = "0.32", features = ["bundled"] }
+# Jams : liens larsen://jam/… (schéma dans tauri.conf.json) relayés à l'instance déjà ouverte (src/jam.rs)
+tauri-plugin-deep-link = "2"
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 
 [profile.release]
 opt-level = 3
@@ -43,6 +46,8 @@ keyring = { version = "3", features = ["windows-native"] }
 # … Secret Service (GNOME Keyring, KWallet) sous Linux, client D-Bus 100 % Rust (zbus) : aucune lib système à installer.
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3", features = ["async-secret-service", "async-io", "crypto-rust"] }
+# Jams : activer WebRTC dans WebKitGTK (réglage « enable-webrtc », src/jam.rs) ; même crate que wry, aucune lib en plus.
+webkit2gtk = { version = "3", features = ["v2_38"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }

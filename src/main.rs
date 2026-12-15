@@ -2,6 +2,7 @@
 
 mod desktop;
 mod index;
+mod jam;
 mod listens;
 mod live;
 mod lyrics;
@@ -175,7 +176,10 @@ async fn palette(url: String, app: State<'_, App>) -> Result<Vec<String>, String
 }
 
 fn main() {
-    system::plugins(tauri::Builder::default())
+    // Instance unique (enregistrée en premier) : un lien larsen://jam/… cliqué pendant que Larsen
+    // tourne est relayé à la fenêtre déjà ouverte au lieu d'en lancer une 2e (voir jam.rs).
+    system::plugins(tauri::Builder::default().plugin(jam::single_instance()))
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         // Flux audio proxifiés (Range + CORS, token gardé côté Rust) : voir stream.rs
@@ -232,6 +236,7 @@ fn main() {
             live::spawn(app.handle());
             system::setup(app)?;
             desktop::setup(app)?;
+            jam::setup(app);
             Ok(())
         })
         .on_window_event(desktop::on_window_event)
@@ -286,7 +291,9 @@ fn main() {
             listens::listens_test,
             listens::listens_add,
             update::update_check,
-            update::update_install
+            update::update_install,
+            jam::jam_take_link,
+            jam::jam_identity
         ])
         .run(tauri::generate_context!())
         .expect("erreur au lancement de Larsen");
