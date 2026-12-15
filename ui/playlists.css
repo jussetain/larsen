@@ -1,4 +1,4 @@
-﻿/* Onde · playlists, file d'attente, sélection, minuteur — style Aura */
+/* Onde · playlists, file d'attente, sélection, minuteur — style Aura */
 
 /* Sous-menus contextuels */
 .ctx button > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -40,7 +40,7 @@ body.sorting, body.sorting * { cursor: grabbing !important; }
 .q-sum:empty { display: none; }
 .q-tools { display: flex; gap: 14px; flex: none; }
 .link.sm { font-size: 12.5px; }
-.np-sum { color: rgba(255,255,255,.5); font-size: 12.5px; font-weight: 600; margin: -6px 0 10px; font-variant-numeric: tabular-nums; }
+.np-sum { color: rgba(255,255,255,.5); font-size: 12.5px; font-weight: 600; line-height: 1.4; margin: 0 0 10px; font-variant-numeric: tabular-nums; }
 
 /* Sélection multiple */
 .trow.sel { background: color-mix(in srgb, var(--accent) 16%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent); }
