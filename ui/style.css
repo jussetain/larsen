@@ -515,12 +515,19 @@ body.paused .np-art, body.paused .np-art::before { animation-play-state: paused;
 .rt-like.on { color: var(--accent); }
 .rt-like.on::after { display: none; }
 .rt-like.on:hover svg { filter: drop-shadow(0 0 8px var(--accent-soft)); }
-.rt-stars { display: inline-flex; flex-direction: row-reverse; }
+/* Étoile = .s-f (entière, couleur du bouton) + .s-h (moitié gauche, invisible sauf demi-note).
+   .on = pleine, .half = demi ; au survol (.pv, posé par rating.js) : .pv-f / .pv-h en blanc. */
+.rt-stars { display: inline-flex; }
 .rt-star { padding: 2px; color: rgba(255,255,255,.22); transition: color .15s, transform .25s var(--spring); }
 .rt-star svg { width: 13px; height: 13px; fill: currentColor; }
-.rt-star.on, .rt-star.on ~ .rt-star { color: var(--accent); }
-.rt-stars:hover .rt-star { color: rgba(255,255,255,.22); }
-.rt-star:hover, .rt-star:hover ~ .rt-star { color: #fff !important; transform: scale(1.12); }
+.rt-star .s-h { fill: transparent; transition: fill .15s; }
+.rt-star.on { color: var(--accent); }
+.rt-star.half .s-h { fill: var(--accent); }
+.rt-stars.pv .rt-star { color: rgba(255,255,255,.22); }
+.rt-stars.pv .rt-star .s-h { fill: transparent; }
+.rt-stars.pv .rt-star.pv-f { color: #fff; }
+.rt-stars.pv .rt-star.pv-h .s-h { fill: #fff; }
+.rt-star:hover { transform: scale(1.12); }
 /* barre de lecture et mini-lecteur : le cœur seul, dans sa colonne de grille */
 .rt-bar { display: contents; }
 /* Ligne d'étoiles sous l'artiste (barre + mini-lecteur) : hauteur fixe, toujours affichée */
@@ -532,8 +539,24 @@ body.paused .np-art, body.paused .np-art::before { animation-play-state: paused;
 .rt-np .rt-like { width: 40px; height: 40px; margin-left: -8px; }
 .rt-np .rt-like svg { width: 22px; height: 22px; }
 .rt-np .rt-star svg { width: 20px; height: 20px; }
-/* menu « Noter » : rangée d'étoiles dessinées, à la couleur d'accent */
-.ctx svg.stars-ic { width: 78px; height: 14px; color: var(--accent); }
+/* menu « Noter » (discover.js) : rangée de 5 étoiles cliquable à la demi-étoile + valeur en clair */
+.rp { display: flex; align-items: center; gap: 12px; height: 40px; padding: 0 8px 0 7px; border-radius: 10px; outline: none; }
+.rp:focus-visible { box-shadow: inset 0 0 0 1.5px var(--accent-soft); }
+.rp-stars { display: inline-flex; cursor: pointer; }
+.rp-s { display: block; padding: 3px; color: rgba(255,255,255,.2); transition: color .12s; }
+.ctx .rp-s svg { display: block; width: 20px; height: 20px; color: inherit; fill: currentColor; }
+.rp-s .s-h { fill: transparent; transition: fill .12s; }
+.rp-s.f { color: var(--accent); }
+.rp-s.h .s-h { fill: var(--accent); }
+.rp.pv .rp-s.f { color: #fff; }
+.rp.pv .rp-s.h .s-h { fill: #fff; }
+.rp-val { flex: 1; min-width: 74px; text-align: right; font-size: 12px; font-weight: 700; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rp.pv .rp-val { color: #fff; }
+/* badge de note (listes, pages, fenêtre Informations) : étoiles pleines + demi-étoile éventuelle */
+.trate svg, .ti-stars svg { display: inline-block; height: 10px; width: auto; fill: currentColor; vertical-align: -1px; }
+.trate svg .s-bg, .ti-stars svg .s-bg { fill: currentColor; opacity: .28; }
+.ti-stars { color: var(--accent); }
+.ti-stars svg { height: 12px; margin-right: 6px; }
 /* Clic droit › Informations (nowplaying.js) */
 .ti-overlay { position: fixed; inset: 0; z-index: 85; display: grid; place-items: center; background: rgba(4,4,6,.5); backdrop-filter: blur(8px); animation: fadein .2s ease; }
 .ti-card { position: relative; width: min(520px, calc(100vw - 60px)); max-height: calc(100vh - 80px); overflow: auto; padding: 26px 28px; border-radius: 24px; background: rgba(16,16,22,.88); backdrop-filter: blur(40px) saturate(1.6); box-shadow: 0 40px 100px rgba(0,0,0,.6), inset 0 0 0 1px rgba(255,255,255,.08); animation: pop .3s var(--spring); }

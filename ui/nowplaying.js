@@ -320,10 +320,12 @@
     if (d.viewCount != null) gen.push(['Écoutes', String(d.viewCount)]);
     if (d.lastViewedAt) gen.push(['Dernière écoute', fmtDate(d.lastViewedAt)]);
     if (d.addedAt) gen.push(['Ajouté le', fmtDate(d.addedAt)]);
-    const r = Math.round((d.userRating ?? t.userRating ?? 0) / 2);
-    if (r) gen.push(['Note', `${'★'.repeat(r)} (${r}/5)`]);
+    // Note à la demi-étoile (Plex) ou à l'étoile (Subsonic) : étoiles dessinées + « 3,5/5 ».
+    const D = window.Discover, ur = d.userRating ?? t.userRating;
+    const h = D?.halves ? D.halves({ ...t, userRating: ur }) : 2 * Math.round((ur || 0) / 2);
+    if (h) gen.push(['Note', { html: `<span class="ti-stars" role="img" aria-label="${D?.starsLabel ? D.starsLabel(h) : h / 2}">${D?.starsSvg ? D.starsSvg(h) : ''}</span>${String(h / 2).replace('.', ',')}/5` }]);
     const tech = techRows(t, d, P.cur && trackKey(P.cur) === trackKey(t));
-    const dl = (rows) => `<dl>${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
+    const dl = (rows) => `<dl>${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v?.html ?? esc(v)}</dd>`).join('')}</dl>`;
     box.querySelector('.ti-body').innerHTML = `${gen.length ? `<h3 class="ti-sec">Général</h3>${dl(gen)}` : ''}${tech.length ? `<h3 class="ti-sec">Fichier</h3>${dl(tech)}` : ''}`;
   }
   document.addEventListener('click', (e) => {
