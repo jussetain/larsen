@@ -61,6 +61,8 @@ fn deliver<R: Runtime>(app: &AppHandle<R>, url: &str) {
 
 /// Plugin « instance unique » : à enregistrer AVANT tous les autres plugins.
 /// Avec la fonction deep-link, les arguments (le lien) sont d'abord transmis au plugin deep-link.
+/// Bureau seulement : sur iOS, le système relaie lui-même le lien à l'application ouverte.
+#[cfg(desktop)]
 pub fn single_instance<R: Runtime>() -> tauri::plugin::TauriPlugin<R> {
     tauri_plugin_single_instance::init(|app, _argv, _cwd| show_main(app))
 }

@@ -1,0 +1,358 @@
+//! Larsen : cœur de l'application (bibliothèque). Le binaire de bureau (src/main.rs) appelle
+//! [`run`] ; sur iOS, c'est le projet Xcode généré par `tauri ios init` qui l'appelle via le
+//! point d'entrée mobile (`tauri::mobile_entry_point`).
+//!
+//! Propre au bureau (`#[cfg(desktop)]`) : zone de notification, SMTC, mini-lecteur
+//! (desktop.rs), mises à jour intégrées (update.rs), instance unique, lancement au démarrage
+//! et raccourcis globaux (system.rs). Sur mobile, mobile.rs et update_mobile.rs fournissent
+//! les mêmes commandes (erreur claire, ou relais vers le lecteur natif), et native_audio.rs
+//! construit côté Rust les URL de flux (jeton compris) passées au plugin native-audio.
+
+#[cfg(desktop)]
+mod desktop;
+#[cfg(mobile)]
+#[path = "mobile.rs"]
+mod desktop;
+mod index;
+mod jam;
+mod listens;
+mod live;
+mod lyrics;
+mod multi;
+mod native_audio;
+mod plex;
+mod stream;
+mod subsonic;
+mod system;
+#[cfg(desktop)]
+mod update;
+#[cfg(mobile)]
+#[path = "update_mobile.rs"]
+mod update;
+
+use plex::{Config, ServerInfo};
+use serde::Serialize;
+use serde_json::Value;
+use std::{path::PathBuf, sync::Mutex, time::Duration};
+use tauri::{Manager, State};
+use tauri_plugin_opener::OpenerExt;
+
+struct App {
+    cfg: Mutex<Config>,
+    path: PathBuf,
+    http: reqwest::Client,
+    /// Serveurs des amis (bibliothèque commune) : voir multi.rs.
+    reg: multi::Registry,
+}
+
+impl App {
+    fn snapshot(&self) -> Config {
+        self.cfg.lock().unwrap().clone()
+    }
+    fn update(&self, f: impl FnOnce(&mut Config)) -> Result<(), String> {
+        let data = {
+            let mut c = self.cfg.lock().unwrap();
+            f(&mut c);
+            serde_json::to_vec_pretty(&*c).map_err(|e| e.to_string())?
+        };
+        if let Some(dir) = self.path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(&self.path, data).map_err(|e| e.to_string())
+    }
+}
+
+#[derive(Serialize)]
+struct Session {
+    client_id: String,
+    has_account: bool,
+    server: Option<ServerInfo>,
+    /// Compte Plex désactivé dans Réglages › Sources.
+    plex_off: bool,
+    /// Sources Subsonic actives (id, nom) : l'app démarre sans Plex s'il y en a.
+    subsonic: Vec<(String, String)>,
+    default_source: String,
+}
+
+#[tauri::command]
+fn get_session(app: State<App>) -> Session {
+    let c = app.snapshot();
+    Session {
+        client_id: c.client_id,
+        has_account: c.user_token.is_some(),
+        server: c.server,
+        plex_off: c.plex_off,
+        subsonic: c.sources.iter().filter(|s| s.enabled).map(|s| (s.id.clone(), s.name.clone())).collect(),
+        default_source: c.default_source,
+    }
+}
+
+#[tauri::command]
+async fn login_start(handle: tauri::AppHandle, app: State<'_, App>) -> Result<plex::Pin, String> {
+    let cid = app.snapshot().client_id;
+    let pin = plex::create_pin(&app.http, &cid).await?;
+    handle
+        .opener()
+        .open_url(plex::auth_url(&cid, &pin.code), None::<&str>)
+        .map_err(|e| e.to_string())?;
+    Ok(pin)
+}
+
+#[tauri::command]
+async fn login_poll(id: u64, app: State<'_, App>) -> Result<bool, String> {
+    let cid = app.snapshot().client_id;
+    match plex::check_pin(&app.http, &cid, id).await? {
+        Some(tok) => {
+            app.update(|c| c.user_token = Some(tok))?;
+            Ok(true)
+        }
+        None => Ok(false),
+    }
+}
+
+#[tauri::command]
+async fn list_servers(app: State<'_, App>) -> Result<Vec<plex::ServerChoice>, String> {
+    let c = app.snapshot();
+    let tok = c.user_token.ok_or("Non connecté à Plex.")?;
+    plex::list_servers(&app.http, &c.client_id, &tok).await
+}
+
+#[tauri::command]
+async fn select_server(machine_id: String, app: State<'_, App>) -> Result<ServerInfo, String> {
+    let c = app.snapshot();
+    let tok = c.user_token.ok_or("Non connecté à Plex.")?;
+    let info = plex::connect_server(&app.http, &c.client_id, &tok, &machine_id).await?;
+    let saved = info.clone();
+    app.update(move |c| c.server = Some(saved))?;
+    Ok(info)
+}
+
+#[tauri::command]
+async fn connect_manual(uri: String, token: String, app: State<'_, App>) -> Result<ServerInfo, String> {
+    let cid = app.snapshot().client_id;
+    let uri = uri.trim().trim_end_matches('/').to_string();
+    let info = plex::identify(&app.http, &cid, &uri, token.trim()).await?;
+    let saved = info.clone();
+    app.update(move |c| c.server = Some(saved))?;
+    Ok(info)
+}
+
+#[tauri::command]
+fn logout(app: State<App>) -> Result<(), String> {
+    app.update(|c| {
+        c.user_token = None;
+        c.server = None;
+        c.plex_off = false;
+    })
+}
+
+/// Paroles de secours LRCLIB (option « Compléter les paroles avec LRCLIB », désactivée par défaut).
+#[tauri::command]
+async fn lrclib_lookup(artist: String, title: String, album: String, duration: u64, app: State<'_, App>) -> Result<Value, String> {
+    lyrics::lookup(&app.http, &artist, &title, &album, duration).await
+}
+
+#[tauri::command]
+async fn plex_get(path: String, app: State<'_, App>) -> Result<Value, String> {
+    let c = app.snapshot();
+    let s = c.server.ok_or("Aucun serveur sélectionné.")?;
+    plex::get_json(&app.http, &c.client_id, &s, &path).await
+}
+
+/// Comme plex_get, mais avec méthode HTTP au choix (PUT, POST, DELETE).
+#[tauri::command]
+async fn plex_send(method: String, path: String, app: State<'_, App>) -> Result<Value, String> {
+    let c = app.snapshot();
+    let s = c.server.ok_or("Aucun serveur sélectionné.")?;
+    let m = match method.to_ascii_uppercase().as_str() {
+        "PUT" => reqwest::Method::PUT,
+        "POST" => reqwest::Method::POST,
+        "DELETE" => reqwest::Method::DELETE,
+        "GET" => reqwest::Method::GET,
+        other => return Err(format!("Méthode non prise en charge : {other}")),
+    };
+    plex::send_json(&app.http, &c.client_id, &s, m, &path).await
+}
+
+#[tauri::command]
+async fn palette(url: String, app: State<'_, App>) -> Result<Vec<String>, String> {
+    // Pochette d'une source Subsonic : URL du proxy (…/ss/{id}/cover?id=…), lue directement côté Rust.
+    if let Ok(u) = reqwest::Url::parse(&url) {
+        let host = u.host_str().unwrap_or("");
+        let parts: Vec<&str> = u.path().trim_start_matches('/').split('/').collect();
+        let local = host.starts_with("plexstream") || u.scheme() == "plexstream";
+        if let (true, Some(i)) = (local, parts.iter().position(|p| *p == "ss")) {
+            let (Some(id), Some(&"cover")) = (parts.get(i + 1), parts.get(i + 2)) else { return Err("URL de pochette invalide.".into()) };
+            let cover = u.query_pairs().find(|(k, _)| k == "id").map(|(_, v)| v.into_owned()).unwrap_or_default();
+            let c = subsonic::conn(&app, id).await?;
+            let (bytes, _) = subsonic::cover_bytes(&app.http, &c, &cover, Some(64)).await?;
+            return plex::palette_of(&bytes);
+        }
+    }
+    plex::palette(&app.http, &url).await
+}
+
+/// GET sur le serveur Plex, réponse en texte brut (paroles LRC/TXT de /library/streams/{id}).
+#[tauri::command]
+async fn plex_get_text(path: String, machine_id: Option<String>, app: State<'_, App>) -> Result<String, String> {
+    let c = app.snapshot();
+    // machineId : titre d'un autre serveur (bibliothèque commune), joint avec son propre jeton.
+    let s = match machine_id.filter(|m| !m.is_empty()) {
+        Some(id) => multi::resolve(&app, &id).await?,
+        None => c.server.ok_or("Aucun serveur sélectionné.")?,
+    };
+    if !path.starts_with('/') {
+        return Err("Chemin invalide.".into());
+    }
+    let r = app
+        .http
+        .get(format!("{}{}", s.uri, path))
+        .header("X-Plex-Token", &s.token)
+        .header("X-Plex-Client-Identifier", &c.client_id)
+        .header("X-Plex-Product", plex::PRODUCT)
+        .send()
+        .await
+        .map_err(|e| format!("Connexion au serveur impossible : {e}"))?;
+    let st = r.status();
+    if !st.is_success() {
+        return Err(format!("Plex a répondu {st}"));
+    }
+    let bytes = r.bytes().await.map_err(|e| e.to_string())?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let builder = tauri::Builder::default();
+    // Instance unique (enregistrée en premier) : un lien larsen://jam/… cliqué pendant que Larsen
+    // tourne est relayé à la fenêtre déjà ouverte au lieu d'en lancer une 2e (voir jam.rs).
+    #[cfg(desktop)]
+    let builder = builder.plugin(jam::single_instance()).plugin(tauri_plugin_updater::Builder::new().build());
+    // iOS : lecture audio native (AVQueuePlayer, écran verrouillé), voir native_audio.rs.
+    #[cfg(target_os = "ios")]
+    let builder = builder.plugin(tauri_plugin_native_audio::init());
+    let builder = system::plugins(builder)
+        .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_opener::init())
+        // Flux audio proxifiés (Range + CORS, token gardé côté Rust) : voir stream.rs
+        // Route « /{machineId}/part… » : flux d'un autre serveur (bibliothèque commune),
+        // relayé avec le jeton de CE serveur ; « /part… » : serveur maison.
+        .register_asynchronous_uri_scheme_protocol("plexstream", |ctx, request, responder| {
+            let handle = ctx.app_handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let app = handle.state::<App>();
+                let c = app.snapshot();
+                let http = app.http.clone();
+                let path = request.uri().path().trim_start_matches('/').to_string();
+                // « /ss/{sourceId}/part|transcode|cover » : source Subsonic (voir stream.rs).
+                if let Some(rest) = path.strip_prefix("ss/") {
+                    let (id, route) = rest.split_once('/').unwrap_or((rest, ""));
+                    let conn = subsonic::conn(&app, id).await;
+                    let route = route.to_string();
+                    return responder.respond(stream::serve_subsonic(http, conn, &route, request).await);
+                }
+                let server = match path.split_once('/') {
+                    Some((id, _)) if !id.is_empty() => match multi::resolve(&app, id).await {
+                        Ok(s) => Some(s),
+                        Err(e) => return responder.respond(stream::unavailable(e)),
+                    },
+                    _ => c.server,
+                };
+                responder.respond(stream::serve(http, c.client_id, server, request).await);
+            });
+        })
+        .setup(|app| {
+            let path = app.path().app_config_dir()?.join("config.json");
+            let mut cfg: Config = std::fs::read(&path)
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default();
+            let fresh = cfg.client_id.is_empty();
+            if fresh {
+                cfg.client_id = uuid::Uuid::new_v4().to_string();
+            }
+            let http = reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(60))
+                .build()?;
+            let http_l = http.clone();
+            let state = App { cfg: Mutex::new(cfg), path, http, reg: Default::default() };
+            if fresh {
+                let _ = state.update(|_| {});
+            }
+            app.manage(state);
+            app.manage(index::Index::default());
+            app.manage(update::Pending::default());
+            app.manage(listens::Listens::new(app.path().app_config_dir()?, http_l));
+            listens::spawn_flusher(app.handle());
+            live::spawn(app.handle());
+            system::setup(app)?;
+            desktop::setup(app)?;
+            jam::setup(app);
+            Ok(())
+        });
+    #[cfg(desktop)]
+    let builder = builder.on_window_event(desktop::on_window_event);
+    builder
+        .invoke_handler(tauri::generate_handler![
+            get_session,
+            login_start,
+            login_poll,
+            list_servers,
+            select_server,
+            connect_manual,
+            logout,
+            plex_get,
+            plex_send,
+            palette,
+            lrclib_lookup,
+            multi::multi_get,
+            multi::multi_set,
+            multi::multi_servers,
+            multi::multi_test,
+            multi::plex_get_on,
+            multi::plex_send_on,
+            subsonic::sources_list,
+            subsonic::sources_test,
+            subsonic::sources_add,
+            subsonic::sources_edit,
+            subsonic::sources_remove,
+            subsonic::sources_set,
+            subsonic::subsonic_get,
+            index::index_status,
+            index::index_sync,
+            index::index_cancel,
+            index::index_delete,
+            index::index_query,
+            desktop::desktop_now_playing,
+            desktop::desktop_playback,
+            desktop::desktop_set_close_to_tray,
+            desktop::desktop_quit,
+            desktop::desktop_mini,
+            plex_get_text,
+            #[cfg(mobile)]
+            native_audio::native_audio_open,
+            #[cfg(mobile)]
+            native_audio::native_audio_enqueue,
+            system::sys_get,
+            system::sys_set,
+            system::sys_notify,
+            system::sys_presence,
+            system::sys_clear_cache,
+            system::sys_open_url,
+            system::lastfm_connect,
+            system::lastfm_finish,
+            system::lastfm_disconnect,
+            system::lastfm_track,
+            listens::listens_status,
+            listens::listens_configure,
+            listens::listens_test,
+            listens::listens_add,
+            update::update_check,
+            update::update_install,
+            jam::jam_take_link,
+            jam::jam_identity
+        ])
+        .run(tauri::generate_context!())
+        .expect("erreur au lancement de Larsen");
+}

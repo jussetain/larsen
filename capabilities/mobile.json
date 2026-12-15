@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "mobile",
+  "description": "iOS : lecteur audio natif (pause, reprise, déplacement, volume, événements). Le chargement des flux passe par le Rust.",
+  "windows": ["main"],
+  "platforms": ["iOS", "android"],
+  "permissions": ["native-audio:default"]
+}

@@ -25,6 +25,8 @@
      window.ondeAudio = { analyser, context, engine }  pour le visualiseur
 */
 (() => {
+  // iOS : ui/native-audio.js a déjà installé le moteur natif (AVQueuePlayer) : rien à faire ici.
+  if (window.OndeEngine?.native) return;
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
   const num = (v) => { const n = parseFloat(v); return Number.isFinite(n) ? n : null; };
 

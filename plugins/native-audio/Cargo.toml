@@ -1,0 +1,15 @@
+[package]
+name = "tauri-plugin-native-audio"
+version = "0.1.0"
+description = "Larsen — lecture audio native iOS (AVQueuePlayer, écran verrouillé, arrière-plan)"
+edition = "2021"
+publish = false
+# Exigé par tauri-plugin : transmet les permissions du plugin à l'application.
+links = "tauri-plugin-native-audio"
+
+[dependencies]
+tauri = "2"
+serde_json = "1"
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }

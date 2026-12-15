@@ -13,6 +13,9 @@
 //! Les réglages sont gardés dans `system.json` (dossier de configuration de l'app),
 //! à part de `config.json` (session Plex).
 
+// Mobile : raccourcis, Discord et lancement au démarrage sont absents (voir plus bas).
+#![cfg_attr(mobile, allow(dead_code, unused_imports))]
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -22,8 +25,14 @@ use std::sync::{
     Arc, Mutex,
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::{App, AppHandle, Emitter, Manager, Runtime, State};
+#[cfg(desktop)]
+use tauri::Emitter;
+use tauri::{App, AppHandle, Manager, Runtime, State};
+// Bureau seulement : lancement à l'ouverture de session et raccourcis globaux n'existent pas
+// sur iOS (réglages ignorés ou refusés avec un message clair), pas plus que Discord.
+#[cfg(desktop)]
 use tauri_plugin_autostart::ManagerExt as _;
+#[cfg(desktop)]
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutEvent, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
@@ -93,6 +102,7 @@ impl Default for SysConfig {
 pub struct Sys {
     cfg: Mutex<SysConfig>,
     path: PathBuf,
+    #[cfg(desktop)]
     hotkeys: Mutex<Vec<(Shortcut, String)>>,
     hotkey_errors: Mutex<BTreeMap<String, String>>,
     discord: Mutex<mpsc::Sender<Rpc>>,
@@ -122,7 +132,14 @@ impl Sys {
     }
 }
 
+/// Plugins à enregistrer sur le Builder (avant `setup`). Mobile : notifications seulement.
+#[cfg(mobile)]
+pub fn plugins<R: Runtime>(b: tauri::Builder<R>) -> tauri::Builder<R> {
+    b.plugin(tauri_plugin_notification::init())
+}
+
 /// Plugins à enregistrer sur le Builder (avant `setup`).
+#[cfg(desktop)]
 pub fn plugins<R: Runtime>(b: tauri::Builder<R>) -> tauri::Builder<R> {
     b.plugin(tauri_plugin_autostart::init(
         tauri_plugin_autostart::MacosLauncher::LaunchAgent,
@@ -185,6 +202,7 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
     let sys = Sys {
         cfg: Mutex::new(cfg),
         path,
+        #[cfg(desktop)]
         hotkeys: Mutex::new(Vec::new()),
         hotkey_errors: Mutex::new(BTreeMap::new()),
         discord: Mutex::new(tx),
@@ -194,11 +212,18 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
     };
     sys.push_discord();
     app.manage(sys);
-    let handle = app.handle().clone();
-    apply_hotkeys(&handle, &handle.state::<Sys>());
+    #[cfg(desktop)]
+    {
+        let handle = app.handle().clone();
+        apply_hotkeys(&handle, &handle.state::<Sys>());
+    }
     Ok(())
 }
 
+#[cfg(mobile)]
+fn apply_hotkeys(_app: &AppHandle, _sys: &Sys) {}
+
+#[cfg(desktop)]
 fn apply_hotkeys(app: &AppHandle, sys: &Sys) {
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
@@ -256,7 +281,10 @@ fn view(app: &AppHandle, sys: &Sys) -> SysView {
     let c = sys.snapshot();
     SysView {
         start_minimized: c.start_minimized,
+        #[cfg(desktop)]
         autostart: app.autolaunch().is_enabled().unwrap_or(false),
+        #[cfg(mobile)]
+        autostart: false,
         hotkeys_on: c.hotkeys_on,
         hotkeys: c.hotkeys.clone(),
         hotkey_errors: sys.hotkey_errors.lock().unwrap().clone(),
@@ -291,6 +319,11 @@ pub fn sys_get(app: AppHandle, sys: State<Sys>) -> SysView {
 #[tauri::command]
 pub fn sys_set(patch: Value, app: AppHandle, sys: State<Sys>) -> Result<SysView, String> {
     let p = patch.as_object().ok_or("Réglages invalides.")?;
+    #[cfg(mobile)]
+    if p.get("autostart").and_then(Value::as_bool) == Some(true) {
+        return Err("Le lancement à l'ouverture de session n'existe pas sur iOS.".into());
+    }
+    #[cfg(desktop)]
     if let Some(on) = p.get("autostart").and_then(Value::as_bool) {
         let al = app.autolaunch();
         let r = if on { al.enable() } else { al.disable() };
@@ -425,6 +458,17 @@ fn field(s: &str) -> Option<String> {
     Some(out)
 }
 
+/// Mobile : pas de client Discord local à qui parler.
+#[cfg(mobile)]
+fn discord_thread(rx: mpsc::Receiver<Rpc>, status: Arc<Mutex<String>>) {
+    while let Ok(m) = rx.recv() {
+        if let Rpc::Config { on, .. } = m {
+            *status.lock().unwrap() = if on { "unavailable" } else { "off" }.to_string();
+        }
+    }
+}
+
+#[cfg(desktop)]
 fn discord_thread(rx: mpsc::Receiver<Rpc>, status: Arc<Mutex<String>>) {
     use discord_rich_presence::{
         activity::{Activity, ActivityType, Assets, Timestamps},
