@@ -7,6 +7,9 @@
 #   iPhone, signe automatiquement avec la clé d'API App Store Connect, exporte l'IPA
 #   « app-store-connect » et l'envoie sur App Store Connect (TestFlight).
 #
+# Identifiant iOS : com.jussetain.larsen (tauri.ios.conf.json ; « app.onde.player » est pris chez
+# Apple et reste celui de Windows / Linux dans tauri.conf.json).
+#
 # Le projet Xcode (gen/apple) n'est pas versionné : `tauri ios init` le régénère à chaque
 # exécution à partir de tauri.conf.json (+ tauri.ios.conf.json, Info.ios.plist, icons/ios).
 # Une seule source de vérité, rien à resynchroniser à la main quand la config change.
@@ -66,7 +69,7 @@ jobs:
           # Lecture en arrière-plan et schéma larsen:// (jams) doivent être déclarés.
           plutil -extract UIBackgroundModes json -o - "$app/Info.plist" | grep -q '"audio"'
           plutil -extract CFBundleURLTypes json -o - "$app/Info.plist" | grep -q '"larsen"'
-          test "$(plutil -extract CFBundleIdentifier raw -o - "$app/Info.plist")" = "app.onde.player"
+          test "$(plutil -extract CFBundleIdentifier raw -o - "$app/Info.plist")" = "com.jussetain.larsen"
           du -sh "$app"
 
       - name: Lancement dans le simulateur (l'application doit démarrer sans planter)
@@ -77,7 +80,7 @@ jobs:
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b
           xcrun simctl install "$udid" "$app"
-          pid=$(xcrun simctl launch "$udid" app.onde.player | awk '{print $NF}')
+          pid=$(xcrun simctl launch "$udid" com.jussetain.larsen | awk '{print $NF}')
           echo "PID : $pid"
           sleep 30
           xcrun simctl io "$udid" screenshot simulateur.png
