@@ -3,6 +3,7 @@
 mod desktop;
 mod index;
 mod listens;
+mod live;
 mod lyrics;
 mod multi;
 mod plex;
@@ -228,6 +229,7 @@ fn main() {
             app.manage(update::Pending::default());
             app.manage(listens::Listens::new(app.path().app_config_dir()?, http_l));
             listens::spawn_flusher(app.handle());
+            live::spawn(app.handle());
             system::setup(app)?;
             desktop::setup(app)?;
             Ok(())
