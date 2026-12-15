@@ -2,14 +2,24 @@
 <html lang="fr">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Larsen</title>
+  <script>
+    // Mode téléphone : <html class="ios"> sur iPhone / iPad, ou avec « ?ios=1 » (aperçu). Posé avant les
+    // feuilles de style pour éviter un flash de la mise en page bureau. Sans effet sous Windows et Linux.
+    (function () {
+      var u = navigator.userAgent;
+      if (/[?&]ios=1\b/.test(location.search) || /iPhone|iPad|iPod/.test(u) || (/Macintosh/.test(u) && navigator.maxTouchPoints > 1))
+        document.documentElement.classList.add('ios');
+    })();
+  </script>
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="nowplaying.css">
   <link rel="stylesheet" href="playlists.css">
   <link rel="stylesheet" href="library.css">
   <link rel="stylesheet" href="settings.css">
   <link rel="stylesheet" href="jam.css">
+  <link rel="stylesheet" href="mobile.css">
   <script src="prefs.js"></script>
 </head>
 <body class="paused">
@@ -154,5 +164,6 @@
   <script src="live.js"></script>
   <script src="updater.js"></script>
   <script src="jam.js"></script>
+  <script src="mobile.js"></script>
 </body>
 </html>

@@ -1,0 +1,417 @@
+/* ───────────────────────── Larsen · mode téléphone (iPhone) ─────────────────────────
+   Tout est sous html.ios (posé par le script de tête d'index.html sur iPhone / iPad ou avec
+   « ?ios=1 », et par le socle iOS) : le rendu Windows / Linux ne bouge pas.
+   Portrait 375 → 430 px de large ; paysage : grilles à 3 colonnes.
+   Disposition : barre du haut (retour + recherche) · contenu · mini-lecteur · barre d'onglets,
+   le tout décalé des zones sûres (encoche, barre d'accueil). Même langage visuel « Aura ». */
+
+html.ios {
+  /* zones sûres (« ?ios=1&safe=1 » les simule dans l'aperçu : html.m-fake-safe) */
+  --sat: env(safe-area-inset-top, 0px); --sab: env(safe-area-inset-bottom, 0px);
+  --sal: env(safe-area-inset-left, 0px); --sar: env(safe-area-inset-right, 0px);
+  --m-top: 54px;            /* barre du haut, hors zone sûre */
+  --m-tabs: 54px;           /* barre d'onglets, hors zone sûre */
+  --m-mini: 60px;           /* mini-lecteur */
+  --m-pad: 16px;            /* marge latérale des pages */
+  --m-hit: 44px;            /* cible tactile minimale */
+  --m-bottom: calc(var(--sab) + var(--m-tabs) + var(--m-mini) + 14px); /* ce qui recouvre le bas du contenu */
+  --ib: var(--m-hit); --ib-icon: 20px;
+  --fs-item: 15px; --fs-sub: 13px;
+  --rail: 0px; --queue: 0px;
+  -webkit-text-size-adjust: 100%;
+  touch-action: manipulation;              /* pas de zoom au double-tap */
+  -webkit-tap-highlight-color: transparent;
+}
+html.ios.m-fake-safe { --sat: 47px; --sab: 34px; }
+html.ios body { display: block; -webkit-touch-callout: none; -webkit-user-select: none; overscroll-behavior: none; }
+html.ios img, html.ios a { -webkit-touch-callout: none; -webkit-user-drag: none; }
+/* Champs : 16 px au moins, sinon Safari zoome sur la page au focus ; on peut y sélectionner du texte */
+html.ios input, html.ios textarea, html.ios select, html.ios .field { font-size: 16px !important; -webkit-user-select: text; user-select: text; }
+html.ios ::-webkit-scrollbar { display: none; }
+html.ios a:hover { text-decoration: none; }
+/* Halos d'ambiance : plus petits flous, moins coûteux sur un téléphone */
+html.ios .ambient i { filter: blur(80px); }
+html.ios .ambient .b1 { width: 120vw; height: 120vw; top: -50vw; }
+html.ios .ambient .b2 { width: 100vw; height: 100vw; }
+html.ios .ambient .b3 { width: 90vw; height: 90vw; }
+
+/* ── Ce qui n'a de sens que sur le bureau ── */
+html.ios .rail, html.ios .winctl, html.ios #fwdBtn, html.ios .search kbd, html.ios .upd-banner,
+html.ios .btn-mini, html.ios [data-act="mini"], html.ios .shelf-nav, html.ios .lib-az,
+html.ios .wave-tip, html.ios .np-viz, html.ios #npVizBtn, html.ios .lib-sr kbd, html.ios [data-row="sink"],
+html.ios .set-nav [data-sec="systeme"], html.ios .set-nav [data-sec="raccourcis"], html.ios #set-systeme, html.ios #set-raccourcis,
+html.ios .set-row:has([data-upd]), html.ios .set-group:has(+ .set-row [data-upd]),
+html.ios [data-row="discord"], html.ios .set-group:has(+ [data-row="discord"]), html.ios .set-adv:has(#discordId) { display: none !important; }
+
+/* ── Barre du haut : retour + recherche ── */
+html.ios .topbar {
+  position: fixed; z-index: 20; top: 0; left: 0; right: 0; height: calc(var(--sat) + var(--m-top));
+  padding: var(--sat) calc(var(--sar) + 12px) 0 calc(var(--sal) + 12px); gap: 6px;
+  background: linear-gradient(180deg, rgba(6,6,8,.9), rgba(6,6,8,.72)); backdrop-filter: blur(24px) saturate(1.5); -webkit-backdrop-filter: blur(24px) saturate(1.5);
+}
+html.ios .hist { flex: none; }
+html.ios #backBtn { width: var(--m-hit); height: var(--m-hit); margin-left: -6px; color: var(--text); }
+html.ios #backBtn:disabled { display: none; }
+html.ios #backBtn svg { width: 22px; height: 22px; }
+html.ios .search { flex: 1; width: auto; min-width: 0; height: 40px; padding: 0 12px; }
+html.ios .search input { font-weight: 600; }
+html.ios #sectionPick { flex: none; max-width: 40vw; overflow-x: auto; scrollbar-width: none; }
+html.ios #sectionPick .sec-item { height: 36px; }
+html.ios #sectionPick .lib-switch span, html.ios #sectionPick .lib-switch small { display: none; }
+
+/* ── Contenu ── */
+html.ios main {
+  position: fixed; z-index: 1; top: calc(var(--sat) + var(--m-top)); left: 0; right: 0; bottom: 0;
+  padding: 0 var(--sar) 0 var(--sal); overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-y: contain; scroll-behavior: auto;
+}
+html.ios .page { padding: 10px var(--m-pad) var(--m-bottom); }
+html.ios .page-head { margin: 6px 0 18px; gap: 12px; }
+html.ios .page-title { font-size: 32px; }
+html.ios .count { font-size: 14px; margin-left: 8px; }
+html.ios .section-title, html.ios .shelf-head h2 { font-size: 19px; }
+html.ios .section-title { margin: 34px 0 14px; }
+html.ios .loading { height: 50vh; }
+/* sélecteurs segmentés (tris…) : sur une ligne, qui défile au doigt */
+html.ios .seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+html.ios .seg button { flex: none; white-space: nowrap; height: 36px; }
+html.ios .page-head > .seg { margin: 0 calc(-1 * var(--m-pad)); max-width: calc(100% + 2 * var(--m-pad)); border-radius: 0; background: none; padding: 0 var(--m-pad); gap: 4px; }
+html.ios .page-head > .seg button { background: rgba(255,255,255,.05); }
+html.ios .page-head > .seg button.on { background: rgba(255,255,255,.14); }
+html.ios .empty { min-height: 40vh; padding: 30px 10px; }
+html.ios .empty h2 { font-size: 22px; }
+
+/* Sous-navigation de la bibliothèque (ajoutée par mobile.js) : Albums · Artistes · Titres… */
+html.ios .m-sub { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding: 10px var(--m-pad) 2px; scroll-padding: 0 var(--m-pad); }
+html.ios .m-chip { flex: none; height: 36px; padding: 0 15px; border-radius: 99px; font-size: 13.5px; font-weight: 700; color: var(--muted); background: rgba(255,255,255,.06); transition: background .2s, transform .3s var(--spring); }
+html.ios .m-chip.on { color: #0a0a0c; background: var(--text); }
+html.ios .m-chip:active { transform: scale(.94); }
+
+/* ── Accueil ── */
+html.ios .hero { padding: 10px 0 22px; }
+html.ios .hero-title { font-size: 42px; }
+html.ios .hero-actions { margin: 18px calc(-1 * var(--m-pad)) 0; padding: 0 var(--m-pad); gap: 8px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+html.ios .hero-actions > * { flex: none; white-space: nowrap; }
+html.ios .quick { grid-template-columns: repeat(2, minmax(0,1fr)); gap: 8px; margin-bottom: 34px; }
+html.ios .quick-item { height: 56px; gap: 10px; padding-right: 8px; border-radius: 12px; }
+html.ios .qcover { width: 56px; height: 56px; }
+html.ios .qt { font-size: 13px; line-height: 1.25; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+html.ios .mini-play { display: none; }
+html.ios .shelf { margin-bottom: 34px; }
+html.ios .shelf-head { margin-bottom: 12px; }
+html.ios .shelf-row { grid-auto-columns: calc((100vw - 2 * var(--m-pad) - 14px) / 2.25); gap: 14px; padding: 8px var(--m-pad) 10px; margin: -8px calc(-1 * var(--m-pad)) 0; scroll-padding: 0 var(--m-pad); }
+
+/* ── Grilles : 2 colonnes (3 en paysage) ── */
+html.ios .grid { grid-template-columns: repeat(2, minmax(0,1fr)); gap: 24px 16px; }
+html.ios .vlist { --vmin-col: 140; }              /* lu par library.js (grille virtualisée) */
+html.ios .card-play { display: none; }             /* au doigt : toucher = ouvrir, appui long = menu */
+html.ios .card-title { margin-top: 9px; }
+html.ios .cover { border-radius: 10px; }
+html.ios .card.round .cover { border-radius: 50%; }
+@media (orientation: landscape) {
+  html.ios { --m-top: 48px; --m-tabs: 46px; --m-mini: 54px; }
+  html.ios .m-tab { flex-direction: row; gap: 8px; }
+  html.ios .grid { grid-template-columns: repeat(3, minmax(0,1fr)); }
+  html.ios .vlist { --vmin-col: 210; }
+  html.ios .quick { grid-template-columns: repeat(3, minmax(0,1fr)); }
+}
+
+/* ── Listes de titres compactes : pochette, titre, artiste, « … » ── */
+html.ios .thead { display: none; }
+html.ios .trow { display: flex; gap: 12px; height: 58px; padding: 0 var(--m-hit) 0 6px; margin: 0 -6px; position: relative; border-radius: 12px; }
+html.ios .trow > :not(.tnum):not(.tmain) { display: none; }
+html.ios .tnum { flex: none; width: 26px; height: 44px; }
+html.ios .with-cover .tnum { width: 46px; }
+html.ios .tcover { width: 46px; height: 46px; border-radius: 8px; }
+html.ios .tmain { flex: 1; }
+html.ios .tsub { margin-top: 2px; }
+/* Lignes sans sous-titre mais avec une colonne artiste (Bibliothèque › Titres) : l'artiste passe dessous */
+html.ios .trow:not(:has(.tsub)):has(> .tmain + .talbum) { display: grid; grid-template-columns: auto minmax(0,1fr); grid-template-rows: auto auto; gap: 0 12px; align-content: center; }
+html.ios .trow:not(:has(.tsub)):has(> .tmain + .talbum) > .tnum { grid-row: 1 / 3; }
+html.ios .trow:not(:has(.tsub)) > .tmain + .talbum { display: block; grid-column: 2; margin-top: 2px; color: var(--muted); font-size: var(--fs-sub); font-weight: var(--fw-sub); }
+/* le bouton « … » : une zone de 44 px à droite de la ligne (mobile.js y ouvre le menu du clic droit) */
+html.ios .trow::after {
+  content: ""; position: absolute; top: 0; right: 0; bottom: 0; width: var(--m-hit); background: var(--faint);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='5.5' cy='12' r='1.7'/%3E%3Ccircle cx='12' cy='12' r='1.7'/%3E%3Ccircle cx='18.5' cy='12' r='1.7'/%3E%3C/svg%3E") center / 20px no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='5.5' cy='12' r='1.7'/%3E%3Ccircle cx='12' cy='12' r='1.7'/%3E%3Ccircle cx='18.5' cy='12' r='1.7'/%3E%3C/svg%3E") center / 20px no-repeat;
+}
+html.ios .trow.lib-skel::after { display: none; }
+/* pas d'état « survol » collant après un toucher */
+html.ios .trow:hover { background: none; }
+html.ios .trow.playing, html.ios .trow.playing:hover { background: rgba(255,255,255,.065); }
+html.ios .trow.sel, html.ios .trow.sel:hover { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+html.ios .trow:hover .tnum .n { visibility: visible; }
+html.ios .trow:hover .tnum .tplay { display: none; }
+html.ios .trow.playing .tnum .n, html.ios .trow.playing:hover .tnum .n { visibility: hidden; }
+html.ios .with-cover .trow .tnum .n { visibility: visible !important; }
+html.ios .trow.playing:hover .tnum .eq { display: flex; }
+html.ios .with-cover .trow:hover:not(.playing) .tcover { filter: none; }
+html.ios .disc { padding: 18px 0 6px; }
+/* Glisser-déposer des playlists et de la file (playlists.js) : au doigt, le défilement passe avant */
+html.ios .tracks.sortable .trow, html.ios .q-item:not(.cur) { touch-action: pan-y; }
+
+/* ── En-têtes album / playlist : pochette au-dessus, texte centré, actions dessous ── */
+html.ios .page:has(> .album-head) { display: block; padding-top: 14px; }
+html.ios .album-head { position: static; align-items: center; text-align: center; margin-bottom: 22px; }
+html.ios .album-cover { width: min(64vw, 280px); height: min(64vw, 280px); border-radius: 14px; }
+html.ios .album-cover:hover { transform: none; }
+html.ios .album-meta { margin-top: 18px; width: 100%; }
+html.ios .album-title { font-size: 26px; margin: 6px 0 8px; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+html.ios .album-sub, html.ios .album-head .chips { justify-content: center; }
+html.ios .album-head .actions { justify-content: center; margin-top: 18px; }
+html.ios .album-head .lib-badges { justify-content: center; }
+html.ios .album-head .btn-pill { height: var(--m-hit); }
+html.ios .summary { margin-top: 20px; font-size: 13.5px; }
+html.ios .summary.pl-desc { margin: 10px auto 0; }
+
+/* ── Artiste : avatar au-dessus, nom centré ── */
+html.ios .artist-hero { height: auto; min-height: 0; margin: -10px calc(-1 * var(--m-pad)) 22px; padding-top: 34px; justify-content: center; }
+html.ios .artist-hero-content { flex-direction: column; align-items: center; text-align: center; gap: 14px; padding: 0 var(--m-pad) 6px; width: 100%; }
+html.ios .artist-avatar { width: 150px; height: 150px; }
+html.ios .artist-name { font-size: 36px; overflow-wrap: anywhere; }
+html.ios .artist-hero .actions, html.ios .artist-hero .chips { justify-content: center; }
+html.ios .artist-hero .actions { margin-top: 16px; }
+
+/* ── Bibliothèque (library.js) ── */
+html.ios .lib-bar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0 calc(-1 * var(--m-pad)) 20px; padding: 0 var(--m-pad); }
+html.ios .lib-bar > * { flex: none; }
+html.ios .lib-filter, html.ios .lib-bar .btn-pill { height: 40px; }
+html.ios .lib-top, html.ios .lib-page .lib-top, html.ios .lib-artist .lib-top, html.ios .lib-about-grid, html.ios .lib-page .lib-top.single { grid-template-columns: minmax(0,1fr); gap: 28px; }
+html.ios .lib-best-t { font-size: 24px; }
+html.ios .lib-latest-card { display: grid; grid-template-columns: 132px minmax(0,1fr); align-items: center; gap: 16px; }
+html.ios .lib-latest-title { font-size: 18px; }
+html.ios .lib-best > .card-play { display: grid; }
+html.ios .lib-lhead { display: none; }
+html.ios .lib-lrow, html.ios .lib-lhead { --lcols: 48px minmax(0,1fr); gap: 12px; }
+html.ios .lib-lrow > :nth-child(n+3) { display: none; }
+html.ios .lib-dl { grid-template-columns: repeat(2, minmax(0,1fr)); gap: 14px 18px; }
+html.ios .lib-similar-more { margin-top: -14px; }
+/* Suggestions de recherche : sous la barre du haut, sur toute la largeur */
+html.ios .lib-sr { left: 8px !important; right: 8px; width: auto !important; top: calc(var(--sat) + var(--m-top) + 4px) !important; max-height: calc(100dvh - var(--sat) - var(--m-top) - var(--m-bottom)); }
+html.ios .sr-item { min-height: 54px; }
+html.ios .sr-play { opacity: 1; transform: none; }
+
+/* ── Barre d'onglets (ajoutée par mobile.js) ── */
+html.ios .m-tabs {
+  position: fixed; z-index: 25; left: 0; right: 0; bottom: 0; height: calc(var(--sab) + var(--m-tabs));
+  padding: 0 var(--sar) var(--sab) var(--sal); display: grid; grid-template-columns: repeat(5, minmax(0,1fr));
+  background: linear-gradient(180deg, rgba(10,10,13,.78), rgba(6,6,8,.94)); backdrop-filter: blur(28px) saturate(1.6); -webkit-backdrop-filter: blur(28px) saturate(1.6);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.06);
+}
+html.ios .m-tab { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; min-width: 0; color: rgba(255,255,255,.45); font-size: 10.5px; font-weight: 700; letter-spacing: .01em; position: relative; transition: color .2s; }
+html.ios .m-tab span { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html.ios .m-tab svg { width: 23px; height: 23px; transition: transform .35s var(--spring); }
+html.ios .m-tab.on { color: var(--text); }
+html.ios .m-tab.on svg { color: var(--accent); filter: drop-shadow(0 0 8px var(--accent-soft)); }
+html.ios .m-tab:active svg { transform: scale(.84); }
+html.ios body:has(#np.open) .m-tabs { visibility: hidden; }
+
+/* ── Mini-lecteur, collé au-dessus des onglets ── */
+html.ios .player {
+  left: calc(var(--sal) + 8px); right: calc(var(--sar) + 8px); bottom: calc(var(--sab) + var(--m-tabs) + 6px); width: auto; height: var(--m-mini); transform: none;
+  display: flex; align-items: center; gap: 2px; padding: 0 4px 0 8px; border-radius: 18px; cursor: pointer; z-index: 30;
+  transition: opacity .35s, transform .45s var(--ease);
+}
+html.ios .player:active { transform: scale(.985); }
+html.ios .pb-left { display: flex; flex: 1; min-width: 0; gap: 11px; }
+html.ios .pb-disc { width: 44px; height: 44px; border-radius: 10px; }
+html.ios .pb-disc:hover { transform: none; }
+html.ios .pb-cover { border-radius: 10px; }
+html.ios .pb-meta { flex: 1; min-width: 0; }
+html.ios .pb-title { font-size: 14px; }
+html.ios .pb-artist { font-size: 12.5px; margin-top: 1px; }
+html.ios #pbStars, html.ios .player .rt-bar, html.ios .pb-right { display: none; }
+html.ios .player .pb-center { display: contents; }
+html.ios .player .controls { flex: none; gap: 0; }
+html.ios .player .controls > :not(.btn-toggle):not([data-act="next"]) { display: none; }
+html.ios .player .ctl, html.ios .player .play-btn { width: var(--m-hit); height: var(--m-hit); margin: 0; color: #fff; background: none; box-shadow: none; }
+html.ios .player .ctl svg, html.ios .player .play-btn svg { width: 22px; height: 22px; }
+html.ios .player .ctl:hover, html.ios .player .play-btn:hover { transform: none; }
+html.ios .player .ctl:active, html.ios .player .play-btn:active { transform: scale(.82); }
+/* fine barre de progression en bas du mini-lecteur */
+html.ios .player .seekrow { position: absolute; left: 16px; right: 16px; bottom: 0; height: 2px; gap: 0; pointer-events: none; }
+html.ios .player .seekrow span { display: none; }
+html.ios .player .slider { height: 2px; }
+html.ios .player .seek.wave .track { -webkit-mask: none; mask: none; border-radius: 2px; background: linear-gradient(90deg, var(--accent) 0 calc(var(--v) * 100%), rgba(255,255,255,.14) calc(var(--v) * 100%)); }
+html.ios .player .knob { display: none; }
+html.ios body:has(#np.open) .player { transform: translateY(30px); }
+html.ios body.mini .player { position: fixed; }
+
+/* ── File d'attente : feuille plein écran ── */
+html.ios .queue { position: fixed; z-index: 44; inset: 0; transform: translateY(102%); visibility: hidden; transition: transform .42s var(--ease), visibility .42s; }
+html.ios body.queue-open .queue { transform: none; visibility: visible; }
+html.ios .queue-inner { width: 100%; padding: calc(var(--sat) + 6px) var(--sar) 0 var(--sal); background: rgba(10,10,14,.9); backdrop-filter: blur(40px) saturate(1.5); -webkit-backdrop-filter: blur(40px) saturate(1.5); }
+html.ios .q-head { padding: 6px 16px 8px 6px; align-items: center; }
+html.ios .q-head h3 { font-size: 20px; flex: 1; }
+html.ios .m-qclose { width: var(--m-hit); height: var(--m-hit); color: var(--text); }
+html.ios .m-qclose svg { width: 22px; height: 22px; }
+html.ios .q-head .link { min-height: 36px; padding: 0 4px; }
+html.ios .q-sum { padding-left: 44px; }
+html.ios .q-list { padding: 0 8px calc(var(--sab) + 24px); }
+html.ios .q-item { grid-template-columns: 46px minmax(0,1fr) auto; min-height: 58px; }
+html.ios .q-item .qc { width: 46px; height: 46px; }
+html.ios .q-rm { opacity: 1; width: var(--m-hit); height: var(--m-hit); }
+html.ios .q-item:hover { background: none; }
+html.ios .q-item:active { background: rgba(255,255,255,.07); }
+
+/* ── En lecture : plein écran, glisse depuis le bas ── */
+html.ios .np { display: block; opacity: 1; transform: translateY(100%); transition: transform .45s var(--ease), visibility .45s; }
+html.ios .np.open { transform: none; }
+html.ios .np.m-drag { transition: none; }
+html.ios .np-top { height: calc(var(--sat) + 52px); padding: var(--sat) calc(var(--sar) + 8px) 0 calc(var(--sal) + 6px); background: linear-gradient(180deg, rgba(6,6,8,.5), rgba(6,6,8,0)); }
+html.ios .np-top > .icon-btn { width: var(--m-hit); height: var(--m-hit); color: var(--text); }
+html.ios .np-top > .icon-btn svg { width: 26px; height: 26px; }
+/* poignée : rappelle qu'on ferme en glissant vers le bas */
+html.ios .np-top::before { content: ""; position: absolute; left: 50%; top: calc(var(--sat) + 6px); width: 38px; height: 5px; margin-left: -19px; border-radius: 3px; background: rgba(255,255,255,.28); }
+html.ios .np-tools { margin-right: 0; }
+html.ios .np-tools .icon-btn { width: var(--m-hit); height: var(--m-hit); }
+html.ios .np-body {
+  position: absolute; inset: 0; display: block; padding: calc(var(--sat) + 52px) 0 0; overflow-y: auto; overscroll-behavior: contain;
+  scroll-snap-type: y proximity; scroll-padding-top: calc(var(--sat) + 52px); scrollbar-width: none;
+}
+html.ios .np-info {
+  min-height: calc(100dvh - var(--sat) - 52px); padding: 4px calc(var(--sar) + 24px) calc(var(--sab) + 18px) calc(var(--sal) + 24px);
+  align-items: stretch; justify-content: center; scroll-snap-align: start;
+}
+html.ios .np-art { align-self: center; }
+/* la pochette prend la place qui reste une fois le titre, la note, l'onde et les contrôles posés */
+html.ios .np-cover { width: max(140px, min(100vw - 48px, 100dvh - 400px - var(--sat) - var(--sab), 420px)); border-radius: 14px; }
+html.ios .np-title { font-size: 25px; margin-top: 26px; line-height: 1.1; }
+html.ios .np-by { display: block; margin-top: 6px; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html.ios .np-album:not(:empty)::before { margin: 0 6px; }
+html.ios .rt-np { margin-top: 10px; gap: 6px; }
+html.ios .rt-np .rt-like { width: var(--m-hit); height: var(--m-hit); margin-left: -10px; }
+html.ios .rt-np .rt-star { padding: 6px 4px; }
+html.ios .rt-np .rt-star svg { width: 22px; height: 22px; }
+html.ios .rt-stars:hover .rt-star { color: inherit; }
+html.ios .rt-star:hover, html.ios .rt-star:hover ~ .rt-star { color: inherit !important; transform: none; }
+html.ios .rt-star.on, html.ios .rt-star.on ~ .rt-star { color: var(--accent) !important; }
+html.ios .np-info .seekrow { width: 100%; margin-top: 14px; }
+html.ios .np-info .seek.wave { height: 44px; }
+html.ios .np .controls { width: 100%; justify-content: space-between; gap: 0; margin-top: 12px; }
+html.ios .np .ctl { width: 52px; height: 52px; }
+html.ios .np .ctl:hover { transform: none; }
+html.ios .np .play-btn { width: 72px; height: 72px; margin: 0; }
+html.ios .np .play-btn:hover { transform: none; }
+/* indice : « À suivre » se trouve juste en dessous */
+html.ios .np-info::after { content: "À suivre · Paroles · Infos"; display: block; margin-top: 20px; text-align: center; font-size: 11px; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; color: rgba(255,255,255,.38); }
+@media (max-height: 700px) { html.ios .np-info::after { display: none; } html.ios .np-title { margin-top: 18px; } }
+html.ios .np-next {
+  height: calc(100dvh - var(--sat) - 52px); padding: 4px calc(var(--sar) + 16px) var(--sab) calc(var(--sal) + 16px);
+  scroll-snap-align: start; align-self: auto;
+}
+html.ios .np-tabs { align-self: center; margin-bottom: 14px; }
+html.ios .np-tabs button { height: 36px; padding: 0 16px; }
+html.ios .np-next .q-item { margin: 0 -8px; min-height: 58px; grid-template-columns: 46px minmax(0,1fr) auto; }
+html.ios .np-next .q-item .qc { width: 46px; height: 46px; }
+html.ios .np-next .q-item:hover { background: none; }
+html.ios .np-next #npNext, html.ios .np-next .np-tech, html.ios .np-lyrics { padding-bottom: 24px; }
+html.ios .np-lyrics { padding-top: 20%; }
+html.ios .np-next #npNext { flex: 0 1 auto; }
+html.ios .m-allq { flex: none; align-self: center; margin: 4px 0 calc(var(--sab) + 16px); }
+html.ios #npNext[hidden] + .m-allq { display: none; }
+html.ios .lyr-line { font-size: 24px; padding: 8px 0; }
+html.ios .np-tech dl { gap: 10px 18px; font-size: 13.5px; }
+
+/* ── Menus (clic droit, « Plus », sous-menus) : feuilles du bas ── */
+html.ios body:has(> .ctx)::before { content: ""; position: fixed; inset: 0; z-index: 99; background: rgba(2,2,4,.5); animation: m-fade .2s ease; }
+html.ios .ctx {
+  left: calc(var(--sal) + 8px) !important; right: calc(var(--sar) + 8px); top: auto !important; bottom: calc(var(--sab) + 8px);
+  min-width: 0; max-width: none; max-height: min(72dvh, 620px); overflow-y: auto; padding: 8px; border-radius: 24px; transform-origin: bottom center;
+  background: rgba(22,22,28,.94); animation: m-sheet .32s var(--ease);
+}
+html.ios .ctx.sub { z-index: 101; max-height: min(64dvh, 560px); background: rgb(26,26,33); box-shadow: 0 -20px 60px rgba(0,0,0,.7), inset 0 0 0 1px rgba(255,255,255,.08); }
+/* sous-menu ouvert : le menu parent passe au second plan */
+html.ios body:has(> .ctx.sub) > .ctx:not(.sub) { filter: brightness(.45); transform: scale(.97); transition: filter .25s, transform .3s var(--ease); }
+html.ios .ctx button { height: 50px; padding: 0 14px; gap: 14px; font-size: 15px; border-radius: 14px; }
+html.ios .ctx button:hover { background: none; }
+html.ios .ctx button:active { background: rgba(255,255,255,.09); }
+html.ios .ctx svg { width: 20px; height: 20px; }
+html.ios .ctx-head { padding: 10px 14px 6px; }
+html.ios .lib-menu { max-width: none; }
+html.ios .lib-menu-q { height: 44px; }
+@keyframes m-sheet { from { transform: translateY(40px); opacity: 0; } }
+@keyframes m-fade { from { opacity: 0; } }   /* nom propre au mobile : ne pas toucher aux animations du bureau */
+
+/* ── Boîtes de dialogue : feuilles du bas ── */
+html.ios .dlg-scrim { place-items: end stretch; padding-bottom: var(--m-kb, 0px); transition: padding-bottom .25s var(--ease); }
+html.ios .dlg, html.ios .src-dlg {
+  width: 100% !important; max-width: none; max-height: calc(100dvh - var(--sat) - 20px); overflow-y: auto;
+  padding: 26px calc(var(--sar) + 20px) calc(var(--sab) + 20px) calc(var(--sal) + 20px); border-radius: 26px 26px 0 0; animation: m-sheet .32s var(--ease);
+}
+html.ios .dlg-actions { flex-wrap: wrap; }
+html.ios .dlg-actions > * { flex: 1 1 auto; justify-content: center; }
+html.ios .dlg .btn-pill, html.ios .dlg .btn-primary { height: 48px; }
+html.ios .ti-overlay { place-items: end stretch; }
+html.ios .ti-card { width: 100%; max-height: calc(100dvh - var(--sat) - 20px); padding: 24px calc(var(--sar) + 20px) calc(var(--sab) + 22px) calc(var(--sal) + 20px); border-radius: 26px 26px 0 0; animation: m-sheet .32s var(--ease); }
+html.ios .ti-x { width: var(--m-hit); height: var(--m-hit); top: 10px; right: 10px; }
+html.ios .ti-cover { width: 72px; height: 72px; }
+html.ios .ti-meta h2 { font-size: 19px; overflow-wrap: anywhere; }
+html.ios .ti-body dl { gap: 8px 16px; font-size: 13px; }
+html.ios .ti-body dd { overflow-wrap: anywhere; }
+
+/* ── Toasts, sélection multiple ── */
+html.ios #toasts { left: 50%; bottom: calc(var(--m-bottom) + 6px); width: calc(100vw - 32px); }
+html.ios body.has-sel #toasts { bottom: calc(var(--m-bottom) + 70px); }
+html.ios .toast { max-width: 100%; text-align: center; }
+html.ios .selbar { left: calc(var(--sal) + 8px); right: calc(var(--sar) + 8px); bottom: calc(var(--m-bottom) - 6px); width: auto; transform: translateY(20px); overflow-x: auto; scrollbar-width: none; justify-content: flex-start; }
+html.ios body.has-sel .selbar { transform: none; }
+
+/* ── Réglages : sections en pastilles qui défilent, lignes empilées ── */
+html.ios .set-page { display: block; }
+html.ios .set-nav {
+  position: sticky; top: 0; z-index: 5; flex-direction: row; gap: 6px; overflow-x: auto; scrollbar-width: none;
+  margin: -10px calc(-1 * var(--m-pad)) 10px; padding: 10px var(--m-pad);
+  background: linear-gradient(180deg, rgba(6,6,8,.92), rgba(6,6,8,.8)); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
+}
+html.ios .set-nav .page-title { display: none; }
+html.ios .set-nav button { flex: none; height: 36px; padding: 0 14px; gap: 8px; border-radius: 99px; background: rgba(255,255,255,.05); font-size: 13.5px; white-space: nowrap; }
+html.ios .set-nav button svg { width: 16px; height: 16px; }
+html.ios .set-nav button.on { background: rgba(255,255,255,.14); }
+html.ios .set-nav button.on::before { display: none; }
+html.ios .set-sec > h2 { font-size: 26px; }
+html.ios .set-row, html.ios .set-row.block { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+html.ios .set-lbl { flex: 1 1 200px; min-width: 0; }
+html.ios .set-ctl { flex: 0 1 auto; margin-left: auto; max-width: 100%; flex-wrap: wrap; }
+html.ios .set-row.block .set-ctl, html.ios .set-ctl:has(.rng), html.ios .set-ctl:has(.sel) { flex: 1 1 100%; margin-left: 0; }
+html.ios .set-ctl .sel { flex: 1; min-width: 0; max-width: none; height: var(--m-hit); }
+html.ios .rng { min-width: 0; height: 34px; }
+html.ios .sw { width: 52px; height: 32px; }
+html.ios .sw i { width: 26px; height: 26px; }
+html.ios .sw[aria-checked="true"] i { transform: translateX(20px); }
+html.ios .set-btn { height: 40px; }
+html.ios .eq-bands { overflow-x: auto; gap: 6px; scrollbar-width: none; }
+html.ios .set-swatches { flex-wrap: wrap; }
+html.ios .swatch { width: 36px; height: 36px; }
+html.ios .srv-dl, html.ios .src-card .src-dl { grid-template-columns: 112px minmax(0,1fr); }
+html.ios .lf-form.row { grid-template-columns: minmax(0,1fr); }
+html.ios .mc-libs { padding-left: 0; }
+html.ios .about { align-items: flex-start; }
+
+/* ── Connexion ── */
+html.ios .auth { overflow-y: auto; padding: calc(var(--sat) + 20px) 16px calc(var(--sab) + 20px); }
+html.ios .auth .np-top { display: none; }
+html.ios .auth-card { width: 100%; max-width: 440px; padding: 36px 22px 28px; }
+
+/* ── Jams (jam.css) ── */
+html.ios .jam-cta { padding: 4px 16px 6px; flex-wrap: wrap; }
+html.ios .jam-box { margin: 6px 8px 4px; }
+html.ios .jam-set { flex-wrap: wrap; }
+html.ios .jam-share .btn-pill, html.ios .jam-foot .btn-pill { height: 40px; }
+
+/* ── Tactile : pas d'effet de survol collant, un retour visuel à l'appui ── */
+html.ios .card:hover .cover { transform: none; box-shadow: 0 18px 40px -20px rgba(0,0,0,.95); }
+html.ios .card:active .cover, html.ios .card.m-press .cover { transform: scale(.96); transition-duration: .2s; }
+html.ios .quick-item:hover { transform: none; background: rgba(255,255,255,.04); }
+html.ios .quick-item:active, html.ios .quick-item.m-press { transform: scale(.97); background: rgba(255,255,255,.08); }
+html.ios .trow:active, html.ios .trow.m-press { background: rgba(255,255,255,.08); }
+html.ios .lib-lrow:hover { background: none; }
+html.ios .lib-lrow:active, html.ios .lib-lrow.m-press { background: rgba(255,255,255,.07); }
+html.ios .btn-primary:hover, html.ios .btn-pill:hover, html.ios .btn-play-big:hover, html.ios .ctl:hover, html.ios .icon-btn:hover { transform: none; }
+html.ios .icon-btn:hover { background: none; }
+html.ios .icon-btn:active { background: rgba(255,255,255,.1); transform: scale(.9); }
+html.ios .ctl:hover svg { filter: none; }
+html.ios .srv:hover, html.ios .src-choice:hover { transform: none; }
+html.ios .card:hover .st-orb, html.ios .card:hover .st-orb.two { transform: none; }
+html.ios .card:hover .st-ic { transform: translate(-50%, -50%); }
+html.ios .btn-pill { min-height: 40px; }
+html.ios .chip { padding: 7px 12px; }

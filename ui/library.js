@@ -70,7 +70,9 @@
     function layout() {
       const w = el.clientWidth || main.clientWidth - 64;
       if (o.mode === 'grid') {
-        cols = Math.max(1, Math.floor((w + gapC) / (o.minCol + gapC)));
+        // --vmin-col : largeur mini d'une colonne imposée par la feuille de style (mobile.css, téléphone)
+        const minCol = parseFloat(getComputedStyle(el).getPropertyValue('--vmin-col')) || o.minCol;
+        cols = Math.max(1, Math.floor((w + gapC) / (minCol + gapC)));
         const colW = (w - gapC * (cols - 1)) / cols;
         itemH = Math.round(colW + o.extraH);
       } else { cols = 1; itemH = o.rowH; }
