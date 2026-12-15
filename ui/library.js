@@ -868,7 +868,7 @@
     : kind === 'album' ? `Album · ${m.parentTitle || ''}${m.year ? ` · ${m.year}` : ''}`
       : kind === 'track' ? `Titre · ${trackArtist(m)}${m.parentTitle ? ` · ${m.parentTitle}` : ''}`
         : `Playlist · ${plural(m.leafCount || 0, 'titre')}`);
-  const thumbOf = (kind, m) => (kind === 'track' ? trackThumb(m) : kind === 'playlist' ? m.composite || m.thumb : m.thumb);
+  const thumbOf = (kind, m) => (kind === 'track' ? trackThumb(m) : kind === 'playlist' ? m.thumb || m.composite : m.thumb);
   const phOf = (kind) => ({ artist: 'user', album: 'disc', track: 'note', playlist: 'playlist' }[kind]);
 
   const SR = { el: null, list: [], sel: -1, seq: 0, timer: 0, q: '', res: null };

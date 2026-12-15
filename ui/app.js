@@ -305,7 +305,7 @@ function artistCard(a) {
 function playlistCard(p) {
   const id = refOf(p);
   return `<div class="card" data-go="playlist" data-id="${id}" data-kind="playlist">
-    <div class="cover">${img(p.composite || p.thumb, 360, 'playlist', srvOf(p))}<button class="card-play" data-act="play-playlist" data-id="${id}" title="Lire">${I.play}</button></div>
+    <div class="cover">${img(p.thumb || p.composite, 360, 'playlist', srvOf(p))}<button class="card-play" data-act="play-playlist" data-id="${id}" title="Lire">${I.play}</button></div>
     <div class="card-title">${esc(p.title)}</div><div class="card-sub">${plural(p.leafCount || 0, 'titre')}${p.duration ? ` · ${fmtLong(p.duration)}` : ''}</div></div>`;
 }
 function shelf(title, list, card = albumCard) {
@@ -510,7 +510,7 @@ const VIEWS = {
     }
     ITEMS.set(String(id), p);
     const dur = tracks.reduce((s, t) => s + (t.duration || 0), 0);
-    const thumb = p.composite || p.thumb;
+    const thumb = p.thumb || p.composite;
     return {
       html: `<div class="page"><div class="page-tint"></div>
         <div class="album-head"><div class="album-cover">${img(thumb, 520, 'playlist', srvOf(p))}</div>
