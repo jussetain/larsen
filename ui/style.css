@@ -520,6 +520,10 @@ body.paused .np-art, body.paused .np-art::before { animation-play-state: paused;
 .rt-star:hover, .rt-star:hover ~ .rt-star { color: #fff !important; transform: scale(1.12); }
 /* barre de lecture et mini-lecteur : le cœur seul, dans sa colonne de grille */
 .rt-bar { display: contents; }
+/* Ligne d'étoiles sous l'artiste (barre + mini-lecteur) : hauteur fixe, toujours affichée */
+.rt-line { height: 15px; margin-top: 3px; margin-left: -2px; }
+.rt-line .rt-star { padding: 1px 2px; }
+.rt-line .rt-star svg { width: 11px; height: 11px; }
 /* écran « En lecture » : plus grand, toujours visible */
 .rt-np { margin-top: 14px; gap: 10px; }
 .rt-np .rt-like { width: 40px; height: 40px; margin-left: -8px; }

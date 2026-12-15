@@ -1,6 +1,6 @@
 'use strict';
 /* ───────── Larsen · « J'aime » et note du titre en cours ─────────
-   Dans la barre de lecture (cœur + étoiles au survol) et dans l'écran « En lecture »
+   Dans la barre de lecture et le mini-lecteur (cœur + ligne d'étoiles sous l'artiste) et dans l'écran « En lecture »
    (cœur + étoiles toujours visibles). S'appuie sur Discover.rate (Plex /:/rate, Subsonic
    setRating) et OndeSub.like (favori Subsonic). Plex : « J'aime » = 5 étoiles (note 10).
    Subsonic : « J'aime » = favori du serveur, indépendant de la note.
@@ -17,26 +17,33 @@
     const n = starsOf(t), on = liked(t);
     // Le cœur a la même forme que les autres boutons du lecteur (.ctl).
     const heart = `<button class="ctl rt-like${on ? ' on' : ''}" data-rt="like" title="${on ? 'Je n’aime plus' : 'J’aime'}" aria-pressed="${on}">${HEART(on)}</button>`;
-    if (where === 'bar') return heart; // barre et mini-lecteur : le cœur seul, rien qui ne décale la mise en page
     // rangée inversée : survoler une étoile allume aussi les précédentes (sélecteur ~)
     const stars = [5, 4, 3, 2, 1].map((k) => `<button class="rt-star${k <= n ? ' on' : ''}" data-rt="${k}" title="${k} étoile${k > 1 ? 's' : ''}${k === n ? ' (cliquer pour effacer)' : ''}">${STAR}</button>`).join('');
-    return `${heart}<span class="rt-stars" role="group" aria-label="Noter le titre">${stars}</span>`;
+    const row = `<span class="rt-stars" role="group" aria-label="Noter le titre">${stars}</span>`;
+    // Barre et mini-lecteur : le cœur a sa colonne, les étoiles une ligne fixe sous l'artiste
+    // (toujours affichée, même sans note : rien ne bouge d'un titre à l'autre).
+    if (where === 'bar') return { heart, row };
+    return heart + row;
   }
   function paint() {
     const t = P.cur;
     const pb = document.getElementById('pbRate'), np = document.getElementById('npRate');
-    if (pb) pb.innerHTML = widget(t, 'bar');
+    const ps = document.getElementById('pbStars');
+    const w = widget(t, 'bar') || { heart: '', row: '' };
+    if (pb) pb.innerHTML = w.heart;
+    if (ps) ps.innerHTML = w.row;
     if (np) np.innerHTML = widget(t, 'np');
   }
   function mount() {
     const meta = document.querySelector('.pb-meta');
     if (meta && !document.getElementById('pbRate')) meta.insertAdjacentHTML('afterend', '<div id="pbRate" class="rt rt-bar"></div>');
+    if (meta && !document.getElementById('pbStars')) meta.insertAdjacentHTML('beforeend', '<div id="pbStars" class="rt rt-line"></div>');
     const by = document.querySelector('#np .np-by');
     if (by && !document.getElementById('npRate')) by.insertAdjacentHTML('afterend', '<div id="npRate" class="rt rt-np"></div>');
   }
 
   document.addEventListener('click', async (e) => {
-    const b = e.target.closest('#pbRate [data-rt], #npRate [data-rt]');
+    const b = e.target.closest('#pbRate [data-rt], #pbStars [data-rt], #npRate [data-rt]');
     if (!b) return;
     e.stopPropagation();
     const t = P.cur;
