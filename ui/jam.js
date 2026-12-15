@@ -1,7 +1,7 @@
 'use strict';
 /* ───────────────────────── Larsen — jams (écoute à plusieurs) ─────────────────────────
    Un « hôte » lance une jam : ses amis la rejoignent avec un code (ou le lien
-   https://jussetain.github.io/larsen/jam/#CODE → larsen://jam/CODE) et écoutent la même
+   larsen://jam/CODE) et écoutent la même
    file, en même temps, chacun dans son Larsen.
 
    • Transport : WebRTC DIRECT entre applis Larsen (canal de données PeerJS, ui/vendor/peerjs.min.js,
@@ -31,7 +31,7 @@
 (() => {
   const T = window.__TAURI__;
   const enc = encodeURIComponent;
-  const PAGE = 'https://jussetain.github.io/larsen/jam/#';
+  const PAGE = 'larsen://jam/';
   const PREFIX = 'larsen-jam-';
   const ALPHA = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // sans 0/O, 1/I/L
   const ICE = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }, { urls: 'stun:stun.cloudflare.com:3478' }];
