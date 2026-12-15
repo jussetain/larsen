@@ -19,6 +19,11 @@
 
   /* ── Notes (PMS /:/rate, 0–10 ; 10 = « J'aime » / 5 étoiles) ── */
   const stars = (r) => Math.round((r || 0) / 2);
+  // Icônes « n étoiles » du menu Noter : de vraies étoiles dessinées (pleines / vides), lisibles.
+  for (let n = 1; n <= 5; n++) {
+    const star = (i) => `<path transform="translate(${i * 20} 0)" d="M9 1.6l2.1 4.4 4.8.6-3.5 3.3.9 4.8L9 12.4l-4.3 2.3.9-4.8L2.1 6.6l4.8-.6z" ${i < n ? 'fill="currentColor"' : 'fill="none" stroke="currentColor" stroke-width="1.2" opacity=".45"'}/>`;
+    I[`stars${n}`] = `<svg class="stars-ic" viewBox="0 0 98 16">${[0, 1, 2, 3, 4].map(star).join('')}</svg>`;
+  }
   function ratingBadge(t) {
     const n = stars(t?.userRating);
     return n ? `<span class="trate" title="Note : ${n}/5">${'★'.repeat(n)}</span>` : '';
@@ -51,7 +56,7 @@
   function rateMenu(item, xy = lastXY) {
     // openMenu de l'app ferme le menu courant : on rouvre un 2e menu juste après.
     setTimeout(() => openMenu(xy[0], xy[1], [
-      ...[5, 4, 3, 2, 1].map((n) => ({ label: `${'★'.repeat(n)}${'☆'.repeat(5 - n)}`, icon: '', run: () => rate(item, n * 2) })),
+      ...[5, 4, 3, 2, 1].map((n) => ({ label: `${n} étoile${n > 1 ? 's' : ''}`, icon: `stars${n}`, run: () => rate(item, n * 2) })),
       '-', { label: 'Effacer la note', icon: 'x', run: () => rate(item, -1) },
     ]), 0);
   }
