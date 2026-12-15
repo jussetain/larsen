@@ -69,6 +69,65 @@ jobs:
           test "$(plutil -extract CFBundleIdentifier raw -o - "$app/Info.plist")" = "app.onde.player"
           du -sh "$app"
 
+      - name: Lancement dans le simulateur (l'application doit démarrer sans planter)
+        run: |
+          app=$(find gen/apple/build -name '*.app' -type d | head -n 1)
+          udid=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k,v in d.items() if 'iOS' in k for x in v if x['name'].startswith('iPhone')))")
+          echo "Simulateur : $udid"
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl install "$udid" "$app"
+          pid=$(xcrun simctl launch "$udid" app.onde.player | awk '{print $NF}')
+          echo "PID : $pid"
+          sleep 30
+          xcrun simctl io "$udid" screenshot simulateur.png
+          xcrun simctl spawn "$udid" log show --last 3m --style compact --predicate 'process == "Larsen"' > simulateur.log || true
+          grep -i "native-audio\|error\|panick" simulateur.log | tail -40 || true
+          if ! kill -0 "$pid" 2>/dev/null; then echo "::error::L'application s'est arrêtée au démarrage"; tail -150 simulateur.log; exit 1; fi
+
+      - name: Capture d'écran et journal du simulateur
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: simulateur-ios
+          path: |
+            simulateur.png
+            simulateur.log
+          if-no-files-found: ignore
+
+  device:
+    name: Compilation iPhone (release, sans signature)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          key: ios-device
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: CLI Tauri
+        run: npm install -g @tauri-apps/cli@${{ env.TAURI_CLI_VERSION }}
+
+      - name: Projet Xcode (tauri ios init)
+        run: tauri ios init --ci
+
+      # Même chemin que pour TestFlight (release, arm64, archive), sans la signature :
+      # prouve que la version iPhone compile même sans aucun secret.
+      - name: Compilation iPhone (release, arm64, IPA non signé)
+        run: |
+          tauri ios build --target aarch64 --no-sign --ci
+          ipa=$(find gen/apple/build -name '*.ipa' | head -n 1)
+          if [ -z "$ipa" ]; then echo "::error::Aucun IPA produit"; find gen/apple/build -maxdepth 4; exit 1; fi
+          ls -lh "$ipa"
+
   # Les secrets ne sont pas lisibles dans un `if:` de job : on les teste ici.
   secrets:
     name: Secrets Apple présents ?
@@ -92,7 +151,7 @@ jobs:
 
   testflight:
     name: TestFlight
-    needs: [build, secrets]
+    needs: [build, device, secrets]
     # Sur un tag v* ou à la demande (pas sur les poussées de branches de travail).
     if: needs.secrets.outputs.ok == 'true' && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: macos-15
@@ -136,8 +195,13 @@ jobs:
 
       - name: Compilation, signature et export IPA (App Store Connect)
         run: |
-          # Numéro de build croissant exigé par App Store Connect pour une même version.
-          tauri ios build --target aarch64 --export-method app-store-connect --build-number "${{ github.run_number }}" --ci
+          # Numéro de build (CFBundleVersion) croissant exigé par App Store Connect : numéro d'exécution
+          # du workflow. (Pas --build-number : la CLI l'ajoute à la version, 0.3.3.N, refusé par Apple
+          # qui n'accepte que trois nombres.) La version affichée reste celle de tauri.conf.json.
+          # Avec APPLE_API_KEY / APPLE_API_ISSUER / APPLE_API_KEY_PATH, la CLI compile sans signer puis
+          # exporte avec xcodebuild -allowProvisioningUpdates -authenticationKey… (signature gérée par Apple).
+          tauri ios build --target aarch64 --export-method app-store-connect --ci \
+            --config "{\"bundle\":{\"iOS\":{\"bundleVersion\":\"${{ github.run_number }}\"}}}"
 
       - name: Envoi sur TestFlight
         run: |
