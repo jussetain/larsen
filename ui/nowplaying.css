@@ -25,32 +25,36 @@
 .np-tools { display: flex; gap: 2px; margin-left: auto; margin-right: 6px; }
 .np-tools .icon-btn.on { color: var(--accent); }
 
-/* Mini-lecteur : la fenêtre ne garde que le lecteur, en carte compacte teintée par la pochette */
+/* Mini-lecteur : grille à zones nommées, chaque élément a sa place fixe
+   ┌───────┬──────────────────────┬───────┬────────┐
+   │       │ titre / artiste       │ cœur  │ outils │
+   │ cover ├──────────────────────┴───────┴────────┤
+   │       │           contrôles                    │
+   │       │  0:12  ~~~~~ onde ~~~~~  3:45          │
+   └───────┴────────────────────────────────────────┘ */
 body.mini { grid-template-columns: 1fr; grid-template-rows: 1fr; }
 body.mini > :not(.player):not(#toasts):not(.ambient) { display: none !important; }
 body.mini .ambient i { opacity: .55; }
 body.mini .player {
   position: relative; inset: auto; left: auto; bottom: auto; transform: none !important; transition: none; width: auto; height: auto; border-radius: 0; overflow: hidden;
-  grid-column: 1; grid-row: 1; grid-template-columns: auto minmax(0,1fr); grid-template-rows: auto 1fr auto; gap: 0 16px; padding: 14px 16px 12px 14px;
+  grid-column: 1; grid-row: 1;
+  display: grid; grid-template-columns: 104px minmax(0, 1fr) auto auto; grid-template-rows: auto 1fr auto;
+  grid-template-areas: "cover meta rate tools" "cover ctrl ctrl ctrl" "cover seek seek seek";
+  column-gap: 14px; row-gap: 2px; align-items: center; padding: 12px 12px 10px 12px;
   background: linear-gradient(115deg, color-mix(in srgb, var(--c1) 26%, rgba(10,10,14,.72)), rgba(10,10,14,.62) 55%, color-mix(in srgb, var(--c2) 20%, rgba(10,10,14,.72)));
   box-shadow: inset 0 0 0 1px rgba(255,255,255,.06);
 }
-body.mini .pb-left { display: contents; }
-body.mini .pb-disc { width: auto; height: 100%; aspect-ratio: 1; max-height: 104px; grid-row: 1 / 4; align-self: center; border-radius: 12px; box-shadow: 0 12px 28px -10px rgba(0,0,0,.9); }
+body.mini .pb-left, body.mini .pb-center, body.mini .rt-bar { display: contents; }
+body.mini .pb-disc { grid-area: cover; width: 104px; height: 104px; align-self: center; border-radius: 12px; box-shadow: 0 12px 28px -10px rgba(0,0,0,.9); }
 body.mini .pb-cover { border-radius: 12px; }
-body.mini .pb-meta { grid-column: 2; grid-row: 1; padding-right: 64px; align-self: start; }
-body.mini .pb-title { font-size: 15px; }
-body.mini .pb-artist { font-size: 12.5px; margin-top: 1px; }
-body.mini .pb-center { grid-column: 2; grid-row: 2 / 4; flex-direction: column; align-items: stretch; justify-content: flex-end; gap: 4px; }
-body.mini .pb-right { position: absolute; top: 10px; right: 10px; gap: 0; }
+body.mini .pb-meta { grid-area: meta; align-self: center; }
+body.mini .rt-like { grid-area: rate; }
+body.mini .pb-right { grid-area: tools; position: static; display: flex; gap: 0; }
 body.mini .pb-right > :not(.btn-mini):not(.btn-mute) { display: none; }
-body.mini .pb-right .ctl { width: 30px; height: 30px; }
-body.mini .pb-right .ctl svg { width: 16px; height: 16px; }
 body.mini .ctl.on::after { display: none; }
-body.mini .controls { gap: 0; justify-content: center; }
-body.mini .player .ctl { width: 32px; height: 32px; }
+body.mini .controls { grid-area: ctrl; justify-content: center; gap: 2px; }
 body.mini .player .play-btn { width: 36px; height: 36px; margin: 0 6px; }
-body.mini .player .seekrow { position: static; gap: 8px; }
+body.mini .player .seekrow { grid-area: seek; position: static; gap: 8px; }
 body.mini .player .seekrow span { display: block; width: 30px; font-size: 10px; }
 body.mini .seek.wave { height: 14px; }
 /* Source des paroles (Plex ou LRCLIB) */

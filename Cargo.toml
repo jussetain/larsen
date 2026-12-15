@@ -1,6 +1,6 @@
 [package]
 name = "onde"
-version = "0.2.1"
+version = "0.2.2"
 description = "Larsen — un lecteur de musique Plex, beau et rapide"
 edition = "2021"
 

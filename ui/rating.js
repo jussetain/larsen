@@ -15,10 +15,12 @@
   function widget(t, where) {
     if (!t) return '';
     const n = starsOf(t), on = liked(t);
+    // Le cœur a la même forme que les autres boutons du lecteur (.ctl).
+    const heart = `<button class="ctl rt-like${on ? ' on' : ''}" data-rt="like" title="${on ? 'Je n’aime plus' : 'J’aime'}" aria-pressed="${on}">${HEART(on)}</button>`;
+    if (where === 'bar') return heart; // barre et mini-lecteur : le cœur seul, rien qui ne décale la mise en page
     // rangée inversée : survoler une étoile allume aussi les précédentes (sélecteur ~)
     const stars = [5, 4, 3, 2, 1].map((k) => `<button class="rt-star${k <= n ? ' on' : ''}" data-rt="${k}" title="${k} étoile${k > 1 ? 's' : ''}${k === n ? ' (cliquer pour effacer)' : ''}">${STAR}</button>`).join('');
-    return `<button class="rt-like${on ? ' on' : ''}" data-rt="like" title="${on ? 'Je n’aime plus' : 'J’aime'}">${HEART(on)}</button>
-      <span class="rt-stars" role="group" aria-label="Noter le titre">${stars}</span>`;
+    return `${heart}<span class="rt-stars" role="group" aria-label="Noter le titre">${stars}</span>`;
   }
   function paint() {
     const t = P.cur;
@@ -52,9 +54,33 @@
     paint();
   }, true);
 
+  /* La note et le « J'aime » existants : un titre venu d'une liste (radio, recherche, file restaurée…)
+     ne les porte pas toujours. On les redemande au serveur du titre à chaque changement de titre. */
+  let seq = 0;
+  async function refreshRating(t) {
+    if (!t) return;
+    const my = ++seq;
+    try {
+      if (isSub(t)) {
+        const r = await T().core.invoke('subsonic_get', { sourceId: t._srv, endpoint: 'getSong', params: [['id', String(t.ratingKey)]] });
+        const song = r?.song || r?.['subsonic-response']?.song;
+        if (!song) return;
+        t.userRating = song.userRating ? song.userRating * 2 : undefined; // même échelle 0–10 que Plex
+        t._starred = !!song.starred;
+      } else {
+        const m = (await api(`/library/metadata/${t.ratingKey}`, { srv: srvOf(t) })).Metadata?.[0];
+        if (!m) return;
+        t.userRating = m.userRating ?? undefined;
+      }
+    } catch { return; }
+    if (my === seq && P.cur === t) paint();
+  }
+  const T = () => window.__TAURI__;
+
   mount();
   paint();
-  document.addEventListener('onde:trackchange', paint);
+  refreshRating(P.cur);
+  document.addEventListener('onde:trackchange', () => { paint(); refreshRating(P.cur); });
   // Une note posée ailleurs (clic droit, page album…) met aussi le lecteur à jour.
   if (window.Discover?.rate) {
     const orig = Discover.rate;
