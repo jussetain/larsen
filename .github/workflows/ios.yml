@@ -32,9 +32,9 @@ env:
 jobs:
   build:
     name: Compilation iOS (simulateur, sans signature)
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -44,9 +44,15 @@ jobs:
         with:
           key: ios-sim
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 20
+
+      - name: Xcode le plus récent (SDK iOS 26+ exigé par App Store Connect)
+        run: |
+          x=$(ls -d /Applications/Xcode_*.app | grep -v beta | sort -V | tail -n 1)
+          sudo xcode-select -s "$x"
+          xcodebuild -version
 
       - name: CLI Tauri
         run: |
@@ -90,7 +96,7 @@ jobs:
 
       - name: Capture d'écran et journal du simulateur
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: simulateur-ios
           path: |
@@ -100,9 +106,9 @@ jobs:
 
   device:
     name: Compilation iPhone (release, sans signature)
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -112,9 +118,15 @@ jobs:
         with:
           key: ios-device
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 20
+
+      - name: Xcode le plus récent (SDK iOS 26+ exigé par App Store Connect)
+        run: |
+          x=$(ls -d /Applications/Xcode_*.app | grep -v beta | sort -V | tail -n 1)
+          sudo xcode-select -s "$x"
+          xcodebuild -version
 
       - name: CLI Tauri
         run: npm install -g @tauri-apps/cli@${{ env.TAURI_CLI_VERSION }}
@@ -159,7 +171,7 @@ jobs:
     needs: [secrets]
     # Sur un tag v* ou à la demande (pas sur les poussées de branches de travail).
     if: needs.secrets.outputs.ok == 'true' && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v'))
-    runs-on: macos-15
+    runs-on: macos-26
     env:
       # Signature automatique : la CLI Tauri passe à xcodebuild -allowProvisioningUpdates
       # -authenticationKeyPath / -authenticationKeyID / -authenticationKeyIssuerID.
@@ -167,7 +179,7 @@ jobs:
       APPLE_API_KEY: ${{ secrets.APPLE_API_KEY_ID }}
       APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -177,9 +189,15 @@ jobs:
         with:
           key: ios-device
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 20
+
+      - name: Xcode le plus récent (SDK iOS 26+ exigé par App Store Connect)
+        run: |
+          x=$(ls -d /Applications/Xcode_*.app | grep -v beta | sort -V | tail -n 1)
+          sudo xcode-select -s "$x"
+          xcodebuild -version
 
       - name: CLI Tauri
         run: npm install -g @tauri-apps/cli@${{ env.TAURI_CLI_VERSION }}
