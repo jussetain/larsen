@@ -21,8 +21,8 @@ if [ ${#TARGETS[@]} -eq 0 ]; then
   TARGETS=(aarch64-apple-ios aarch64-apple-ios-sim)
 fi
 case "$PROFILE" in
-  release) FLAG=(--release) ;;
-  debug) FLAG=() ;;
+  release) FLAG="--release" ;;
+  debug) FLAG="" ;;
   *) echo "Profil inconnu : $PROFILE (release ou debug)" >&2; exit 1 ;;
 esac
 
@@ -32,7 +32,8 @@ TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 # 1) Bibliothèques statiques iOS (cargo rustc : pas de staticlib déclarée dans core/Cargo.toml).
 for t in "${TARGETS[@]}"; do
   echo "▶ larsen-core ($PROFILE, $t)"
-  cargo rustc -p larsen-core --lib "${FLAG[@]}" --target "$t" --crate-type staticlib
+  # shellcheck disable=SC2086 # FLAG vide en debug (bash 3.2 de macOS : pas de tableau vide avec set -u)
+  cargo rustc -p larsen-core --lib $FLAG --target "$t" --crate-type staticlib
 done
 
 # 2) Liaisons Swift, générées à partir des métadonnées UniFFI d'une bibliothèque dynamique de
