@@ -82,7 +82,7 @@ struct ArtworkView: View {
 
     var body: some View {
         Rectangle()
-            .fill(Color.white.opacity(0.08))
+            .fill(Color.auraPanel)
             .aspectRatio(1, contentMode: .fit)
             .overlay {
                 if let image {

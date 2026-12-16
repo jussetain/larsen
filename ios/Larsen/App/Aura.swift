@@ -9,14 +9,25 @@ import UIKit
 // MARK: - Couleurs de base
 
 extension Color {
-    /// Fond « Aura » (#060608).
-    static let auraBG = Color(red: 6 / 255, green: 6 / 255, blue: 8 / 255)
-    /// Texte principal, blanc cassé (#f5f3f0), et ses atténuations.
-    static let auraText = Color(red: 245 / 255, green: 243 / 255, blue: 240 / 255)
+    /// Couleur qui suit le thème (clair / sombre) choisi dans les réglages ou par le système.
+    static func dynamic(dark: UIColor, light: UIColor) -> Color {
+        Color(uiColor: UIColor { $0.userInterfaceStyle == .light ? light : dark })
+    }
+
+    /// Fond « Aura » : #060608 en sombre, crème #f4f1ec en clair.
+    static let auraBG = Color.dynamic(dark: UIColor(red: 6 / 255, green: 6 / 255, blue: 8 / 255, alpha: 1),
+                                      light: UIColor(red: 244 / 255, green: 241 / 255, blue: 236 / 255, alpha: 1))
+    /// Texte principal (blanc cassé #f5f3f0 / encre #17161a) et ses atténuations.
+    static let auraText = Color.dynamic(dark: UIColor(red: 245 / 255, green: 243 / 255, blue: 240 / 255, alpha: 1),
+                                        light: UIColor(red: 23 / 255, green: 22 / 255, blue: 26 / 255, alpha: 1))
     static let auraMuted = Color.auraText.opacity(0.6)
     static let auraFaint = Color.auraText.opacity(0.36)
-    /// Surfaces discrètes (pas de cadres : un voile blanc très léger).
-    static let auraPanel = Color.white.opacity(0.06)
+    /// Surfaces discrètes (pas de cadres : un voile très léger, blanc en sombre, encre en clair).
+    static let auraPanel = Color.dynamic(dark: UIColor.white.withAlphaComponent(0.06),
+                                         light: UIColor.black.withAlphaComponent(0.05))
+    /// Partie non jouée des barres (progression, étoiles vides).
+    static let auraTrack = Color.dynamic(dark: UIColor.white.withAlphaComponent(0.24),
+                                         light: UIColor.black.withAlphaComponent(0.16))
 
     init(hex: UInt32) {
         self.init(red: Double(hex >> 16 & 0xff) / 255, green: Double(hex >> 8 & 0xff) / 255, blue: Double(hex & 0xff) / 255)
@@ -24,8 +35,14 @@ extension Color {
 
     /// Couleur TSL (teinte en degrés, saturation et luminosité en %), comme hsl() en CSS.
     static func hsl(_ h: Double, _ s: Double, _ l: Double) -> Color {
+        Color(uiColor: .hsl(h, s, l))
+    }
+}
+
+extension UIColor {
+    static func hsl(_ h: Double, _ s: Double, _ l: Double) -> UIColor {
         let (r, g, b) = hslToRGB(h, s / 100, l / 100)
-        return Color(red: r, green: g, blue: b)
+        return UIColor(red: r, green: g, blue: b, alpha: 1)
     }
 }
 
@@ -72,7 +89,8 @@ struct AuraPalette: Equatable {
 
     /// Palette au repos (rien en lecture) : celle du bureau, corail, violet et ambre.
     static let rest = AuraPalette(
-        accent: Color(hex: 0xf2b134),
+        accent: .dynamic(dark: UIColor(red: 0xf2 / 255, green: 0xb1 / 255, blue: 0x34 / 255, alpha: 1),
+                         light: UIColor(red: 0xa8 / 255, green: 0x6a / 255, blue: 0x00 / 255, alpha: 1)),
         soft: Color(hex: 0xe0573a).opacity(0.3),
         c1: Color(hex: 0xe0573a),
         c2: Color(hex: 0x6b2bd9),
@@ -93,7 +111,8 @@ struct AuraPalette: Equatable {
         let clamp = { (v: Double, lo: Double, hi: Double) in min(hi, max(lo, v)) }
         let sat = p.s < 12 ? p.s : max(p.s, 55)
         let sat2 = q.s < 12 ? q.s : max(q.s, 45)
-        accent = .hsl(p.h, sat, clamp(p.l, 62, 74))
+        // Accent lumineux sur fond sombre, plus profond sur fond clair (contraste du texte).
+        accent = .dynamic(dark: .hsl(p.h, sat, clamp(p.l, 62, 74)), light: .hsl(p.h, sat, clamp(p.l, 32, 40)))
         soft = Color.hsl(p.h, sat, 45).opacity(0.3)
         c1 = .hsl(p.h, sat, clamp(p.l, 42, 58))
         c2 = .hsl(q.h, sat2, clamp(q.l, 30, 50))
@@ -256,6 +275,7 @@ private struct AuraHalos: View {
     var palette: AuraPalette
     var intensity: Double
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var scheme
     @State private var drift = false
 
     var body: some View {
@@ -285,8 +305,9 @@ private struct AuraHalos: View {
         Circle()
             .fill(RadialGradient(colors: [color, color.opacity(0.5), .clear], center: .center, startRadius: 0, endRadius: diameter / 2))
             .frame(width: diameter, height: diameter)
-            .opacity(min(1, opacity * intensity))
-            .blendMode(.screen)
+            // Sur fond sombre les halos éclairent (screen) ; sur fond clair, simple voile coloré plus léger.
+            .opacity(min(1, opacity * intensity * (scheme == .light ? 0.6 : 1)))
+            .blendMode(scheme == .light ? .normal : .screen)
     }
 
     private func motion(_ seconds: Double) -> Animation? {
@@ -371,7 +392,7 @@ extension View {
 
     /// Ligne de formulaire « Aura » : voile blanc très léger au lieu du gris système.
     func auraFormRow() -> some View {
-        listRowBackground(Color.white.opacity(0.06))
+        listRowBackground(Color.auraPanel)
     }
 }
 
@@ -385,7 +406,7 @@ extension View {
         if #available(iOS 26.0, *) {
             glassEffect(auraGlassStyle(tint: tint, interactive: interactive), in: shape)
         } else {
-            background(tint?.opacity(0.85) ?? Color.white.opacity(0.09), in: shape)
+            background(tint?.opacity(0.85) ?? Color.auraPanel, in: shape)
         }
     }
 }
@@ -422,7 +443,8 @@ struct AuraPrimaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.aura(.body, .heavy))
-            .foregroundStyle(Color(hex: 0x0a0a0c))
+            // Texte sombre sur l'accent lumineux (sombre), blanc sur l'accent profond (clair).
+            .foregroundStyle(Color.dynamic(dark: UIColor(red: 10 / 255, green: 10 / 255, blue: 12 / 255, alpha: 1), light: .white))
             .frame(maxWidth: .infinity, minHeight: 50)
             .padding(.horizontal, 20)
             .contentShape(Capsule())

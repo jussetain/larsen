@@ -80,7 +80,7 @@ struct MiniPlayerHost: ViewModifier {
             content
                 .tabBarMinimizeBehavior(.onScrollDown)
                 .tabViewBottomAccessory {
-                    MiniPlayer(open: open)
+                    MiniPlayerAccessory(open: open)
                         .matchedTransitionSource(id: "mini-player", in: namespace)
                 }
         } else {
@@ -96,43 +96,55 @@ struct MiniPlayerHost: ViewModifier {
     }
 }
 
+/// Mini-lecteur dans l'accessoire de la barre d'onglets (iOS 26) : version compacte quand la
+/// barre se replie au défilement (le bouton « suivant » s'efface).
+@available(iOS 26.0, *)
+struct MiniPlayerAccessory: View {
+    @Environment(\.tabViewBottomAccessoryPlacement) private var placement
+    let open: () -> Void
+
+    var body: some View {
+        MiniPlayer(open: open, compact: placement == .inline)
+    }
+}
+
+/// Mini-lecteur : pochette, titre et artiste, lecture / pause entourée de l'anneau d'avancement,
+/// titre suivant. Pas de teinte par-dessus : le verre du système reste net.
 struct MiniPlayer: View {
     @Environment(Player.self) private var player
     @Environment(AppModel.self) private var model
     let open: () -> Void
+    var compact = false
 
     var body: some View {
-        let pal = player.palette
         HStack(spacing: 12) {
             ArtworkView(key: player.current?.artwork, size: 120, cornerRadius: 8, placeholder: "waveform")
-                .frame(width: 38, height: 38)
-                .shadow(color: pal.soft, radius: 8)
+                .frame(width: compact ? 30 : 40, height: compact ? 30 : 40)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(player.current?.title ?? "Rien en lecture")
                     .font(.aura(.subheadline, .heavy))
                     .foregroundStyle(Color.auraText)
                     .lineLimit(1)
-                if let artist = player.current?.artist {
-                    Text(artist)
+                if !compact {
+                    Text(player.current?.artist ?? "Mélange toute ta bibliothèque")
                         .font(.aura(.caption, .semibold))
-                        .foregroundStyle(Color.auraMuted)
-                        .lineLimit(1)
-                } else {
-                    Text("Mélange toute ta bibliothèque")
-                        .font(.aura(.caption, .semibold))
-                        .foregroundStyle(Color.auraFaint)
+                        .foregroundStyle(player.current == nil ? Color.auraFaint : Color.auraMuted)
                         .lineLimit(1)
                 }
             }
-            Spacer(minLength: 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(player.current == nil ? [] : .isButton)
+            .accessibilityHint(player.current == nil ? "" : "Ouvre le lecteur")
             if player.current == nil {
                 if let lib = model.selectedLibrary {
                     Button {
                         Task { await player.shuffleLibrary(lib) }
                     } label: {
                         Image(systemName: "shuffle")
-                            .font(.title3)
-                            .frame(width: 40, height: 40)
+                            .font(.body.weight(.semibold))
+                            .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel("Lecture aléatoire de la bibliothèque")
@@ -142,39 +154,32 @@ struct MiniPlayer: View {
                     player.togglePlayPause()
                 } label: {
                     Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.title3)
+                        .font(.system(size: 15, weight: .bold))
                         .contentTransition(.symbolEffect(.replace))
-                        .frame(width: 40, height: 40)
+                        .frame(width: 34, height: 34)
+                        .overlay { ProgressRing(color: player.palette.accent) }
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel(player.isPlaying ? "Pause" : "Lecture")
-                Button {
-                    player.next()
-                } label: {
-                    Image(systemName: "forward.fill")
-                        .font(.title3)
-                        .frame(width: 40, height: 40)
-                        .contentShape(Rectangle())
+                if !compact {
+                    Button {
+                        player.next()
+                    } label: {
+                        Image(systemName: "forward.fill")
+                            .font(.body.weight(.semibold))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Titre suivant")
                 }
-                .accessibilityLabel("Titre suivant")
             }
         }
         .buttonStyle(AuraPressStyle(scale: 0.85))
         .foregroundStyle(Color.auraText)
-        .padding(.horizontal, 12)
+        .padding(.leading, compact ? 8 : 10)
+        .padding(.trailing, 4)
         .frame(maxHeight: .infinity)
-        .background {
-            // Verre teinté par la pochette, comme la barre de lecture du bureau.
-            LinearGradient(colors: [pal.c1.opacity(0.2), .clear, pal.c2.opacity(0.16)], startPoint: .leading, endPoint: .trailing)
-                .animation(.easeInOut(duration: 1.4), value: pal)
-        }
-        .overlay(alignment: .bottom) {
-            if player.current != nil {
-                MiniProgress(color: pal.accent)
-                    .padding(.horizontal, 22)
-                    .padding(.bottom, 3)
-            }
-        }
         .contentShape(Rectangle())
         .onTapGesture {
             if player.current != nil { open() }
@@ -184,20 +189,21 @@ struct MiniPlayer: View {
     }
 }
 
-/// Fine progression du mini-lecteur.
-private struct MiniProgress: View {
+/// Anneau d'avancement autour du bouton lecture du mini-lecteur.
+private struct ProgressRing: View {
     @Environment(Player.self) private var player
     var color: Color
 
     var body: some View {
-        GeometryReader { geo in
-            let k = player.duration > 0 ? min(1, max(0, player.position / player.duration)) : 0
-            Capsule()
-                .fill(color)
-                .frame(width: geo.size.width * k, height: 2)
-                .shadow(color: color, radius: 3)
+        let k = player.duration > 0 ? min(1, max(0, player.position / player.duration)) : 0
+        ZStack {
+            Circle().stroke(Color.auraTrack, lineWidth: 2.5)
+            Circle()
+                .trim(from: 0, to: k)
+                .stroke(color, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .animation(.linear(duration: 0.5), value: k)
         }
-        .frame(height: 2)
         .accessibilityHidden(true)
     }
 }

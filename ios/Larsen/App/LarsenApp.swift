@@ -18,6 +18,9 @@ struct LarsenApp: App {
         AuraAppearance.install()
     }
 
+    /// Thème choisi dans les réglages (« system », « light », « dark »).
+    @AppStorage(AppearanceChoice.key) private var appearance = AppearanceChoice.system.rawValue
+
     var body: some Scene {
         WindowGroup {
             RootView()
@@ -25,7 +28,30 @@ struct LarsenApp: App {
                 .environment(player)
                 .font(.aura(.body))
                 .tint(player.palette.accent)
-                .preferredColorScheme(.dark)
+                .preferredColorScheme(AppearanceChoice(rawValue: appearance)?.scheme)
+        }
+    }
+}
+
+/// Thème de l'app : celui du système, clair ou sombre.
+enum AppearanceChoice: String, CaseIterable, Identifiable {
+    case system, light, dark
+    static let key = "larsen.appearance"
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .system: "Système"
+        case .light: "Clair"
+        case .dark: "Sombre"
+        }
+    }
+
+    var scheme: ColorScheme? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
         }
     }
 }

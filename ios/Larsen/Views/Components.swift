@@ -254,7 +254,7 @@ struct RatingStars: View {
             ForEach(1...5, id: \.self) { k in
                 Image(systemName: symbol(k))
                     .font(.system(size: size))
-                    .foregroundStyle(halves >= 2 * k - 1 ? color : Color.white.opacity(0.3))
+                    .foregroundStyle(halves >= 2 * k - 1 ? color : Color.auraTrack)
                     .shadow(color: halves >= 2 * k - 1 ? color.opacity(0.5) : .clear, radius: 6)
                     .symbolEffect(.bounce, value: halves >= 2 * k - 1)
                     .frame(width: size + 8, height: size + 8)

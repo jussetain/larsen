@@ -8,6 +8,7 @@ struct SettingsView: View {
     @Environment(Player.self) private var player
     @State private var addSheet: SourceSheet?
     @State private var pendingRemoval: SourceInfo?
+    @AppStorage(AppearanceChoice.key) private var appearance = AppearanceChoice.system.rawValue
 
     var body: some View {
         Form {
@@ -93,6 +94,16 @@ struct SettingsView: View {
                     if model.hasPlex {
                         Text("Les bibliothèques musicales que tes amis partagent avec toi sur Plex apparaissent aussi.")
                     }
+                }
+
+                Section {
+                    Picker("Thème", selection: $appearance) {
+                        ForEach(AppearanceChoice.allCases) { Text($0.label).tag($0.rawValue) }
+                    }
+                } header: {
+                    Text("Apparence")
+                } footer: {
+                    Text("« En lecture » reste sombre, pour laisser toute la place à la pochette.")
                 }
 
                 Section {

@@ -99,9 +99,10 @@ struct NowPlayingView: View {
     private var progress: some View {
         let shown = scrub ?? player.position
         let total = max(player.duration, 1)
-        return VStack(spacing: 4) {
+        return VStack(spacing: 2) {
             AuraSeekBar(
                 value: min(shown, total) / total,
+                total: player.duration,
                 color: player.palette.accent,
                 shape: player.waveform,
                 onScrub: { scrub = $0 * total },
@@ -114,15 +115,16 @@ struct NowPlayingView: View {
             .accessibilityValue("\(formatTime(shown)) sur \(formatTime(player.duration))")
             HStack {
                 Text(formatTime(shown))
+                    .foregroundStyle(scrub == nil ? Color.auraText.opacity(0.85) : player.palette.accent)
                 Spacer()
                 if player.isBuffering {
                     ProgressView().controlSize(.mini)
                 }
                 Spacer()
                 Text("-" + formatTime(max(0, player.duration - shown)))
+                    .foregroundStyle(Color.auraMuted)
             }
-            .font(.aura(.caption, .bold).monospacedDigit())
-            .foregroundStyle(Color.auraMuted)
+            .font(.aura(.footnote, .bold).monospacedDigit())
             .accessibilityHidden(true)
         }
     }
@@ -239,38 +241,51 @@ struct AirPlayButton: UIViewRepresentable {
     }
 }
 
-/// Barre de progression « Aura » en forme d'onde, comme le bureau : la vraie forme sonore du
-/// titre (analyse Plex), ou des barres régulières sans analyse (Subsonic) ; partie écoutée en
-/// accent lumineux. Elle grandit sous le doigt (ressort). Réglable par VoiceOver (± 5 %).
+/// Barre de progression du lecteur.
+/// - Avec l'analyse Plex : la vraie forme sonore du titre, partie écoutée en accent, tête de lecture
+///   blanche nette.
+/// - Sans analyse (Subsonic) : barre classique avec curseur rond, pas de fausse forme.
+/// Sous le doigt : la barre grandit, une bulle affiche le temps visé, retour haptique. Zone de
+/// toucher de 44 pt ; réglable par VoiceOver (± 5 %).
 struct AuraSeekBar: View {
     var value: Double
+    var total: Double
     var color: Color
     var shape: [Float] = []
     var onScrub: (Double) -> Void
     var onCommit: () -> Void
     @GestureState private var dragging = false
 
-    private static let bars = 90
+    private static let bars = 72
 
     var body: some View {
         GeometryReader { geo in
-            let w = geo.size.width
+            let w = geo.size.width, h = geo.size.height
             let k = min(1, max(0, value))
-            Canvas { ctx, size in
-                let n = Self.bars
-                let step = size.width / CGFloat(n)
-                let barW = max(1.5, step * 0.58)
-                for i in 0..<n {
-                    let h = shape.isEmpty ? 0.3 : CGFloat(shape[min(shape.count - 1, i * shape.count / n)])
-                    let bh = max(3, h * size.height)
-                    let rect = CGRect(x: CGFloat(i) * step, y: (size.height - bh) / 2, width: barW, height: bh)
-                    let played = (CGFloat(i) + 0.5) / CGFloat(n) <= k
-                    ctx.fill(Path(roundedRect: rect, cornerRadius: barW / 2), with: .color(played ? color : Color.white.opacity(0.24)))
+            ZStack(alignment: .leading) {
+                if shape.isEmpty { classic(width: w, k: k) } else { wave(k: k) }
+                // Tête de lecture
+                Capsule()
+                    .fill(Color.white)
+                    .frame(width: shape.isEmpty ? (dragging ? 20 : 14) : 3,
+                           height: shape.isEmpty ? (dragging ? 20 : 14) : (dragging ? h : h * 0.8))
+                    .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
+                    .shadow(color: color.opacity(0.6), radius: 6)
+                    .position(x: min(w - 1.5, max(1.5, k * w)), y: h / 2)
+            }
+            .overlay(alignment: .topLeading) {
+                if dragging {
+                    Text(formatTime(k * total))
+                        .font(.aura(.subheadline, .heavy).monospacedDigit())
+                        .foregroundStyle(Color.auraText)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .auraGlass(Capsule(), interactive: false)
+                        .fixedSize()
+                        .position(x: min(w - 30, max(30, k * w)), y: -22)
+                        .transition(.opacity.combined(with: .scale(scale: 0.8, anchor: .bottom)))
                 }
             }
-            .shadow(color: color.opacity(0.55), radius: 6)
-            .scaleEffect(y: dragging ? 1.35 : 1)
-            .frame(width: w)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
@@ -278,10 +293,11 @@ struct AuraSeekBar: View {
                     .onChanged { g in onScrub(min(1, max(0, g.location.x / w))) }
                     .onEnded { _ in onCommit() }
             )
-            .animation(.spring(response: 0.3, dampingFraction: 0.55), value: dragging)
+            .animation(.spring(response: 0.3, dampingFraction: 0.7), value: dragging)
             .animation(.easeOut(duration: 0.4), value: shape)
         }
-        .frame(height: 34)
+        .frame(height: 44)
+        .sensoryFeedback(.impact(weight: .light), trigger: dragging)
         .accessibilityElement()
         .accessibilityAdjustableAction { dir in
             switch dir {
@@ -291,6 +307,34 @@ struct AuraSeekBar: View {
             }
             onCommit()
         }
+    }
+
+    /// Barre classique : piste, partie écoutée en accent.
+    private func classic(width: CGFloat, k: Double) -> some View {
+        let t: CGFloat = dragging ? 10 : 6
+        return ZStack(alignment: .leading) {
+            Capsule().fill(Color.white.opacity(0.2))
+            Capsule().fill(color).frame(width: max(t, width * k))
+        }
+        .frame(height: t)
+    }
+
+    /// Forme sonore : barres arrondies, écoutées en accent, à venir en blanc atténué.
+    private func wave(k: Double) -> some View {
+        Canvas { ctx, size in
+            let n = Self.bars
+            let step = size.width / CGFloat(n)
+            let barW = max(2, step * 0.62)
+            for i in 0..<n {
+                let v = CGFloat(shape[min(shape.count - 1, i * shape.count / n)])
+                let bh = max(4, v * size.height)
+                let rect = CGRect(x: CGFloat(i) * step + (step - barW) / 2, y: (size.height - bh) / 2, width: barW, height: bh)
+                let played = (CGFloat(i) + 0.5) / CGFloat(n) <= k
+                ctx.fill(Path(roundedRect: rect, cornerRadius: barW / 2),
+                         with: .color(played ? color : Color.white.opacity(0.28)))
+            }
+        }
+        .scaleEffect(y: dragging ? 1.15 : 1)
     }
 }
 
