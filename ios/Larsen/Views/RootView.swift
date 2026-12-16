@@ -165,7 +165,7 @@ struct MiniPlayer: View {
         .frame(maxHeight: .infinity)
         .background {
             // Verre teinté par la pochette, comme la barre de lecture du bureau.
-            LinearGradient(colors: [pal.c1.opacity(0.32), .clear, pal.c2.opacity(0.26)], startPoint: .leading, endPoint: .trailing)
+            LinearGradient(colors: [pal.c1.opacity(0.2), .clear, pal.c2.opacity(0.16)], startPoint: .leading, endPoint: .trailing)
                 .animation(.easeInOut(duration: 1.4), value: pal)
         }
         .overlay(alignment: .bottom) {

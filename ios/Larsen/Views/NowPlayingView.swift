@@ -216,6 +216,9 @@ struct NowPlayingView: View {
         }
         .foregroundStyle(.white.opacity(0.85))
         .buttonStyle(AuraPressStyle(scale: 0.82))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 2)
+        .auraGlass(Capsule(), interactive: false)
     }
 }
 

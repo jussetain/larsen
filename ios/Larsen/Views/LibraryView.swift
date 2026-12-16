@@ -17,6 +17,7 @@ struct LibraryView: View {
                         Text("\(lib.title) · \(lib.serverName)")
                             .auraKicker(player.palette.accent)
                             .lineLimit(1)
+                        AuraGlassGroup {
                         LazyVGrid(columns: columns, spacing: 14) {
                             NavigationLink { AlbumsGridView() } label: { LibraryTile(title: "Albums", symbol: "square.stack.fill") }
                             NavigationLink { ArtistsListView() } label: { LibraryTile(title: "Artistes", symbol: "music.mic") }
@@ -24,6 +25,7 @@ struct LibraryView: View {
                             NavigationLink { LikedTracksView() } label: { LibraryTile(title: "Titres aimés", symbol: "heart.fill") }
                         }
                         .buttonStyle(AuraPressStyle())
+                        }
                         Button {
                             Task { await player.shuffleLibrary(lib) }
                         } label: {
@@ -96,8 +98,8 @@ struct LibraryTile: View {
         }
         .frame(maxWidth: .infinity, minHeight: 86, alignment: .leading)
         .padding(.horizontal, 16)
-        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .auraGlass(RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 }
 

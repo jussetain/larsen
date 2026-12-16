@@ -355,7 +355,6 @@ private struct AuraScreen: ViewModifier {
                     if let tint { AuraPageTint(palette: tint) }
                 }
             }
-            .toolbarBackground(.hidden, for: .navigationBar)
     }
 }
 
@@ -376,9 +375,46 @@ extension View {
     }
 }
 
+// MARK: - Verre
+
+extension View {
+    /// Liquid Glass (iOS 26+) dans une forme, teinté par la pochette si `tint`, réactif au toucher si
+    /// `interactive`. Avant iOS 26 : voile translucide de même forme.
+    @ViewBuilder
+    func auraGlass<S: Shape>(_ shape: S, tint: Color? = nil, interactive: Bool = true) -> some View {
+        if #available(iOS 26.0, *) {
+            glassEffect(auraGlassStyle(tint: tint, interactive: interactive), in: shape)
+        } else {
+            background(tint?.opacity(0.85) ?? Color.white.opacity(0.09), in: shape)
+        }
+    }
+}
+
+@available(iOS 26.0, *)
+private func auraGlassStyle(tint: Color?, interactive: Bool) -> Glass {
+    var g = Glass.regular
+    if let tint { g = g.tint(tint) }
+    if interactive { g = g.interactive() }
+    return g
+}
+
+/// Regroupe des éléments de verre voisins : ils fusionnent et se séparent comme ceux du système.
+struct AuraGlassGroup<Content: View>: View {
+    var spacing: CGFloat = 16
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) { content }
+        } else {
+            content
+        }
+    }
+}
+
 // MARK: - Boutons
 
-/// Bouton principal : pilule blanche, texte noir, halo d'accent, ressort à l'appui.
+/// Bouton principal : pilule de verre teintée par l'accent de la pochette, texte sombre, halo.
 struct AuraPrimaryButtonStyle: ButtonStyle {
     var palette: AuraPalette
     @Environment(\.isEnabled) private var isEnabled
@@ -389,15 +425,16 @@ struct AuraPrimaryButtonStyle: ButtonStyle {
             .foregroundStyle(Color(hex: 0x0a0a0c))
             .frame(maxWidth: .infinity, minHeight: 50)
             .padding(.horizontal, 20)
-            .background(Color.white, in: Capsule())
+            .contentShape(Capsule())
+            .auraGlass(Capsule(), tint: palette.accent)
             .shadow(color: palette.soft, radius: 18, y: 10)
-            .scaleEffect(configuration.isPressed ? 0.95 : 1)
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
             .opacity(isEnabled ? 1 : 0.5)
             .animation(.spring(response: 0.35, dampingFraction: 0.55), value: configuration.isPressed)
     }
 }
 
-/// Bouton secondaire : voile blanc léger, texte blanc, même ressort.
+/// Bouton secondaire : pilule de verre clair, texte blanc.
 struct AuraSecondaryButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
@@ -407,14 +444,15 @@ struct AuraSecondaryButtonStyle: ButtonStyle {
             .foregroundStyle(Color.auraText)
             .frame(maxWidth: .infinity, minHeight: 50)
             .padding(.horizontal, 20)
-            .background(Color.white.opacity(0.09), in: Capsule())
-            .scaleEffect(configuration.isPressed ? 0.95 : 1)
+            .contentShape(Capsule())
+            .auraGlass(Capsule())
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
             .opacity(isEnabled ? 1 : 0.5)
             .animation(.spring(response: 0.35, dampingFraction: 0.55), value: configuration.isPressed)
     }
 }
 
-/// Gros bouton lecture rond et blanc, halo d'accent.
+/// Gros bouton lecture : rond de verre laiteux, halo d'accent.
 struct AuraPlayButtonStyle: ButtonStyle {
     var palette: AuraPalette
     var diameter: CGFloat = 60
@@ -424,7 +462,8 @@ struct AuraPlayButtonStyle: ButtonStyle {
             .font(.system(size: diameter * 0.36, weight: .bold))
             .foregroundStyle(Color(hex: 0x0a0a0c))
             .frame(width: diameter, height: diameter)
-            .background(Color.white, in: Circle())
+            .contentShape(Circle())
+            .auraGlass(Circle(), tint: .white)
             .shadow(color: palette.accent.opacity(0.55), radius: 18, y: 8)
             .scaleEffect(configuration.isPressed ? 0.9 : 1)
             .animation(.spring(response: 0.4, dampingFraction: 0.5), value: configuration.isPressed)
