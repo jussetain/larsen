@@ -52,9 +52,12 @@ extension View {
         }
     }
 
-    /// Destinations de navigation communes à tous les onglets.
+    /// Destinations de navigation communes à tous les onglets. Tout passe par des valeurs :
+    /// mélanger `NavigationLink { vue }` et `NavigationLink(value:)` fait empiler la page
+    /// ouverte sous la liste (la playlist s'ouvrait puis disparaissait).
     func larsenDestinations() -> some View {
         navigationDestination(for: Album.self) { AlbumView(album: $0) }
+            .navigationDestination(for: LibraryRoute.self) { $0.view }
             .navigationDestination(for: Artist.self) { ArtistView(artist: $0) }
             .navigationDestination(for: Playlist.self) { PlaylistView(playlist: $0) }
     }
@@ -491,5 +494,26 @@ struct ToastView: View {
             .background(.regularMaterial, in: Capsule())
             .padding(.horizontal, 24)
             .accessibilityAddTraits(.isStaticText)
+    }
+}
+
+/// Écrans de liste ouverts depuis la Bibliothèque, l'Accueil ou Explorer.
+enum LibraryRoute: Hashable {
+    case albums(title: String = "Albums", filter: AlbumFilter = AlbumFilter())
+    case artists, playlists, liked, tracks, explore
+    case allAlbums, allArtists, allTracks
+
+    @ViewBuilder var view: some View {
+        switch self {
+        case let .albums(title, filter): AlbumsGridView(title: title, baseFilter: filter)
+        case .artists: ArtistsListView()
+        case .playlists: PlaylistsListView()
+        case .liked: LikedTracksView()
+        case .tracks: TracksListView()
+        case .explore: ExploreView()
+        case .allAlbums: AllAlbumsView()
+        case .allArtists: AllArtistsView()
+        case .allTracks: AllTracksView()
+        }
     }
 }

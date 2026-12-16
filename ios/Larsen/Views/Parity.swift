@@ -178,9 +178,7 @@ struct ExploreView: View {
                                     } label: {
                                         Label("Lancer le mix", systemImage: "play.fill")
                                     }
-                                    NavigationLink {
-                                        AlbumsGridView(title: d.title, baseFilter: AlbumFilter(genre: nil, decade: d.id, unplayed: false, rated: false))
-                                    } label: {
+                                    NavigationLink(value: LibraryRoute.albums(title: d.title, filter: AlbumFilter(genre: nil, decade: d.id, unplayed: false, rated: false))) {
                                         Label("Voir les albums", systemImage: "square.stack")
                                     }
                                 } label: {
@@ -195,9 +193,7 @@ struct ExploreView: View {
                         Text("Genres").auraTitle().accessibilityAddTraits(.isHeader)
                         LazyVGrid(columns: columns, spacing: 10) {
                             ForEach(genres, id: \.id) { g in
-                                NavigationLink {
-                                    AlbumsGridView(title: g.title, baseFilter: AlbumFilter(genre: g.id, decade: nil, unplayed: false, rated: false))
-                                } label: {
+                                NavigationLink(value: LibraryRoute.albums(title: g.title, filter: AlbumFilter(genre: g.id, decade: nil, unplayed: false, rated: false))) {
                                     TagChip(title: g.title, symbol: "guitars")
                                 }
                             }

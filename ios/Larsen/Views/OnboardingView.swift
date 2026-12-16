@@ -322,9 +322,12 @@ struct AddSubsonicView: View {
                     .autocorrectionDisabled()
                 SecureField("Mot de passe", text: $password)
                     .textContentType(.password)
-                SecureField("Clé d'API OpenSubsonic (facultatif)", text: $apiKey)
+                // Pas un second SecureField : iOS prendrait le couple pour une création de compte
+                // et proposerait un « mot de passe fort » dans le champ mot de passe.
+                TextField("Clé d'API OpenSubsonic (facultatif)", text: $apiKey)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    .privacySensitive()
             } header: {
                 Text("Serveur")
             } footer: {

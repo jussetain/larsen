@@ -17,9 +17,9 @@ struct AllLibrariesSection: View {
                 .auraKicker(player.palette.accent)
             AuraGlassGroup {
                 LazyVGrid(columns: columns, spacing: 14) {
-                    NavigationLink { AllAlbumsView() } label: { LibraryTile(title: "Albums", symbol: "square.stack.fill") }
-                    NavigationLink { AllArtistsView() } label: { LibraryTile(title: "Artistes", symbol: "music.mic") }
-                    NavigationLink { AllTracksView() } label: { LibraryTile(title: "Titres", symbol: "music.note") }
+                    NavigationLink(value: LibraryRoute.allAlbums) { LibraryTile(title: "Albums", symbol: "square.stack.fill") }
+                    NavigationLink(value: LibraryRoute.allArtists) { LibraryTile(title: "Artistes", symbol: "music.mic") }
+                    NavigationLink(value: LibraryRoute.allTracks) { LibraryTile(title: "Titres", symbol: "music.note") }
                     Button {
                         Task { await shuffleAll() }
                     } label: {

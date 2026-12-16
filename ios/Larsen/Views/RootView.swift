@@ -69,6 +69,8 @@ struct MainTabs: View {
         .modifier(GlobalSheets(active: !showPlayer))
         .sheet(isPresented: $showPlayer) {
             NowPlayingView()
+                // iPad : grande feuille (sinon simple fenêtre de formulaire au milieu de l'écran).
+                .presentationSizing(.page)
                 .presentationDragIndicator(.visible)
                 .navigationTransition(.zoom(sourceID: "mini-player", in: namespace))
         }

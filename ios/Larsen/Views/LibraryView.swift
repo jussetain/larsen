@@ -22,12 +22,12 @@ struct LibraryView: View {
                             .lineLimit(1)
                         AuraGlassGroup {
                         LazyVGrid(columns: columns, spacing: 14) {
-                            NavigationLink { AlbumsGridView() } label: { LibraryTile(title: "Albums", symbol: "square.stack.fill") }
-                            NavigationLink { ArtistsListView() } label: { LibraryTile(title: "Artistes", symbol: "music.mic") }
-                            NavigationLink { PlaylistsListView() } label: { LibraryTile(title: "Playlists", symbol: "music.note.list") }
-                            NavigationLink { LikedTracksView() } label: { LibraryTile(title: "Titres aimés", symbol: "heart.fill") }
-                            NavigationLink { TracksListView() } label: { LibraryTile(title: "Titres", symbol: "music.note") }
-                            NavigationLink { ExploreView() } label: { LibraryTile(title: "Explorer", symbol: "safari.fill") }
+                            NavigationLink(value: LibraryRoute.albums()) { LibraryTile(title: "Albums", symbol: "square.stack.fill") }
+                            NavigationLink(value: LibraryRoute.artists) { LibraryTile(title: "Artistes", symbol: "music.mic") }
+                            NavigationLink(value: LibraryRoute.playlists) { LibraryTile(title: "Playlists", symbol: "music.note.list") }
+                            NavigationLink(value: LibraryRoute.liked) { LibraryTile(title: "Titres aimés", symbol: "heart.fill") }
+                            NavigationLink(value: LibraryRoute.tracks) { LibraryTile(title: "Titres", symbol: "music.note") }
+                            NavigationLink(value: LibraryRoute.explore) { LibraryTile(title: "Explorer", symbol: "safari.fill") }
                         }
                         .buttonStyle(AuraPressStyle())
                         }

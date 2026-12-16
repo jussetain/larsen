@@ -26,9 +26,7 @@ struct HomeView: View {
                                 Label("Aléatoire", systemImage: "shuffle")
                             }
                             .buttonStyle(AuraPrimaryButtonStyle(palette: player.palette))
-                            NavigationLink {
-                                LikedTracksView()
-                            } label: {
+                            NavigationLink(value: LibraryRoute.liked) {
                                 Label("Titres aimés", systemImage: "heart.fill")
                             }
                             .buttonStyle(AuraSecondaryButtonStyle())
