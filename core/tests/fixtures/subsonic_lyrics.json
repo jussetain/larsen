@@ -1,0 +1,7 @@
+{ "subsonic-response": { "status": "ok", "version": "1.16.1", "openSubsonic": true, "lyricsList": { "structuredLyrics": [
+  { "lang": "xxx", "synced": false, "line": [ { "value": "Texte brut" } ] },
+  { "displayArtist": "Daft Punk", "displayTitle": "One More Time", "lang": "eng", "offset": 500, "synced": true, "line": [
+    { "start": 1500, "value": "One more time" },
+    { "start": 4200, "value": "We're gonna celebrate" }
+  ] }
+] } } }

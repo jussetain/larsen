@@ -1,0 +1,23 @@
+[
+  {
+    "name": "Serveur de Marie", "product": "Plex Media Server", "provides": "server",
+    "clientIdentifier": "friend01", "owned": false, "presence": true, "accessToken": "friend-server-token",
+    "connections": [
+      { "protocol": "https", "address": "82.1.2.3", "port": 32400, "uri": "https://82-1-2-3.friend01.plex.direct:32400", "local": false, "relay": false }
+    ]
+  },
+  {
+    "name": "iPhone", "product": "Plex for iOS", "provides": "client,player",
+    "clientIdentifier": "phone01", "owned": true, "presence": true, "connections": []
+  },
+  {
+    "name": "Maison", "product": "Plex Media Server", "provides": "server,pubsub-player",
+    "clientIdentifier": "abc123", "owned": true, "presence": true, "accessToken": "own-server-token",
+    "connections": [
+      { "protocol": "https", "uri": "https://relay.abc123.plex.direct:8443", "local": false, "relay": true },
+      { "protocol": "http", "uri": "http://192.168.1.2:32400", "local": true, "relay": false },
+      { "protocol": "https", "uri": "https://192-168-1-2.abc123.plex.direct:32400", "local": true, "relay": false },
+      { "protocol": "https", "uri": "https://82-9-9-9.abc123.plex.direct:32400", "local": false, "relay": false }
+    ]
+  }
+]

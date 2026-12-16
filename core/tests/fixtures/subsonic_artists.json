@@ -1,0 +1,4 @@
+{ "subsonic-response": { "status": "ok", "version": "1.16.1", "artists": { "ignoredArticles": "The Les", "index": [
+  { "name": "A", "artist": [ { "id": "ar-2", "name": "Air", "albumCount": 4, "coverArt": "ar-2" } ] },
+  { "name": "D", "artist": [ { "id": "ar-1", "name": "Daft Punk", "albumCount": 5 }, { "id": "ar-3", "name": "Daho", "albumCount": 2, "starred": "2024-01-01T00:00:00Z" } ] }
+] } } }

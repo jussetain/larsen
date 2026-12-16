@@ -1,0 +1,4 @@
+{ "subsonic-response": { "status": "ok", "version": "1.16.1", "playlists": { "playlist": [
+  { "id": "pl-1", "name": "Été", "comment": "Pour la plage", "owner": "alice", "public": false, "songCount": 18, "duration": 3600,
+    "created": "2024-01-01T00:00:00Z", "coverArt": "pl-1" }
+] } } }

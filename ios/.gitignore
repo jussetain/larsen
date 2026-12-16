@@ -1,0 +1,6 @@
+# Produits de ios/scripts/build-core.sh et de XcodeGen (régénérés en CI).
+/build/
+/Generated/
+/Frameworks/
+/Larsen.xcodeproj/
+/Larsen/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png

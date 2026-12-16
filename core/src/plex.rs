@@ -1,0 +1,626 @@
+//! Client Plex : connexion par PIN plex.tv, découverte des serveurs (le sien et ceux partagés
+//! par des amis), requêtes JSON, et conversion des réponses en modèles typés.
+//!
+//! Repris de l'app de bureau (src/plex.rs, src/multi.rs, src/native_audio.rs), sans Tauri.
+//! Chaque serveur est interrogé avec SON jeton d'accès (`accessToken` de plex.tv) : le jeton du
+//! compte plex.tv ne part jamais vers un serveur, et le jeton d'un serveur ne part que vers lui.
+
+use crate::model::*;
+use crate::util::{arr, enc, n, opt, s, truthy, u32_of};
+use futures::future::join_all;
+use reqwest::{Client, Method, RequestBuilder};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::time::Duration;
+
+pub const PRODUCT: &str = "Larsen";
+pub const LIBRARY_ID: &str = "com.plexapp.plugins.library";
+const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
+const TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Serveur Plex mémorisé (config.json). Le jeton est dans le trousseau, pas ici.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Server {
+    pub machine_id: String,
+    pub name: String,
+    pub uri: String,
+    pub owned: bool,
+    /// « local », « remote » ou « relay ».
+    pub kind: String,
+}
+
+/// Connexion prête à l'emploi (jeton compris) : ne quitte jamais le côté Rust.
+#[derive(Debug, Clone)]
+#[allow(dead_code)] // identifiant gardé pour le débogage
+pub struct Conn {
+    pub machine_id: String,
+    pub uri: String,
+    pub token: String,
+}
+
+
+pub fn source_id(machine_id: &str) -> String {
+    format!("plex:{machine_id}")
+}
+
+/// « plex:<machineId> » → machineId.
+pub fn machine_of(source_id: &str) -> Option<&str> {
+    source_id.strip_prefix("plex:").filter(|m| !m.is_empty() && !m.contains('/'))
+}
+
+/// Erreur d'appel : `net` = serveur injoignable (l'adresse a peut-être changé).
+#[derive(Debug)]
+pub struct Fail {
+    pub net: bool,
+    pub msg: String,
+}
+
+impl From<Fail> for crate::error::CoreError {
+    fn from(f: Fail) -> Self {
+        crate::error::CoreError::msg(f.msg)
+    }
+}
+
+pub fn req(http: &Client, method: Method, url: &str, cid: &str, token: Option<&str>) -> RequestBuilder {
+    let mut r = http
+        .request(method, url)
+        .header("Accept", "application/json")
+        .header("X-Plex-Product", PRODUCT)
+        .header("X-Plex-Version", env!("CARGO_PKG_VERSION"))
+        .header("X-Plex-Client-Identifier", cid)
+        .header("X-Plex-Platform", "iOS")
+        .header("X-Plex-Device", "iPhone")
+        .header("X-Plex-Device-Name", "Larsen (iPhone)")
+        .header("X-Plex-Model", "iPhone")
+        .header("X-Plex-Language", "fr");
+    if let Some(t) = token {
+        r = r.header("X-Plex-Token", t);
+    }
+    r
+}
+
+/* ───────────────────────── Compte plex.tv ───────────────────────── */
+
+#[derive(Deserialize)]
+struct PinResp {
+    id: u64,
+    code: String,
+}
+
+/// Nouveau PIN. `strong` : code long pour la page d'autorisation ; sinon code à 4 caractères
+/// à saisir sur plex.tv/link.
+pub async fn create_pin(http: &Client, cid: &str, strong: bool) -> Result<(u64, String), String> {
+    let url = format!("https://plex.tv/api/v2/pins?strong={strong}");
+    let r = req(http, Method::POST, &url, cid, None)
+        .timeout(TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| format!("Impossible de joindre plex.tv : {e}"))?;
+    if !r.status().is_success() {
+        return Err(format!("plex.tv a répondu {}", r.status()));
+    }
+    let p: PinResp = r.json().await.map_err(|e| e.to_string())?;
+    Ok((p.id, p.code))
+}
+
+/// Page d'autorisation plex.tv ; au retour, plex.tv ouvre `larsen://plex-auth`
+/// (ce qui ferme la feuille ASWebAuthenticationSession).
+pub fn auth_url(cid: &str, code: &str) -> String {
+    format!(
+        "https://app.plex.tv/auth#?clientID={cid}&code={code}&forwardUrl={}&context%5Bdevice%5D%5Bproduct%5D={PRODUCT}",
+        enc("larsen://plex-auth")
+    )
+}
+
+/// Jeton du compte si le PIN a été autorisé, None sinon.
+pub fn pin_token(v: &Value) -> Option<String> {
+    v["authToken"].as_str().map(str::to_string).filter(|t| !t.is_empty())
+}
+
+pub async fn check_pin(http: &Client, cid: &str, id: u64) -> Result<Option<String>, String> {
+    let url = format!("https://plex.tv/api/v2/pins/{id}");
+    let r = req(http, Method::GET, &url, cid, None).timeout(TIMEOUT).send().await.map_err(|e| e.to_string())?;
+    if r.status().as_u16() == 404 {
+        return Err("Code expiré : recommence la connexion.".into());
+    }
+    if !r.status().is_success() {
+        return Err(format!("plex.tv a répondu {}", r.status()));
+    }
+    let v: Value = r.json().await.map_err(|e| e.to_string())?;
+    Ok(pin_token(&v))
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Resource {
+    pub name: String,
+    pub client_identifier: String,
+    #[serde(default)]
+    pub provides: String,
+    pub access_token: Option<String>,
+    #[serde(default)]
+    pub owned: bool,
+    #[serde(default)]
+    pub presence: bool,
+    #[serde(default)]
+    pub connections: Vec<ResConn>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ResConn {
+    pub uri: String,
+    #[serde(default)]
+    pub local: bool,
+    #[serde(default)]
+    pub relay: bool,
+}
+
+/// Serveurs Plex Media Server du compte (plex.tv/api/v2/resources), les siens d'abord.
+pub fn parse_resources(bytes: &[u8]) -> Result<Vec<Resource>, String> {
+    let all: Vec<Resource> = serde_json::from_slice(bytes).map_err(|e| format!("Réponse plex.tv illisible : {e}"))?;
+    let mut out: Vec<Resource> = all
+        .into_iter()
+        .filter(|r| r.provides.split(',').any(|p| p.trim() == "server"))
+        .collect();
+    out.sort_by_key(|r| (!r.owned, !r.presence));
+    Ok(out)
+}
+
+pub async fn resources(http: &Client, cid: &str, account_token: &str) -> Result<Vec<Resource>, String> {
+    let r = req(
+        http,
+        Method::GET,
+        "https://plex.tv/api/v2/resources?includeHttps=1&includeRelay=1&includeIPv6=1",
+        cid,
+        Some(account_token),
+    )
+    .timeout(TIMEOUT)
+    .send()
+    .await
+    .map_err(|e| format!("Impossible de joindre plex.tv : {e}"))?;
+    if r.status().as_u16() == 401 {
+        return Err("Session Plex expirée, reconnecte-toi.".into());
+    }
+    if !r.status().is_success() {
+        return Err(format!("plex.tv a répondu {}", r.status()));
+    }
+    let b = r.bytes().await.map_err(|e| e.to_string())?;
+    parse_resources(&b)
+}
+
+async fn probe(http: &Client, cid: &str, uri: &str, token: &str) -> bool {
+    match req(http, Method::GET, &format!("{uri}/identity"), cid, Some(token)).timeout(PROBE_TIMEOUT).send().await {
+        Ok(r) => r.status().is_success(),
+        Err(_) => false,
+    }
+}
+
+/// Ordre de préférence des connexions : locale directe > distante directe > relais, https d'abord.
+pub fn sort_connections(conns: &mut [ResConn]) {
+    conns.sort_by_key(|c| (c.relay, !c.local, !c.uri.starts_with("https")));
+}
+
+/// Teste toutes les connexions d'un serveur en parallèle et garde la meilleure qui répond.
+/// Jamais le jeton du compte : sans jeton propre au serveur, on n'y va pas.
+pub async fn connect(http: &Client, cid: &str, res: &Resource) -> Option<(Server, String)> {
+    let token = res.access_token.clone().filter(|t| !t.is_empty())?;
+    let mut conns = res.connections.clone();
+    sort_connections(&mut conns);
+    let checks = conns.iter().map(|c| {
+        let token = token.as_str();
+        async move { probe(http, cid, &c.uri, token).await.then(|| c.clone()) }
+    });
+    let c = join_all(checks).await.into_iter().flatten().next()?;
+    let kind = if c.relay { "relay" } else if c.local { "local" } else { "remote" };
+    Some((
+        Server { machine_id: res.client_identifier.clone(), name: res.name.clone(), uri: c.uri, owned: res.owned, kind: kind.into() },
+        token,
+    ))
+}
+
+/* ───────────────────────── Requêtes au serveur ───────────────────────── */
+
+pub async fn send(http: &Client, cid: &str, c: &Conn, method: Method, path: &str) -> Result<Value, Fail> {
+    let url = format!("{}{}", c.uri, path);
+    let r = req(http, method, &url, cid, Some(&c.token))
+        .timeout(TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| Fail { net: true, msg: format!("Serveur Plex injoignable : {e}") })?;
+    let st = r.status();
+    if st.as_u16() == 401 {
+        return Err(Fail { net: false, msg: "Accès refusé par le serveur Plex (reconnecte-toi).".into() });
+    }
+    if !st.is_success() {
+        return Err(Fail { net: false, msg: format!("Plex a répondu {st}") });
+    }
+    let bytes = r.bytes().await.map_err(|e| Fail { net: true, msg: e.to_string() })?;
+    if bytes.is_empty() {
+        return Ok(Value::Null);
+    }
+    Ok(serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+/// Contenu brut (paroles : LRC, texte, XML ou JSON selon le serveur).
+pub async fn get_text(http: &Client, cid: &str, c: &Conn, path: &str) -> Result<String, Fail> {
+    let url = format!("{}{}", c.uri, path);
+    let r = req(http, Method::GET, &url, cid, Some(&c.token))
+        .timeout(TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| Fail { net: true, msg: format!("Serveur Plex injoignable : {e}") })?;
+    if !r.status().is_success() {
+        return Err(Fail { net: false, msg: format!("Plex a répondu {}", r.status()) });
+    }
+    r.text().await.map_err(|e| Fail { net: true, msg: e.to_string() })
+}
+
+/// Sections musicales (type « artist ») : (clé, titre).
+pub fn parse_sections(v: &Value) -> Vec<(String, String)> {
+    arr(&v["MediaContainer"], "Directory")
+        .iter()
+        .filter(|d| d["type"].as_str() == Some("artist"))
+        .map(|d| (s(d, "key"), s(d, "title")))
+        .filter(|(k, _)| !k.is_empty())
+        .collect()
+}
+
+/// Éléments d'une réponse (MediaContainer.Metadata).
+pub fn items(v: &Value) -> &[Value] {
+    arr(&v["MediaContainer"], "Metadata")
+}
+
+/// Pagination Plex dans l'URL.
+pub fn page(offset: u32, limit: u32) -> String {
+    format!("X-Plex-Container-Start={offset}&X-Plex-Container-Size={limit}")
+}
+
+/* ───────────────────────── Conversion en modèles ───────────────────────── */
+
+fn art(src: &str, path: Option<String>) -> Option<String> {
+    path.map(|p| format!("{src}|{p}"))
+}
+
+/// Note Plex (0–10) bornée.
+fn rating_of(v: &Value) -> u8 {
+    crate::util::f(v, "userRating").round().clamp(0.0, 10.0) as u8
+}
+
+pub fn track(v: &Value, src: &str) -> Track {
+    let id = s(v, "ratingKey");
+    let media = v["Media"].get(0).cloned().unwrap_or(Value::Null);
+    let part = media["Part"].get(0).cloned().unwrap_or(Value::Null);
+    let rating = rating_of(v);
+    // « originalTitle » : artiste du titre (featurings, compilations) ; sinon artiste de l'album.
+    let artist = opt(v, "originalTitle").unwrap_or_else(|| s(v, "grandparentTitle"));
+    let thumb = opt(v, "parentThumb").or_else(|| opt(v, "thumb")).or_else(|| opt(v, "grandparentThumb"));
+    Track {
+        uid: uid(src, &id),
+        source_id: src.to_string(),
+        title: s(v, "title"),
+        artist,
+        album: s(v, "parentTitle"),
+        album_id: opt(v, "parentRatingKey"),
+        artist_id: opt(v, "grandparentRatingKey"),
+        duration_ms: n(v, "duration").max(0) as u64,
+        track_number: u32_of(v, "index"),
+        disc_number: u32_of(v, "parentIndex").max(1),
+        artwork: art(src, thumb),
+        rating,
+        liked: rating >= 10,
+        part_key: opt(&part, "key").filter(|k| k.starts_with("/library/parts/")),
+        codec: s(&media, "audioCodec").to_ascii_lowercase(),
+        bitrate: u32_of(&media, "bitrate"),
+        id,
+    }
+}
+
+pub fn album(v: &Value, src: &str) -> Album {
+    let id = s(v, "ratingKey");
+    let rating = rating_of(v);
+    Album {
+        uid: uid(src, &id),
+        source_id: src.to_string(),
+        title: s(v, "title"),
+        artist: s(v, "parentTitle"),
+        artist_id: opt(v, "parentRatingKey"),
+        year: u32_of(v, "year"),
+        track_count: u32_of(v, "leafCount"),
+        artwork: art(src, opt(v, "thumb")),
+        rating,
+        liked: rating >= 10,
+        id,
+    }
+}
+
+pub fn artist(v: &Value, src: &str) -> Artist {
+    let id = s(v, "ratingKey");
+    Artist {
+        uid: uid(src, &id),
+        source_id: src.to_string(),
+        name: s(v, "title"),
+        artwork: art(src, opt(v, "thumb")),
+        album_count: u32_of(v, "childCount"),
+        liked: rating_of(v) >= 10,
+        id,
+    }
+}
+
+pub fn playlist(v: &Value, src: &str) -> Playlist {
+    let id = s(v, "ratingKey");
+    Playlist {
+        uid: uid(src, &id),
+        source_id: src.to_string(),
+        title: s(v, "title"),
+        summary: s(v, "summary"),
+        track_count: u32_of(v, "leafCount"),
+        duration_ms: n(v, "duration").max(0) as u64,
+        // Image choisie par l'utilisateur (« thumb »), sinon la mosaïque (« composite »).
+        artwork: art(src, opt(v, "thumb").or_else(|| opt(v, "composite"))),
+        smart: truthy(v, "smart"),
+        id,
+    }
+}
+
+/// Liste d'éléments d'un type donné (« track », « album », « artist », « playlist »).
+pub fn tracks_of(v: &Value, src: &str) -> Vec<Track> {
+    items(v).iter().filter(|m| m["type"].as_str() == Some("track")).map(|m| track(m, src)).collect()
+}
+pub fn albums_of(v: &Value, src: &str) -> Vec<Album> {
+    items(v).iter().filter(|m| m["type"].as_str() == Some("album")).map(|m| album(m, src)).collect()
+}
+pub fn artists_of(v: &Value, src: &str) -> Vec<Artist> {
+    items(v).iter().filter(|m| m["type"].as_str() == Some("artist")).map(|m| artist(m, src)).collect()
+}
+pub fn playlists_of(v: &Value, src: &str) -> Vec<Playlist> {
+    items(v)
+        .iter()
+        .filter(|m| m["type"].as_str() == Some("playlist") && m["playlistType"].as_str().unwrap_or("audio") == "audio")
+        // Playlist intelligente vide : rien à montrer.
+        .filter(|m| !truthy(m, "smart") || n(m, "leafCount") > 0)
+        .map(|m| playlist(m, src))
+        .collect()
+}
+
+/// Résultats de /hubs/search, regroupés par type.
+pub fn search_results(v: &Value, src: &str) -> SearchResults {
+    let mut out = SearchResults::default();
+    for hub in arr(&v["MediaContainer"], "Hub") {
+        for m in arr(hub, "Metadata") {
+            match m["type"].as_str() {
+                Some("artist") => out.artists.push(artist(m, src)),
+                Some("album") => out.albums.push(album(m, src)),
+                Some("track") => out.tracks.push(track(m, src)),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// Clé du flux de paroles (streamType 4) d'un titre (/library/metadata/{id}) : synchronisées d'abord.
+pub fn lyric_stream_key(v: &Value) -> Option<String> {
+    let m = items(v).first()?;
+    let mut streams: Vec<&Value> = Vec::new();
+    for media in arr(m, "Media") {
+        for part in arr(media, "Part") {
+            streams.extend(arr(part, "Stream").iter().filter(|s| n(s, "streamType") == 4));
+        }
+    }
+    let timed = |x: &Value| truthy(x, "timed") || s(x, "codec").eq_ignore_ascii_case("lrc") || s(x, "format").eq_ignore_ascii_case("lrc");
+    let pick = streams.iter().copied().find(|x| timed(x)).or(streams.first().copied())?;
+    opt(pick, "key").or_else(|| opt(pick, "id").map(|id| format!("/library/streams/{id}")))
+}
+
+/* ───────────────────────── URLs ───────────────────────── */
+
+/// Pochette redimensionnée par le serveur (photo transcoder), jeton compris.
+pub fn photo_url(c: &Conn, thumb: &str, size: u32) -> String {
+    let size = size.clamp(32, 2000);
+    format!(
+        "{}/photo/:/transcode?width={size}&height={size}&minSize=1&upscale=1&url={}&X-Plex-Token={}",
+        c.uri,
+        enc(thumb),
+        enc(&c.token)
+    )
+}
+
+/// Codecs lus nativement par AVPlayer ; les autres (Vorbis, Opus, WMA…) sont transcodés.
+pub fn native_codec(codec: &str) -> bool {
+    matches!(codec.to_ascii_lowercase().as_str(), "" | "mp3" | "aac" | "alac" | "flac" | "wav" | "pcm" | "aiff" | "aif" | "m4a" | "mp4")
+}
+
+/// Flux Plex. Lecture directe : le fichier. Transcodage : HLS (start.m3u8), le format que lit le
+/// mieux AVPlayer. Le jeton est dans l'URL ET dans les en-têtes : AVFoundation ne transmet pas
+/// toujours les en-têtes personnalisés aux segments HLS.
+pub fn stream(c: &Conn, cid: &str, t: &Track, max_bitrate: u32, session: &str) -> Result<StreamInfo, String> {
+    let direct = t.part_key.as_deref().filter(|_| max_bitrate == 0 && native_codec(&t.codec));
+    let mut url = match direct {
+        Some(key) => reqwest::Url::parse(&format!("{}{}", c.uri, key)).map_err(|e| e.to_string())?,
+        None => {
+            if t.id.is_empty() || !t.id.chars().all(|x| x.is_ascii_digit()) {
+                return Err("Titre Plex invalide.".into());
+            }
+            let br = if max_bitrate == 0 { 320 } else { max_bitrate.clamp(64, 320) };
+            let mut u = reqwest::Url::parse(&format!("{}/music/:/transcode/universal/start.m3u8", c.uri)).map_err(|e| e.to_string())?;
+            u.query_pairs_mut()
+                .append_pair("path", &format!("/library/metadata/{}", t.id))
+                .append_pair("mediaIndex", "0")
+                .append_pair("partIndex", "0")
+                .append_pair("protocol", "hls")
+                .append_pair("directPlay", "0")
+                .append_pair("directStream", "0")
+                .append_pair("musicBitrate", &br.to_string())
+                .append_pair("hasMDE", "1")
+                .append_pair("session", session)
+                .append_pair("X-Plex-Session-Identifier", session);
+            u
+        }
+    };
+    url.query_pairs_mut()
+        .append_pair("X-Plex-Client-Identifier", cid)
+        .append_pair("X-Plex-Product", PRODUCT)
+        .append_pair("X-Plex-Platform", "iOS")
+        .append_pair("X-Plex-Token", &c.token);
+    let headers: HashMap<String, String> = [
+        ("X-Plex-Token", c.token.as_str()),
+        ("X-Plex-Client-Identifier", cid),
+        ("X-Plex-Product", PRODUCT),
+        ("X-Plex-Platform", "iOS"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    Ok(StreamInfo { url: url.to_string(), headers, transcoded: direct.is_none() })
+}
+
+/// /:/timeline : « en cours de lecture » dans Plex.
+pub fn timeline_path(t: &Track, state: PlaybackState, position_ms: u64) -> String {
+    let st = match state {
+        PlaybackState::Playing => "playing",
+        PlaybackState::Paused => "paused",
+        PlaybackState::Stopped => "stopped",
+    };
+    format!(
+        "/:/timeline?ratingKey={id}&key={key}&state={st}&time={position_ms}&duration={d}&identifier={LIBRARY_ID}",
+        id = enc(&t.id),
+        key = enc(&format!("/library/metadata/{}", t.id)),
+        d = t.duration_ms
+    )
+}
+
+pub fn scrobble_path(id: &str) -> String {
+    format!("/:/scrobble?identifier={LIBRARY_ID}&key={}", enc(id))
+}
+
+/// /:/rate : note 0–10 (demi-étoiles) ; -1 efface la note.
+pub fn rate_path(id: &str, halves: u8) -> String {
+    let r: i32 = if halves == 0 { -1 } else { halves.min(10) as i32 };
+    format!("/:/rate?key={}&identifier={LIBRARY_ID}&rating={r}", enc(id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SRC: &str = "plex:abc123";
+
+    fn fixture(name: &str) -> Value {
+        let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn resources_and_connections() {
+        let bytes = std::fs::read(format!("{}/tests/fixtures/plex_resources.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let res = parse_resources(&bytes).unwrap();
+        // Le lecteur (« player ») est écarté ; le serveur à soi passe avant celui de l'ami.
+        assert_eq!(res.len(), 2);
+        assert!(res[0].owned);
+        assert_eq!(res[0].name, "Maison");
+        assert_eq!(res[1].name, "Serveur de Marie");
+        assert_eq!(res[1].access_token.as_deref(), Some("friend-server-token"));
+        let mut conns = res[0].connections.clone();
+        sort_connections(&mut conns);
+        assert!(conns[0].local && conns[0].uri.starts_with("https"));
+        assert!(conns.last().unwrap().relay);
+    }
+
+    #[test]
+    fn sections_albums_tracks() {
+        let secs = parse_sections(&fixture("plex_sections.json"));
+        assert_eq!(secs, vec![("3".to_string(), "Musique".to_string())]);
+
+        let albums = albums_of(&fixture("plex_albums.json"), SRC);
+        assert_eq!(albums.len(), 2);
+        let a = &albums[0];
+        assert_eq!(a.id, "1001");
+        assert_eq!(a.uid, "plex:abc123|1001");
+        assert_eq!(a.title, "Discovery");
+        assert_eq!(a.artist, "Daft Punk");
+        assert_eq!(a.artist_id.as_deref(), Some("1000"));
+        assert_eq!(a.year, 2001);
+        assert_eq!(a.track_count, 14);
+        assert_eq!(a.artwork.as_deref(), Some("plex:abc123|/library/metadata/1001/thumb/1700000000"));
+        assert_eq!(a.rating, 7, "3,5 étoiles");
+        assert!(!a.liked);
+        assert!(albums[1].liked, "5 étoiles = J'aime");
+
+        let tracks = tracks_of(&fixture("plex_tracks.json"), SRC);
+        assert_eq!(tracks.len(), 2);
+        let t = &tracks[0];
+        assert_eq!(t.title, "One More Time");
+        assert_eq!(t.artist, "Daft Punk");
+        assert_eq!(t.album, "Discovery");
+        assert_eq!(t.album_id.as_deref(), Some("1001"));
+        assert_eq!(t.duration_ms, 320_357);
+        assert_eq!(t.track_number, 1);
+        assert_eq!(t.disc_number, 1);
+        assert_eq!(t.part_key.as_deref(), Some("/library/parts/5001/1700000000/file.flac"));
+        assert_eq!(t.codec, "flac");
+        assert_eq!(t.rating, 10);
+        assert!(t.liked);
+        // Featuring : l'artiste du titre (originalTitle) l'emporte.
+        assert_eq!(tracks[1].artist, "Daft Punk feat. Romanthony");
+        assert_eq!(tracks[1].rating, 0);
+    }
+
+    #[test]
+    fn playlists_and_search() {
+        let pls = playlists_of(&fixture("plex_playlists.json"), SRC);
+        // La playlist vidéo et la playlist intelligente vide sont écartées.
+        assert_eq!(pls.len(), 2);
+        assert_eq!(pls[0].title, "Été");
+        assert_eq!(pls[0].summary, "Pour la plage");
+        assert_eq!(pls[0].artwork.as_deref(), Some("plex:abc123|/library/metadata/77/thumb/1700000001"), "image perso");
+        assert_eq!(pls[1].artwork.as_deref(), Some("plex:abc123|/playlists/78/composite/1700000002"), "mosaïque");
+        assert!(pls[1].smart);
+        assert_eq!(pls[0].duration_ms, 3_600_000);
+
+        let r = search_results(&fixture("plex_search.json"), SRC);
+        assert_eq!(r.artists.len(), 1);
+        assert_eq!(r.albums.len(), 1);
+        assert_eq!(r.tracks.len(), 1);
+        assert_eq!(r.artists[0].name, "Daft Punk");
+    }
+
+    #[test]
+    fn lyrics_stream() {
+        assert_eq!(lyric_stream_key(&fixture("plex_track_meta.json")).as_deref(), Some("/library/streams/9002"));
+    }
+
+    #[test]
+    fn urls() {
+        let c = Conn { machine_id: "abc123".into(), uri: "https://10-0-0-2.x.plex.direct:32400".into(), token: "tok en".into() };
+        let u = photo_url(&c, "/library/metadata/1/thumb/2", 600);
+        assert!(u.starts_with("https://10-0-0-2.x.plex.direct:32400/photo/:/transcode?width=600&height=600"));
+        assert!(u.contains("url=%2Flibrary%2Fmetadata%2F1%2Fthumb%2F2"));
+        assert!(u.ends_with("X-Plex-Token=tok%20en"));
+        assert_eq!(rate_path("12", 7), "/:/rate?key=12&identifier=com.plexapp.plugins.library&rating=7");
+        assert_eq!(rate_path("12", 0), "/:/rate?key=12&identifier=com.plexapp.plugins.library&rating=-1");
+        assert_eq!(machine_of("plex:abc"), Some("abc"));
+        assert_eq!(machine_of("ss-1"), None);
+        assert!(auth_url("cid", "CODE").contains("forwardUrl=larsen%3A%2F%2Fplex-auth"));
+        assert_eq!(pin_token(&serde_json::json!({ "authToken": "x" })).as_deref(), Some("x"));
+        assert_eq!(pin_token(&serde_json::json!({ "authToken": null })), None);
+    }
+
+    #[test]
+    fn streams() {
+        let c = Conn { machine_id: "m".into(), uri: "http://192.168.1.2:32400".into(), token: "T".into() };
+        let mut t = tracks_of(&fixture("plex_tracks.json"), SRC).remove(0);
+        let d = stream(&c, "cid", &t, 0, "s1").unwrap();
+        assert!(!d.transcoded);
+        assert!(d.url.starts_with("http://192.168.1.2:32400/library/parts/5001/"));
+        assert!(d.url.contains("X-Plex-Token=T"));
+        assert_eq!(d.headers.get("X-Plex-Token").map(String::as_str), Some("T"));
+        let h = stream(&c, "cid", &t, 192, "s1").unwrap();
+        assert!(h.transcoded && h.url.contains("start.m3u8") && h.url.contains("musicBitrate=192"));
+        t.codec = "vorbis".into();
+        assert!(stream(&c, "cid", &t, 0, "s1").unwrap().transcoded, "Vorbis : transcodé pour AVPlayer");
+        let p = timeline_path(&t, PlaybackState::Paused, 1500);
+        assert!(p.contains("state=paused") && p.contains("time=1500") && p.contains("key=%2Flibrary%2Fmetadata%2F5000"));
+    }
+}

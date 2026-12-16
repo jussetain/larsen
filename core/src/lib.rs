@@ -1,0 +1,1150 @@
+//! Larsen — cœur partagé de l'app iOS native (SwiftUI), sans aucune dépendance Tauri.
+//!
+//! Exposé à Swift par UniFFI (proc-macros) : un objet [`LarsenCore`] dont les méthodes
+//! asynchrones deviennent des `async throws` Swift. Il porte :
+//! - les modèles typés (model.rs) ;
+//! - le client Plex (plex.rs) : PIN plex.tv, serveurs (les siens et ceux partagés), sections,
+//!   accueil, albums, artistes, playlists, recherche, notes à la demi-étoile, timeline / scrobble ;
+//! - le client OpenSubsonic (subsonic.rs) : mêmes vues, étoiles entières, favoris ;
+//! - les URL de flux et de pochettes (le jeton reste côté Rust : Swift reçoit l'URL du flux
+//!   pour AVPlayer, et les pochettes sous forme d'octets) ;
+//! - les paroles (serveur, puis LRCLIB en option) et les écoutes gregoarr (option).
+//!
+//! Toutes les opérations réseau tournent sur un runtime tokio propre au cœur.
+
+uniffi::setup_scaffolding!();
+
+pub mod error;
+mod listens;
+mod lyrics;
+pub mod model;
+mod plex;
+mod store;
+mod subsonic;
+mod util;
+
+pub use error::CoreError;
+pub use model::*;
+pub use store::SecretStore;
+
+use reqwest::{Client, Method};
+use serde_json::Value;
+use std::collections::HashSet;
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use store::{key_plex_server, key_subsonic, Config, Secrets, KEY_LISTENS, KEY_PLEX_ACCOUNT};
+
+type Res<T> = Result<T, CoreError>;
+
+fn runtime() -> &'static tokio::runtime::Runtime {
+    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("larsen-core")
+            .enable_all()
+            .build()
+            .expect("runtime tokio")
+    })
+}
+
+/// Exécute une tâche sur le runtime du cœur (reqwest a besoin de tokio) ; le futur renvoyé à
+/// Swift est un simple JoinHandle, indépendant de tout exécuteur.
+async fn on_rt<T: Send + 'static>(f: impl Future<Output = Res<T>> + Send + 'static) -> Res<T> {
+    runtime().spawn(f).await.map_err(|e| CoreError::msg(format!("Tâche interrompue : {e}")))?
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Bibliothèque visée par un identifiant.
+#[derive(Debug, PartialEq)]
+enum Lib {
+    Plex { source: String, section: String },
+    Subsonic { source: String },
+}
+
+fn parse_library(id: &str) -> Res<Lib> {
+    if let Some(rest) = id.strip_prefix("plex:") {
+        if let Some((m, k)) = rest.split_once('/') {
+            if !m.is_empty() && !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric()) {
+                return Ok(Lib::Plex { source: plex::source_id(m), section: k.to_string() });
+            }
+        }
+    } else if id.starts_with("ss-") && !id.contains('/') {
+        return Ok(Lib::Subsonic { source: id.to_string() });
+    }
+    Err(CoreError::msg("Bibliothèque inconnue."))
+}
+
+fn is_plex(source_id: &str) -> bool {
+    source_id.starts_with("plex:")
+}
+
+/// Identifiant d'élément sûr à mettre dans un chemin d'URL.
+fn check_id(id: &str) -> Res<&str> {
+    if id.is_empty() || id.len() > 256 || id.chars().any(|c| c.is_control() || c == '/' || c == '?' || c == '#') {
+        return Err(CoreError::msg("Identifiant invalide."));
+    }
+    Ok(id)
+}
+
+struct Inner {
+    http: Client,
+    dir: PathBuf,
+    secrets: Secrets,
+    cfg: Mutex<Config>,
+    /// Serveurs Subsonic qui refusent le jeton salé (mot de passe hexadécimal à la place).
+    legacy: Mutex<HashSet<String>>,
+    /// Sel stable de la session (URL de pochettes Subsonic identiques d'un appel à l'autre).
+    salt: String,
+    listen_queue: Mutex<Vec<Listen>>,
+    flushing: AtomicBool,
+}
+
+/// Cœur de Larsen, un seul par application.
+#[derive(uniffi::Object)]
+pub struct LarsenCore {
+    inner: Arc<Inner>,
+}
+
+#[uniffi::export]
+impl LarsenCore {
+    /// `data_dir` : dossier de données de l'app (Application Support) ; `secrets` : Keychain.
+    #[uniffi::constructor]
+    pub fn new(data_dir: String, secrets: Arc<dyn SecretStore>) -> Arc<Self> {
+        let dir = PathBuf::from(data_dir);
+        let mut cfg: Config = store::read_json(&dir.join("config.json")).unwrap_or_default();
+        let fresh = cfg.client_id.is_empty();
+        if fresh {
+            cfg.client_id = uuid::Uuid::new_v4().to_string();
+        }
+        let queue: Vec<Listen> = store::read_json(&dir.join("listens-queue.json")).unwrap_or_default();
+        let http = Client::builder()
+            .connect_timeout(Duration::from_secs(8))
+            .user_agent(concat!("Larsen/", env!("CARGO_PKG_VERSION"), " (iOS)"))
+            .build()
+            .unwrap_or_default();
+        let inner = Arc::new(Inner {
+            http,
+            dir,
+            secrets: Secrets::new(secrets),
+            cfg: Mutex::new(cfg),
+            legacy: Mutex::new(HashSet::new()),
+            salt: subsonic::new_salt(),
+            listen_queue: Mutex::new(queue),
+            flushing: AtomicBool::new(false),
+        });
+        if fresh {
+            inner.save();
+        }
+        Arc::new(Self { inner })
+    }
+
+    /// Version du cœur (celle de l'application).
+    pub fn version(&self) -> String {
+        env!("CARGO_PKG_VERSION").to_string()
+    }
+
+    /* ───────── Sources et bibliothèques ───────── */
+
+    pub fn sources(&self) -> Vec<SourceInfo> {
+        let c = self.inner.cfg();
+        let mut out = Vec::new();
+        if c.plex_signed_in {
+            let names: Vec<&str> = c.plex_servers.iter().map(|s| s.name.as_str()).collect();
+            out.push(SourceInfo {
+                id: "plex".into(),
+                kind: SourceKind::Plex,
+                name: "Plex".into(),
+                detail: if names.is_empty() { "Aucun serveur joint".into() } else { names.join(", ") },
+            });
+        }
+        for s in &c.subsonic {
+            out.push(SourceInfo {
+                id: s.id.clone(),
+                kind: SourceKind::Subsonic,
+                name: s.name.clone(),
+                detail: format!("{} · {}", s.url, s.username),
+            });
+        }
+        out
+    }
+
+    pub fn has_sources(&self) -> bool {
+        let c = self.inner.cfg();
+        c.plex_signed_in || !c.subsonic.is_empty()
+    }
+
+    /// Bibliothèques connues (sans réseau) : sections Plex puis sources Subsonic.
+    pub fn libraries(&self) -> Vec<Library> {
+        self.inner.libraries()
+    }
+
+    /// Redécouvre les serveurs Plex (adresses, nouveaux partages) et leurs sections.
+    pub async fn refresh_libraries(&self) -> Res<Vec<Library>> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            if i.cfg().plex_signed_in {
+                i.discover_plex().await?;
+            }
+            Ok(i.libraries())
+        })
+        .await
+    }
+
+    /* ───────── Plex : connexion ───────── */
+
+    /// Nouveau PIN plex.tv. `strong` : connexion par la page plex.tv (ASWebAuthenticationSession) ;
+    /// sinon code à 4 caractères à saisir sur plex.tv/link.
+    pub async fn plex_start_login(&self, strong: bool) -> Res<PlexPin> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            let cid = i.cfg().client_id;
+            let (id, code) = plex::create_pin(&i.http, &cid, strong).await?;
+            Ok(PlexPin { id, auth_url: plex::auth_url(&cid, &code), code })
+        })
+        .await
+    }
+
+    /// Vérifie le PIN : vrai quand le compte est connecté (serveurs et bibliothèques découverts).
+    pub async fn plex_check_login(&self, pin_id: u64) -> Res<bool> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            let cid = i.cfg().client_id;
+            let Some(tok) = plex::check_pin(&i.http, &cid, pin_id).await? else { return Ok(false) };
+            i.secrets.set(KEY_PLEX_ACCOUNT, &tok)?;
+            i.update(|c| c.plex_signed_in = true);
+            i.discover_plex().await?;
+            Ok(true)
+        })
+        .await
+    }
+
+    /// Déconnecte le compte Plex (jetons effacés du trousseau).
+    pub fn plex_sign_out(&self) {
+        let c = self.inner.cfg();
+        for s in &c.plex_servers {
+            self.inner.secrets.delete(&key_plex_server(&s.machine_id));
+        }
+        self.inner.secrets.delete(KEY_PLEX_ACCOUNT);
+        self.inner.update(|c| {
+            c.plex_signed_in = false;
+            c.plex_servers.clear();
+            c.plex_libraries.clear();
+        });
+    }
+
+    /* ───────── Subsonic ───────── */
+
+    /// Ajoute une source Subsonic après un test (ping). Le mot de passe va dans le trousseau.
+    pub async fn subsonic_add(&self, url: String, username: String, password: String, name: String) -> Res<SourceInfo> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            let base = subsonic::normalize_url(&url)?;
+            let user = username.trim().to_string();
+            if user.is_empty() {
+                return Err(CoreError::msg("Indique le nom d'utilisateur."));
+            }
+            if password.is_empty() {
+                return Err(CoreError::msg("Indique le mot de passe."));
+            }
+            let id = format!("ss-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+            let conn = subsonic::Conn { id: id.clone(), base: base.clone(), user: user.clone(), secret: password.clone(), legacy: false, salt: i.salt.clone() };
+            let ping = i.ss_call_with(conn, "ping", &[]).await?;
+            let cfg = subsonic::SubCfg { id: id.clone(), name: subsonic::display_name(&name, &base, &util::s(&ping, "type")), url: base, username: user };
+            i.secrets.set(&key_subsonic(&id), &password)?;
+            let saved = cfg.clone();
+            i.update(move |c| c.subsonic.push(saved));
+            Ok(SourceInfo { id: cfg.id, kind: SourceKind::Subsonic, detail: format!("{} · {}", cfg.url, cfg.username), name: cfg.name })
+        })
+        .await
+    }
+
+    /// Retire une source Subsonic (« plex » : déconnecte le compte Plex).
+    pub fn remove_source(&self, id: String) {
+        if id == "plex" {
+            return self.plex_sign_out();
+        }
+        self.inner.secrets.delete(&key_subsonic(&id));
+        self.inner.update(|c| c.subsonic.retain(|s| s.id != id));
+    }
+
+    /* ───────── Navigation ───────── */
+
+    /// Rangées de l'accueil d'une bibliothèque.
+    pub async fn home(&self, library_id: String) -> Res<Vec<Shelf>> {
+        let i = self.inner.clone();
+        on_rt(async move { i.home(&library_id).await }).await
+    }
+
+    pub async fn albums(&self, library_id: String, sort: AlbumSort, offset: u32, limit: u32) -> Res<Vec<Album>> {
+        let i = self.inner.clone();
+        on_rt(async move { i.albums(&library_id, sort, offset, limit.clamp(1, 500)).await }).await
+    }
+
+    pub async fn artists(&self, library_id: String, offset: u32, limit: u32) -> Res<Vec<Artist>> {
+        let i = self.inner.clone();
+        on_rt(async move { i.artists(&library_id, offset, limit.clamp(1, 1000)).await }).await
+    }
+
+    pub async fn artist_albums(&self, source_id: String, artist_id: String) -> Res<Vec<Album>> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            let id = check_id(&artist_id)?;
+            if is_plex(&source_id) {
+                let v = i.plex_get(&source_id, &format!("/library/metadata/{id}/children?excludeAllLeaves=1")).await?;
+                Ok(plex::albums_of(&v, &source_id))
+            } else {
+                let r = i.ss_call(&source_id, "getArtist", &[("id", id.to_string())]).await?;
+                Ok(util::arr(&r["artist"], "album").iter().map(|a| subsonic::album(a, &source_id)).collect())
+            }
+        })
+        .await
+    }
+
+    /// Titres les plus écoutés d'un artiste (Plex : « popularité » ; Subsonic : getTopSongs).
+    pub async fn artist_top_tracks(&self, source_id: String, artist_id: String, artist_name: String) -> Res<Vec<Track>> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            let id = check_id(&artist_id)?;
+            if is_plex(&source_id) {
+                let lib = i.section_of_artist(&source_id, id).await?;
+                let path = format!("/library/sections/{lib}/all?type=10&artist.id={id}&sort=ratingCount:desc&{}", plex::page(0, 10));
+                Ok(plex::tracks_of(&i.plex_get(&source_id, &path).await?, &source_id))
+            } else {
+                let r = i.ss_call(&source_id, "getTopSongs", &[("artist", artist_name), ("count", "10".into())]).await?;
+                Ok(subsonic::songs(util::arr(&r["topSongs"], "song"), &source_id))
+            }
+        })
+        .await
+    }
+
+    pub async fn album_tracks(&self, source_id: String, album_id: String) -> Res<Vec<Track>> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            let id = check_id(&album_id)?;
+            if is_plex(&source_id) {
+                let v = i.plex_get(&source_id, &format!("/library/metadata/{id}/children")).await?;
+                Ok(plex::tracks_of(&v, &source_id))
+            } else {
+                let r = i.ss_call(&source_id, "getAlbum", &[("id", id.to_string())]).await?;
+                Ok(subsonic::songs(util::arr(&r["album"], "song"), &source_id))
+            }
+        })
+        .await
+    }
+
+    /// Playlists audio (Plex : celles du serveur de la bibliothèque).
+    pub async fn playlists(&self, library_id: String) -> Res<Vec<Playlist>> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            match parse_library(&library_id)? {
+                Lib::Plex { source, .. } => Ok(plex::playlists_of(&i.plex_get(&source, "/playlists?playlistType=audio").await?, &source)),
+                Lib::Subsonic { source } => {
+                    let r = i.ss_call(&source, "getPlaylists", &[]).await?;
+                    Ok(util::arr(&r["playlists"], "playlist").iter().map(|p| subsonic::playlist(p, &source)).collect())
+                }
+            }
+        })
+        .await
+    }
+
+    pub async fn playlist_tracks(&self, source_id: String, playlist_id: String) -> Res<Vec<Track>> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            let id = check_id(&playlist_id)?;
+            if is_plex(&source_id) {
+                Ok(plex::tracks_of(&i.plex_get(&source_id, &format!("/playlists/{id}/items")).await?, &source_id))
+            } else {
+                let r = i.ss_call(&source_id, "getPlaylist", &[("id", id.to_string())]).await?;
+                Ok(subsonic::songs(util::arr(&r["playlist"], "entry"), &source_id))
+            }
+        })
+        .await
+    }
+
+    pub async fn search(&self, library_id: String, query: String) -> Res<SearchResults> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            let q = query.trim().to_string();
+            if q.is_empty() {
+                return Ok(SearchResults::default());
+            }
+            match parse_library(&library_id)? {
+                Lib::Plex { source, section } => {
+                    let path = format!("/hubs/search?query={}&limit=20&sectionId={section}", util::enc(&q));
+                    Ok(plex::search_results(&i.plex_get(&source, &path).await?, &source))
+                }
+                Lib::Subsonic { source } => {
+                    let p = [("query", q), ("artistCount", "10".into()), ("albumCount", "20".into()), ("songCount", "30".into())];
+                    Ok(subsonic::search_results(&i.ss_call(&source, "search3", &p).await?, &source))
+                }
+            }
+        })
+        .await
+    }
+
+    /// Titres au hasard de la bibliothèque (lecture aléatoire).
+    pub async fn random_tracks(&self, library_id: String, count: u32) -> Res<Vec<Track>> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            let count = count.clamp(1, 500);
+            match parse_library(&library_id)? {
+                Lib::Plex { source, section } => {
+                    let path = format!("/library/sections/{section}/all?type=10&sort=random&{}", plex::page(0, count));
+                    Ok(plex::tracks_of(&i.plex_get(&source, &path).await?, &source))
+                }
+                Lib::Subsonic { source } => {
+                    let r = i.ss_call(&source, "getRandomSongs", &[("size", count.to_string())]).await?;
+                    Ok(subsonic::songs(util::arr(&r["randomSongs"], "song"), &source))
+                }
+            }
+        })
+        .await
+    }
+
+    /// Titres aimés (Plex : 5 étoiles ; Subsonic : favoris).
+    pub async fn liked_tracks(&self, library_id: String) -> Res<Vec<Track>> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            match parse_library(&library_id)? {
+                Lib::Plex { source, section } => {
+                    let path = format!("/library/sections/{section}/all?type=10&userRating%3E%3E=9&sort=lastViewedAt:desc&{}", plex::page(0, 500));
+                    Ok(plex::tracks_of(&i.plex_get(&source, &path).await?, &source))
+                }
+                Lib::Subsonic { source } => {
+                    let r = i.ss_call(&source, "getStarred2", &[]).await?;
+                    Ok(subsonic::songs(util::arr(&r["starred2"], "song"), &source))
+                }
+            }
+        })
+        .await
+    }
+
+    /* ───────── Notes et « J'aime » ───────── */
+
+    /// Note en demi-étoiles (0 efface). Plex : 0–10 via /:/rate ; Subsonic : arrondie à
+    /// l'étoile (setRating 1–5). Renvoie la note enregistrée.
+    pub async fn set_rating(&self, source_id: String, item_id: String, halves: u8) -> Res<u8> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            let id = check_id(&item_id)?;
+            let h = halves.min(10);
+            if is_plex(&source_id) {
+                i.plex_send(&source_id, Method::PUT, &plex::rate_path(id, h)).await?;
+                Ok(h)
+            } else {
+                let stars = (h as f32 / 2.0).round() as u8;
+                i.ss_call(&source_id, "setRating", &[("id", id.to_string()), ("rating", stars.to_string())]).await?;
+                Ok(stars * 2)
+            }
+        })
+        .await
+    }
+
+    /// « J'aime ». Plex : 5 étoiles (on) ou note effacée (off) ; Subsonic : star / unstar.
+    pub async fn set_liked(&self, source_id: String, item_id: String, kind: ItemKind, liked: bool) -> Res<()> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            let id = check_id(&item_id)?;
+            if is_plex(&source_id) {
+                i.plex_send(&source_id, Method::PUT, &plex::rate_path(id, if liked { 10 } else { 0 })).await?;
+            } else {
+                let key = match kind {
+                    ItemKind::Track => "id",
+                    ItemKind::Album => "albumId",
+                    ItemKind::Artist => "artistId",
+                };
+                i.ss_call(&source_id, if liked { "star" } else { "unstar" }, &[(key, id.to_string())]).await?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Note et « J'aime » actuels d'un titre (un titre venu d'une liste ne les porte pas toujours).
+    pub async fn track_rating(&self, source_id: String, track_id: String) -> Res<RatingState> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            let id = check_id(&track_id)?;
+            let t = if is_plex(&source_id) {
+                let v = i.plex_get(&source_id, &format!("/library/metadata/{id}")).await?;
+                plex::items(&v).first().map(|m| plex::track(m, &source_id))
+            } else {
+                let r = i.ss_call(&source_id, "getSong", &[("id", id.to_string())]).await?;
+                Some(subsonic::track(&r["song"], &source_id))
+            };
+            let t = t.ok_or("Titre introuvable.")?;
+            Ok(RatingState { rating: t.rating, liked: t.liked })
+        })
+        .await
+    }
+
+    /* ───────── Lecture ───────── */
+
+    /// URL de flux (identifiants compris) et en-têtes HTTP pour AVURLAsset.
+    pub async fn stream(&self, track: Track) -> Res<StreamInfo> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            let br = i.cfg().max_bitrate;
+            if let Some(m) = plex::machine_of(&track.source_id) {
+                let c = i.plex_conn(m)?;
+                let session = uuid::Uuid::new_v4().to_string();
+                Ok(plex::stream(&c, &i.cfg().client_id, &track, br, &session)?)
+            } else {
+                Ok(subsonic::stream(&i.ss_conn(&track.source_id)?, &track, br)?)
+            }
+        })
+        .await
+    }
+
+    /// Pochette (octets JPEG/PNG) d'une clé `artwork`, carrée, `size` pixels de côté.
+    pub async fn artwork(&self, key: String, size: u32) -> Res<Vec<u8>> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            let (src, path) = key.split_once('|').ok_or("Pochette invalide.")?;
+            let url = if let Some(m) = plex::machine_of(src) {
+                if !path.starts_with('/') {
+                    return Err(CoreError::msg("Pochette invalide."));
+                }
+                plex::photo_url(&i.plex_conn(m)?, path, size)
+            } else {
+                subsonic::cover_url(&i.ss_conn(src)?, check_id(path)?, size)?
+            };
+            let r = i.http.get(url).timeout(Duration::from_secs(20)).send().await.map_err(|e| CoreError::msg(format!("Pochette injoignable : {e}")))?;
+            if !r.status().is_success() {
+                return Err(CoreError::msg(format!("Pochette : le serveur a répondu {}", r.status())));
+            }
+            let ct = r.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+            if ct.contains("json") || ct.contains("xml") || ct.contains("html") {
+                return Err(CoreError::msg("Pochette introuvable."));
+            }
+            Ok(r.bytes().await.map_err(|e| CoreError::msg(e.to_string()))?.to_vec())
+        })
+        .await
+    }
+
+    /// « En cours de lecture » : Plex /:/timeline ; Subsonic scrobble submission=false (lecture).
+    pub async fn report_playback(&self, track: Track, state: PlaybackState, position_ms: u64) -> Res<()> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            if is_plex(&track.source_id) {
+                i.plex_get(&track.source_id, &plex::timeline_path(&track, state, position_ms)).await?;
+            } else if state == PlaybackState::Playing {
+                i.ss_call(&track.source_id, "scrobble", &[("id", track.id.clone()), ("submission", "false".into())]).await?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Écoute terminée : compteur de lecture du serveur (Plex /:/scrobble, Subsonic scrobble).
+    pub async fn scrobble(&self, track: Track) -> Res<()> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            if is_plex(&track.source_id) {
+                i.plex_get(&track.source_id, &plex::scrobble_path(&track.id)).await?;
+            } else {
+                let at = (now() * 1000).to_string();
+                i.ss_call(&track.source_id, "scrobble", &[("id", track.id.clone()), ("submission", "true".into()), ("time", at)]).await?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Paroles : celles du serveur, puis LRCLIB (si l'option est active) quand le serveur
+    /// n'a rien de synchronisé. None : aucune parole trouvée.
+    pub async fn lyrics(&self, track: Track) -> Res<Option<Lyrics>> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            let server = i.server_lyrics(&track).await.unwrap_or(None);
+            if server.as_ref().is_some_and(|l| l.synced) || !i.cfg().lrclib {
+                return Ok(server);
+            }
+            let found = lyrics::lrclib(&i.http, &track.artist, &track.title, &track.album, track.duration_ms / 1000).await.unwrap_or(None);
+            Ok(match (server, found) {
+                (_, Some(l)) if l.synced => Some(l),
+                (Some(s), _) => Some(s),
+                (None, f) => f,
+            })
+        })
+        .await
+    }
+
+    /* ───────── File d'attente ───────── */
+
+    pub fn save_queue(&self, queue: SavedQueue) {
+        store::write_json(&self.inner.dir.join("queue.json"), &queue);
+    }
+
+    pub fn load_queue(&self) -> Option<SavedQueue> {
+        store::read_json::<SavedQueue>(&self.inner.dir.join("queue.json")).filter(|q| !q.tracks.is_empty())
+    }
+
+    /* ───────── Réglages ───────── */
+
+    pub fn preferences(&self) -> Preferences {
+        let c = self.inner.cfg();
+        Preferences { lrclib: c.lrclib, max_bitrate: c.max_bitrate }
+    }
+
+    pub fn set_lrclib(&self, enabled: bool) {
+        self.inner.update(|c| c.lrclib = enabled);
+    }
+
+    /// Débit maximal (kbit/s) : 0 (original), 320, 256, 192 ou 128.
+    pub fn set_max_bitrate(&self, kbps: u32) {
+        let v = if kbps == 0 { 0 } else { kbps.clamp(64, 320) };
+        self.inner.update(|c| c.max_bitrate = v);
+    }
+
+    /* ───────── Écoutes (gregoarr) ───────── */
+
+    pub fn listens_status(&self) -> ListensStatus {
+        let c = self.inner.cfg().listens;
+        ListensStatus {
+            enabled: c.enabled,
+            has_key: self.inner.secrets.get(KEY_LISTENS).is_some(),
+            pending: self.inner.listen_queue.lock().unwrap().len() as u32,
+            url: c.url,
+            last_ok: c.last_ok,
+            last_error: c.last_error,
+            sent_total: c.sent_total,
+        }
+    }
+
+    /// Enregistre l'adresse et l'état ; `api_key` : nouvelle clé (vide : supprimée, absente : inchangée).
+    pub async fn listens_configure(&self, enabled: bool, url: String, api_key: Option<String>) -> Res<()> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            if let Some(k) = api_key {
+                let k = k.trim().to_string();
+                if k.is_empty() {
+                    i.secrets.delete(KEY_LISTENS);
+                } else {
+                    i.secrets.set(KEY_LISTENS, &k)?;
+                }
+            }
+            i.update(|c| {
+                c.listens.enabled = enabled;
+                c.listens.url = listens::norm_url(&url);
+                if !enabled {
+                    c.listens.last_error.clear();
+                }
+            });
+            i.flush_listens().await;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Vérifie l'adresse et la clé par un envoi vide (aucune écoute ajoutée).
+    pub async fn listens_test(&self, url: String, api_key: Option<String>) -> Res<()> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            let key = match api_key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty()) {
+                Some(k) => k,
+                None => i.secrets.get(KEY_LISTENS).ok_or("Saisis la clé d'API.")?,
+            };
+            listens::post(&i.http, &url, &key, &[]).await?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Ajoute une écoute à la file (si l'option est active) et tente l'envoi.
+    pub async fn listen_add(&self, listen: Listen) -> Res<()> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            if !i.cfg().listens.enabled || !listens::worth(&listen) {
+                return Ok(());
+            }
+            {
+                let mut q = i.listen_queue.lock().unwrap();
+                q.push(listen);
+                let over = q.len().saturating_sub(listens::MAX_QUEUE);
+                q.drain(..over);
+            }
+            i.save_listen_queue();
+            i.flush_listens().await;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Renvoie les écoutes restées en file (au retour au premier plan, par exemple).
+    pub async fn listens_flush(&self) {
+        let i = self.inner.clone();
+        let _ = on_rt(async move {
+            i.flush_listens().await;
+            Ok(())
+        })
+        .await;
+    }
+}
+
+impl Inner {
+    fn cfg(&self) -> Config {
+        self.cfg.lock().unwrap().clone()
+    }
+
+    fn save(&self) {
+        let c = self.cfg();
+        store::write_json(&self.dir.join("config.json"), &c);
+    }
+
+    fn update(&self, f: impl FnOnce(&mut Config)) {
+        {
+            let mut c = self.cfg.lock().unwrap();
+            f(&mut c);
+        }
+        self.save();
+    }
+
+    fn libraries(&self) -> Vec<Library> {
+        let c = self.cfg();
+        let mut out = c.plex_libraries.clone();
+        out.extend(c.subsonic.iter().map(|s| Library {
+            id: s.id.clone(),
+            source_id: s.id.clone(),
+            kind: SourceKind::Subsonic,
+            title: s.name.clone(),
+            server_name: s.name.clone(),
+            owned: true,
+        }));
+        out
+    }
+
+    /* ───────── Plex ───────── */
+
+    /// Serveurs du compte : connexion à chacun (en parallèle) puis sections musicales.
+    /// Un serveur injoignable garde ses bibliothèques connues (il reviendra).
+    async fn discover_plex(&self) -> Res<()> {
+        let cid = self.cfg().client_id;
+        let tok = self.secrets.get(KEY_PLEX_ACCOUNT).ok_or("Session Plex absente : reconnecte-toi.")?;
+        let res = plex::resources(&self.http, &cid, &tok).await?;
+        let http = &self.http;
+        let jobs = res.iter().map(|r| {
+            let cid = cid.as_str();
+            async move {
+                let (srv, token) = plex::connect(http, cid, r).await?;
+                let conn = plex::Conn { machine_id: srv.machine_id.clone(), uri: srv.uri.clone(), token: token.clone() };
+                let secs = plex::send(http, cid, &conn, Method::GET, "/library/sections").await.ok().map(|v| plex::parse_sections(&v));
+                Some((srv, token, secs))
+            }
+        });
+        let found: Vec<_> = futures::future::join_all(jobs).await.into_iter().flatten().collect();
+        let old = self.cfg();
+        let mut servers: Vec<plex::Server> = Vec::new();
+        let mut libs: Vec<Library> = Vec::new();
+        for r in &res {
+            let src = plex::source_id(&r.client_identifier);
+            match found.iter().find(|(s, _, _)| s.machine_id == r.client_identifier) {
+                Some((srv, token, secs)) => {
+                    self.secrets.set(&key_plex_server(&srv.machine_id), token)?;
+                    servers.push(srv.clone());
+                    match secs {
+                        Some(secs) => libs.extend(secs.iter().map(|(k, t)| Library {
+                            id: format!("{src}/{k}"),
+                            source_id: src.clone(),
+                            kind: SourceKind::Plex,
+                            title: t.clone(),
+                            server_name: srv.name.clone(),
+                            owned: srv.owned,
+                        })),
+                        None => libs.extend(old.plex_libraries.iter().filter(|l| l.source_id == src).cloned()),
+                    }
+                }
+                None => {
+                    // Hors ligne : on garde ce qu'on savait de lui.
+                    if let Some(s) = old.plex_servers.iter().find(|s| s.machine_id == r.client_identifier) {
+                        servers.push(s.clone());
+                        libs.extend(old.plex_libraries.iter().filter(|l| l.source_id == src).cloned());
+                    }
+                }
+            }
+        }
+        // Serveurs disparus du compte (partage retiré) : jetons effacés.
+        for s in &old.plex_servers {
+            if !servers.iter().any(|n| n.machine_id == s.machine_id) {
+                self.secrets.delete(&key_plex_server(&s.machine_id));
+            }
+        }
+        self.update(|c| {
+            c.plex_servers = servers;
+            c.plex_libraries = libs;
+        });
+        Ok(())
+    }
+
+    fn plex_conn(&self, machine: &str) -> Res<plex::Conn> {
+        let srv = {
+            let c = self.cfg.lock().unwrap();
+            c.plex_servers.iter().find(|s| s.machine_id == machine).cloned()
+        }
+        .ok_or("Serveur Plex inconnu : actualise les bibliothèques.")?;
+        let token = self.secrets.get(&key_plex_server(machine)).ok_or("Jeton du serveur introuvable : reconnecte-toi à Plex.")?;
+        Ok(plex::Conn { machine_id: srv.machine_id, uri: srv.uri, token })
+    }
+
+    /// L'adresse du serveur a changé (ou il était hors ligne) : nouvelle découverte de ses connexions.
+    async fn reconnect(&self, machine: &str) -> Res<plex::Conn> {
+        let cid = self.cfg().client_id;
+        let tok = self.secrets.get(KEY_PLEX_ACCOUNT).ok_or("Session Plex absente.")?;
+        let res = plex::resources(&self.http, &cid, &tok).await?;
+        let r = res.iter().find(|r| r.client_identifier == machine).ok_or("Serveur introuvable sur ce compte Plex.")?;
+        let (srv, token) = plex::connect(&self.http, &cid, r).await.ok_or("Aucune connexion au serveur Plex ne répond.")?;
+        self.secrets.set(&key_plex_server(machine), &token)?;
+        let saved = srv.clone();
+        self.update(|c| match c.plex_servers.iter_mut().find(|s| s.machine_id == machine) {
+            Some(s) => *s = saved,
+            None => c.plex_servers.push(saved),
+        });
+        Ok(plex::Conn { machine_id: srv.machine_id, uri: srv.uri, token })
+    }
+
+    async fn plex_send(&self, source_id: &str, method: Method, path: &str) -> Res<Value> {
+        let m = plex::machine_of(source_id).ok_or("Source Plex invalide.")?;
+        let cid = self.cfg().client_id;
+        let c = self.plex_conn(m)?;
+        match plex::send(&self.http, &cid, &c, method.clone(), path).await {
+            Ok(v) => Ok(v),
+            Err(f) if f.net => {
+                let c = self.reconnect(m).await.map_err(|_| CoreError::msg(f.msg.clone()))?;
+                Ok(plex::send(&self.http, &cid, &c, method, path).await?)
+            }
+            Err(f) => Err(f.into()),
+        }
+    }
+
+    async fn plex_get(&self, source_id: &str, path: &str) -> Res<Value> {
+        self.plex_send(source_id, Method::GET, path).await
+    }
+
+    /// Section d'un artiste (librarySectionID de ses métadonnées).
+    async fn section_of_artist(&self, source_id: &str, id: &str) -> Res<String> {
+        let v = self.plex_get(source_id, &format!("/library/metadata/{id}")).await?;
+        let sec = util::s(&v["MediaContainer"], "librarySectionID");
+        let sec = if sec.is_empty() { plex::items(&v).first().map(|m| util::s(m, "librarySectionID")).unwrap_or_default() } else { sec };
+        if sec.is_empty() {
+            return Err(CoreError::msg("Bibliothèque de l'artiste introuvable."));
+        }
+        Ok(sec)
+    }
+
+    /* ───────── Subsonic ───────── */
+
+    fn ss_conn(&self, id: &str) -> Res<subsonic::Conn> {
+        let s = {
+            let c = self.cfg.lock().unwrap();
+            c.subsonic.iter().find(|s| s.id == id).cloned()
+        }
+        .ok_or("Source Subsonic inconnue.")?;
+        let secret = self.secrets.get(&key_subsonic(id)).ok_or("Mot de passe introuvable dans le trousseau : ajoute la source à nouveau.")?;
+        let legacy = self.legacy.lock().unwrap().contains(&s.url);
+        Ok(subsonic::Conn { id: s.id, base: s.url, user: s.username, secret, legacy, salt: self.salt.clone() })
+    }
+
+    async fn ss_call(&self, id: &str, endpoint: &str, extra: &[(&str, String)]) -> Res<Value> {
+        let c = self.ss_conn(id)?;
+        self.ss_call_with(c, endpoint, extra).await
+    }
+
+    /// Appel avec repli « mot de passe hexadécimal » si le serveur refuse le jeton (erreur 41).
+    async fn ss_call_with(&self, c: subsonic::Conn, endpoint: &str, extra: &[(&str, String)]) -> Res<Value> {
+        match subsonic::call(&self.http, &c, endpoint, extra).await {
+            Err(f) if f.code == 41 && !c.legacy => {
+                self.legacy.lock().unwrap().insert(c.base.clone());
+                let c = subsonic::Conn { legacy: true, ..c };
+                Ok(subsonic::call(&self.http, &c, endpoint, extra).await?)
+            }
+            r => Ok(r?),
+        }
+    }
+
+    /* ───────── Vues ───────── */
+
+    async fn home(&self, library_id: &str) -> Res<Vec<Shelf>> {
+        match parse_library(library_id)? {
+            Lib::Plex { source, section } => {
+                // (id, titre, tri, champ qui doit être non nul)
+                let specs: [(&str, &str, &str, Option<&str>); 5] = [
+                    ("recent-added", "Ajoutés récemment", "addedAt:desc", None),
+                    ("recent-played", "Écoutés récemment", "lastViewedAt:desc", Some("lastViewedAt")),
+                    ("most-played", "Les plus écoutés", "viewCount:desc", Some("viewCount")),
+                    ("top-rated", "Les mieux notés", "userRating:desc", Some("userRating")),
+                    ("random", "À découvrir", "random", None),
+                ];
+                let jobs = specs.iter().map(|(id, title, sort, need)| {
+                    let path = format!("/library/sections/{section}/all?type=9&sort={sort}&{}", plex::page(0, 24));
+                    let source = source.clone();
+                    async move {
+                        let v = self.plex_get(&source, &path).await?;
+                        let albums = plex::items(&v)
+                            .iter()
+                            .filter(|m| need.is_none_or(|k| util::f(m, k) > 0.0))
+                            .map(|m| plex::album(m, &source))
+                            .collect::<Vec<_>>();
+                        Ok::<_, CoreError>(Shelf { id: id.to_string(), title: title.to_string(), albums })
+                    }
+                });
+                shelves(futures::future::join_all(jobs).await)
+            }
+            Lib::Subsonic { source } => {
+                let specs = [
+                    ("recent-added", "Ajoutés récemment", "newest"),
+                    ("recent-played", "Écoutés récemment", "recent"),
+                    ("most-played", "Les plus écoutés", "frequent"),
+                    ("liked", "Albums aimés", "starred"),
+                    ("top-rated", "Les mieux notés", "highest"),
+                    ("random", "À découvrir", "random"),
+                ];
+                let jobs = specs.iter().map(|(id, title, ty)| {
+                    let source = source.clone();
+                    async move {
+                        let r = self.ss_call(&source, "getAlbumList2", &[("type", ty.to_string()), ("size", "24".into())]).await?;
+                        Ok::<_, CoreError>(Shelf { id: id.to_string(), title: title.to_string(), albums: subsonic::album_list(&r, &source) })
+                    }
+                });
+                shelves(futures::future::join_all(jobs).await)
+            }
+        }
+    }
+
+    async fn albums(&self, library_id: &str, sort: AlbumSort, offset: u32, limit: u32) -> Res<Vec<Album>> {
+        match parse_library(library_id)? {
+            Lib::Plex { source, section } => {
+                let s = match sort {
+                    AlbumSort::Title => "titleSort",
+                    AlbumSort::Artist => "artist.titleSort,album.titleSort",
+                    AlbumSort::RecentlyAdded => "addedAt:desc",
+                    AlbumSort::Year => "year:desc",
+                };
+                let path = format!("/library/sections/{section}/all?type=9&sort={s}&{}", plex::page(offset, limit));
+                Ok(plex::albums_of(&self.plex_get(&source, &path).await?, &source))
+            }
+            Lib::Subsonic { source } => {
+                let mut p = vec![("size", limit.min(500).to_string()), ("offset", offset.to_string())];
+                match sort {
+                    AlbumSort::Title => p.push(("type", "alphabeticalByName".into())),
+                    AlbumSort::Artist => p.push(("type", "alphabeticalByArtist".into())),
+                    AlbumSort::RecentlyAdded => p.push(("type", "newest".into())),
+                    AlbumSort::Year => {
+                        p.push(("type", "byYear".into()));
+                        p.push(("fromYear", "9999".into()));
+                        p.push(("toYear", "0".into()));
+                    }
+                }
+                Ok(subsonic::album_list(&self.ss_call(&source, "getAlbumList2", &p).await?, &source))
+            }
+        }
+    }
+
+    async fn artists(&self, library_id: &str, offset: u32, limit: u32) -> Res<Vec<Artist>> {
+        match parse_library(library_id)? {
+            Lib::Plex { source, section } => {
+                let path = format!("/library/sections/{section}/all?type=8&sort=titleSort&{}", plex::page(offset, limit));
+                Ok(plex::artists_of(&self.plex_get(&source, &path).await?, &source))
+            }
+            Lib::Subsonic { source } => {
+                // getArtists renvoie tout d'un coup : pagination locale.
+                let r = self.ss_call(&source, "getArtists", &[]).await?;
+                Ok(subsonic::artist_index(&r)
+                    .into_iter()
+                    .skip(offset as usize)
+                    .take(limit as usize)
+                    .map(|a| subsonic::artist(a, &source))
+                    .collect())
+            }
+        }
+    }
+
+    async fn server_lyrics(&self, t: &Track) -> Res<Option<Lyrics>> {
+        let id = check_id(&t.id)?;
+        if let Some(m) = plex::machine_of(&t.source_id) {
+            let v = self.plex_get(&t.source_id, &format!("/library/metadata/{id}")).await?;
+            let Some(key) = plex::lyric_stream_key(&v) else { return Ok(None) };
+            if !key.starts_with("/library/streams/") {
+                return Ok(None);
+            }
+            let c = self.plex_conn(m)?;
+            let raw = plex::get_text(&self.http, &self.cfg().client_id, &c, &key).await?;
+            return Ok(lyrics::parse_plex(&raw));
+        }
+        if let Ok(r) = self.ss_call(&t.source_id, "getLyricsBySongId", &[("id", id.to_string())]).await {
+            if let Some(l) = lyrics::parse_subsonic_structured(&r) {
+                return Ok(Some(l));
+            }
+        }
+        let r = self.ss_call(&t.source_id, "getLyrics", &[("artist", t.artist.clone()), ("title", t.title.clone())]).await?;
+        Ok(lyrics::parse_subsonic_plain(&r))
+    }
+
+    /* ───────── Écoutes ───────── */
+
+    fn save_listen_queue(&self) {
+        let q = self.listen_queue.lock().unwrap().clone();
+        store::write_json(&self.dir.join("listens-queue.json"), &q);
+    }
+
+    /// Envoie la file par lots ; rien si l'option est coupée, sans clé, ou si un envoi est en cours.
+    async fn flush_listens(&self) {
+        let lc = self.cfg().listens;
+        if !lc.enabled || lc.url.is_empty() || self.listen_queue.lock().unwrap().is_empty() {
+            return;
+        }
+        if self.flushing.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let Some(key) = self.secrets.get(KEY_LISTENS) else {
+            self.update(|c| c.listens.last_error = "Clé d'API manquante.".into());
+            self.flushing.store(false, Ordering::SeqCst);
+            return;
+        };
+        loop {
+            let batch: Vec<Listen> = self.listen_queue.lock().unwrap().iter().take(listens::BATCH).cloned().collect();
+            if batch.is_empty() {
+                break;
+            }
+            match listens::post(&self.http, &lc.url, &key, &batch).await {
+                Ok(v) => {
+                    {
+                        let mut q = self.listen_queue.lock().unwrap();
+                        let n = batch.len().min(q.len());
+                        q.drain(..n);
+                    }
+                    self.save_listen_queue();
+                    let added = v["added"].as_u64().unwrap_or(0);
+                    self.update(|c| {
+                        c.listens.last_ok = now();
+                        c.listens.last_error.clear();
+                        c.listens.sent_total += added;
+                    });
+                }
+                Err(e) => {
+                    self.update(|c| c.listens.last_error = e);
+                    break;
+                }
+            }
+        }
+        self.flushing.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Rangées non vides ; erreur seulement si toutes ont échoué.
+fn shelves(results: Vec<Res<Shelf>>) -> Res<Vec<Shelf>> {
+    let mut first_err = None;
+    let mut out = Vec::new();
+    for r in results {
+        match r {
+            Ok(s) if !s.albums.is_empty() => out.push(s),
+            Ok(_) => {}
+            Err(e) => {
+                first_err.get_or_insert(e);
+            }
+        }
+    }
+    match (out.is_empty(), first_err) {
+        (true, Some(e)) => Err(e),
+        _ => Ok(out),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use store::tests::MemStore;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("larsen-core-test-{name}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn library_ids() {
+        assert_eq!(parse_library("plex:abc/3").unwrap(), Lib::Plex { source: "plex:abc".into(), section: "3".into() });
+        assert_eq!(parse_library("ss-12").unwrap(), Lib::Subsonic { source: "ss-12".into() });
+        assert!(parse_library("plex:abc").is_err());
+        assert!(parse_library("plex:abc/3/../x").is_err());
+        assert!(parse_library("autre").is_err());
+        assert!(check_id("1234").is_ok());
+        assert!(check_id("../x/y").is_err());
+        assert!(check_id("").is_err());
+    }
+
+    #[test]
+    fn persistence_without_secrets_on_disk() {
+        let dir = temp_dir("persist");
+        let mem = Arc::new(MemStore::default());
+        let core = LarsenCore::new(dir.to_string_lossy().into(), mem.clone());
+        assert!(!core.has_sources());
+        let cid = core.inner.cfg().client_id;
+        assert_eq!(cid.len(), 36, "identifiant client Plex tiré au premier lancement");
+
+        // Une source Subsonic écrite comme le ferait subsonic_add (sans réseau).
+        core.inner.secrets.set(&key_subsonic("ss-1"), "motdepasse-secret").unwrap();
+        core.inner.update(|c| c.subsonic.push(subsonic::SubCfg { id: "ss-1".into(), name: "Salon".into(), url: "http://nas:4533".into(), username: "alice".into() }));
+        core.set_lrclib(true);
+        core.set_max_bitrate(1000);
+        assert_eq!(core.preferences(), Preferences { lrclib: true, max_bitrate: 320 });
+        assert_eq!(core.libraries().len(), 1);
+        assert_eq!(core.sources()[0].kind, SourceKind::Subsonic);
+
+        // Flux et pochette Subsonic construits côté Rust avec le secret du trousseau.
+        let t = Track {
+            uid: "ss-1|tr-1".into(), source_id: "ss-1".into(), id: "tr-1".into(), title: "T".into(), artist: "A".into(), album: "B".into(),
+            album_id: None, artist_id: None, duration_ms: 1000, track_number: 1, disc_number: 1, artwork: None, rating: 0, liked: false,
+            part_key: None, codec: "flac".into(), bitrate: 0,
+        };
+        let s = runtime().block_on(core.stream(t.clone())).unwrap();
+        assert!(s.url.starts_with("http://nas:4533/rest/stream.view?") && s.url.contains("maxBitRate=320"));
+
+        let q = SavedQueue { tracks: vec![t], index: 0, position: 12.5, shuffle: true, repeat_mode: RepeatMode::All };
+        core.save_queue(q.clone());
+
+        let disk = std::fs::read_to_string(dir.join("config.json")).unwrap();
+        assert!(!disk.contains("motdepasse-secret"), "aucun secret dans config.json");
+
+        // Relance : tout est relu.
+        let again = LarsenCore::new(dir.to_string_lossy().into(), mem.clone());
+        assert_eq!(again.inner.cfg().client_id, cid);
+        assert_eq!(again.load_queue(), Some(q));
+        assert!(again.has_sources());
+
+        again.remove_source("ss-1".into());
+        assert!(!again.has_sources());
+        assert!(mem.0.lock().unwrap().is_empty(), "secret effacé du trousseau");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn listens_queue_only_when_enabled() {
+        let dir = temp_dir("listens");
+        let core = LarsenCore::new(dir.to_string_lossy().into(), Arc::new(MemStore::default()));
+        let l = Listen { at: "2026-12-16T10:00:00Z".into(), artist: "Air".into(), title: "Venus".into(), album: None, duration: Some(240), listened: 200 };
+        runtime().block_on(core.listen_add(l.clone())).unwrap();
+        assert_eq!(core.listens_status().pending, 0, "option coupée : rien n'est gardé");
+        // Option active mais adresse injoignable (port fermé) : l'écoute reste en file.
+        runtime().block_on(core.listens_configure(true, "http://127.0.0.1:9".into(), Some("cle".into()))).unwrap();
+        runtime().block_on(core.listen_add(l)).unwrap();
+        let st = core.listens_status();
+        assert!(st.enabled && st.has_key);
+        assert_eq!(st.pending, 1);
+        assert!(!st.last_error.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn shelves_errors() {
+        let ok = Shelf { id: "a".into(), title: "A".into(), albums: vec![] };
+        assert_eq!(shelves(vec![Ok(ok.clone()), Err(CoreError::msg("x"))]).unwrap_err(), CoreError::msg("x"));
+        assert!(shelves(vec![Ok(ok)]).unwrap().is_empty());
+    }
+}

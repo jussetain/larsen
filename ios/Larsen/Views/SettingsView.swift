@@ -1,0 +1,252 @@
+// Réglages : sources (Plex, Subsonic), bibliothèque, qualité du flux, paroles LRCLIB,
+// historique d'écoute (gregoarr), à propos.
+
+import SwiftUI
+
+struct SettingsView: View {
+    @Environment(AppModel.self) private var model
+    @State private var addSheet: SourceSheet?
+    @State private var pendingRemoval: SourceInfo?
+
+    var body: some View {
+        Form {
+            Section {
+                ForEach(model.sources, id: \.id) { s in
+                    HStack(spacing: 12) {
+                        Image(systemName: s.kind == .plex ? "play.square.stack" : "server.rack")
+                            .foregroundStyle(Color.larsen)
+                            .frame(width: 28)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(s.name)
+                            Text(s.detail)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        }
+                    }
+                    .swipeActions {
+                        Button(role: .destructive) {
+                            pendingRemoval = s
+                        } label: {
+                            Label(s.kind == .plex ? "Déconnecter" : "Retirer", systemImage: "trash")
+                        }
+                    }
+                    .contextMenu {
+                        Button(role: .destructive) {
+                            pendingRemoval = s
+                        } label: {
+                            Label(s.kind == .plex ? "Déconnecter" : "Retirer", systemImage: "trash")
+                        }
+                    }
+                }
+                Menu {
+                    if !model.hasPlex {
+                        Button {
+                            addSheet = .plex
+                        } label: {
+                            Label("Compte Plex", systemImage: "play.square.stack")
+                        }
+                    }
+                    Button {
+                        addSheet = .subsonic
+                    } label: {
+                        Label("Serveur Subsonic", systemImage: "server.rack")
+                    }
+                } label: {
+                    Label("Ajouter une source", systemImage: "plus")
+                }
+            } header: {
+                Text("Sources")
+            } footer: {
+                Text("Balaie une source vers la gauche pour la retirer. Les jetons et mots de passe restent dans le trousseau de l'iPhone.")
+            }
+
+            Section {
+                if !model.libraries.isEmpty {
+                    Picker("Bibliothèque", selection: Binding(
+                        get: { model.selectedLibrary?.id ?? "" },
+                        set: { model.selectLibrary(id: $0) }
+                    )) {
+                        ForEach(model.libraries, id: \.id) { lib in
+                            Text("\(lib.title) · \(lib.serverName)").tag(lib.id)
+                        }
+                    }
+                }
+                Button {
+                    Task { await model.refreshLibraries() }
+                } label: {
+                    HStack {
+                        Label("Actualiser les serveurs", systemImage: "arrow.clockwise")
+                        if model.refreshing {
+                            Spacer()
+                            ProgressView()
+                        }
+                    }
+                }
+                .disabled(model.refreshing)
+            } header: {
+                Text("Bibliothèque")
+            } footer: {
+                if model.hasPlex {
+                    Text("Les bibliothèques musicales que tes amis partagent avec toi sur Plex apparaissent aussi.")
+                }
+            }
+
+            Section {
+                Picker("Qualité du flux", selection: Binding(
+                    get: { model.preferences.maxBitrate },
+                    set: { model.setMaxBitrate($0) }
+                )) {
+                    Text("Originale").tag(UInt32(0))
+                    Text("320 kbit/s").tag(UInt32(320))
+                    Text("256 kbit/s").tag(UInt32(256))
+                    Text("192 kbit/s").tag(UInt32(192))
+                    Text("128 kbit/s").tag(UInt32(128))
+                }
+            } header: {
+                Text("Lecture")
+            } footer: {
+                Text("« Originale » lit le fichier tel quel (FLAC, ALAC…) ; les formats que l'iPhone ne lit pas sont convertis par le serveur.")
+            }
+
+            Section {
+                Toggle("Compléter avec LRCLIB", isOn: Binding(
+                    get: { model.preferences.lrclib },
+                    set: { model.setLrclib($0) }
+                ))
+            } header: {
+                Text("Paroles")
+            } footer: {
+                Text("Quand ton serveur n'a pas de paroles synchronisées, Larsen peut demander à LRCLIB (lrclib.net) ; le service reçoit l'artiste, le titre, l'album et la durée du morceau. Désactivé par défaut.")
+            }
+
+            ListensSection()
+
+            Section("À propos") {
+                LabeledContent("Version", value: appVersion)
+                LabeledContent("Cœur", value: model.core.version())
+            }
+        }
+        .navigationTitle("Réglages")
+        .sheet(item: $addSheet) { s in
+            NavigationStack {
+                switch s {
+                case .plex: AddPlexView()
+                case .subsonic: AddSubsonicView()
+                }
+            }
+        }
+        .confirmationDialog(
+            pendingRemoval?.kind == .plex ? "Déconnecter le compte Plex ?" : "Retirer cette source ?",
+            isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }),
+            titleVisibility: .visible,
+            presenting: pendingRemoval
+        ) { s in
+            Button(s.kind == .plex ? "Déconnecter" : "Retirer", role: .destructive) {
+                model.removeSource(s)
+                pendingRemoval = nil
+            }
+        } message: { s in
+            Text(s.kind == .plex
+                 ? "Les jetons Plex seront effacés du trousseau. Tu pourras te reconnecter plus tard."
+                 : "« \(s.name) » et son mot de passe seront retirés de cet iPhone (rien n'est supprimé sur le serveur).")
+        }
+    }
+
+    private var appVersion: String {
+        let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+        let b = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+        return "\(v) (\(b))"
+    }
+}
+
+/// Historique d'écoute vers un service compatible gregoarr (désactivé par défaut).
+struct ListensSection: View {
+    @Environment(AppModel.self) private var model
+    @State private var enabled = false
+    @State private var url = ""
+    @State private var key = ""
+    @State private var status: ListensStatus?
+    @State private var message: String?
+    @State private var busy = false
+
+    var body: some View {
+        Section {
+            Toggle("Envoyer mes écoutes", isOn: $enabled)
+            TextField("Adresse du service", text: $url)
+                .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            SecureField(status?.hasKey == true ? "Clé d'API (enregistrée)" : "Clé d'API", text: $key)
+            HStack {
+                Button("Tester") { test() }
+                Spacer()
+                if busy { ProgressView() }
+                Spacer()
+                Button("Enregistrer") { save() }
+                    .bold()
+            }
+            .buttonStyle(.borderless)
+            .disabled(busy)
+            if let message {
+                Text(message)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            if let s = status, s.enabled {
+                LabeledContent("En attente d'envoi", value: "\(s.pending)")
+                LabeledContent("Envoyées", value: "\(s.sentTotal)")
+                if !s.lastError.isEmpty {
+                    Text(s.lastError)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+            }
+        } header: {
+            Text("Historique d'écoute")
+        } footer: {
+            Text("Envoie chaque écoute (artiste, titre, album, durée écoutée) à un service compatible gregoarr. La clé d'API est gardée dans le trousseau de l'iPhone.")
+        }
+        .onAppear { refresh(fill: true) }
+    }
+
+    private func refresh(fill: Bool) {
+        let s = model.core.listensStatus()
+        status = s
+        if fill {
+            enabled = s.enabled
+            url = s.url
+        }
+    }
+
+    private func test() {
+        busy = true
+        message = nil
+        Task {
+            defer { busy = false }
+            do {
+                try await model.core.listensTest(url: url, apiKey: key.isEmpty ? nil : key)
+                message = "Connexion réussie."
+            } catch {
+                message = describe(error)
+            }
+        }
+    }
+
+    private func save() {
+        busy = true
+        message = nil
+        Task {
+            defer { busy = false }
+            do {
+                try await model.core.listensConfigure(enabled: enabled, url: url, apiKey: key.isEmpty ? nil : key)
+                key = ""
+                message = "Enregistré."
+            } catch {
+                message = describe(error)
+            }
+            refresh(fill: false)
+        }
+    }
+}

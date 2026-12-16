@@ -1,0 +1,7 @@
+{ "MediaContainer": { "size": 2, "librarySectionID": 3, "Metadata": [
+  { "ratingKey": "1001", "key": "/library/metadata/1001/children", "parentRatingKey": "1000", "type": "album",
+    "title": "Discovery", "parentTitle": "Daft Punk", "year": 2001, "leafCount": 14, "userRating": 7.0,
+    "thumb": "/library/metadata/1001/thumb/1700000000", "addedAt": 1700000000 },
+  { "ratingKey": "1101", "parentRatingKey": "1100", "type": "album", "title": "Moon Safari", "parentTitle": "Air",
+    "year": "1998", "leafCount": "10", "userRating": 10, "thumb": "/library/metadata/1101/thumb/1700000005" }
+] } }

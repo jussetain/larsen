@@ -1,0 +1,6 @@
+{ "MediaContainer": { "size": 3, "Hub": [
+  { "type": "artist", "hubIdentifier": "artist", "size": 1, "Metadata": [ { "ratingKey": "1000", "type": "artist", "title": "Daft Punk", "thumb": "/library/metadata/1000/thumb/1", "childCount": 4 } ] },
+  { "type": "album", "hubIdentifier": "album", "size": 1, "Metadata": [ { "ratingKey": "1001", "type": "album", "title": "Discovery", "parentTitle": "Daft Punk" } ] },
+  { "type": "track", "hubIdentifier": "track", "size": 1, "Metadata": [ { "ratingKey": "5000", "type": "track", "title": "One More Time", "grandparentTitle": "Daft Punk" } ] },
+  { "type": "playlist", "hubIdentifier": "playlist", "size": 0 }
+] } }

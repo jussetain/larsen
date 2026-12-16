@@ -1,0 +1,6 @@
+{ "MediaContainer": { "size": 1, "Metadata": [ { "ratingKey": "5000", "type": "track", "title": "One More Time", "userRating": 8,
+  "Media": [ { "Part": [ { "key": "/library/parts/5001/1/file.flac", "Stream": [
+    { "id": 8001, "streamType": 2, "codec": "flac" },
+    { "id": 9001, "streamType": 4, "codec": "txt", "key": "/library/streams/9001" },
+    { "id": 9002, "streamType": 4, "codec": "lrc", "timed": "1", "key": "/library/streams/9002" }
+  ] } ] } ] } ] } }

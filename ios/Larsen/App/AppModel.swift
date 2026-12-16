@@ -1,0 +1,160 @@
+// État global de l'app : cœur Rust, sources, bibliothèques, réglages, notes modifiées et
+// messages éphémères (« toasts »).
+
+import Foundation
+import Observation
+import SwiftUI
+
+@MainActor
+@Observable
+final class AppModel {
+    let core: LarsenCore
+
+    private(set) var sources: [SourceInfo] = []
+    private(set) var libraries: [Library] = []
+    private(set) var selectedLibraryID: String?
+    private(set) var preferences = Preferences(lrclib: false, maxBitrate: 0)
+    private(set) var refreshing = false
+    /// Message éphémère affiché en haut de l'écran.
+    private(set) var toastText: String?
+    /// Notes et « J'aime » modifiés pendant la session (uid → état), prioritaires sur les listes.
+    private(set) var ratings: [String: RatingState] = [:]
+
+    @ObservationIgnored private var toastTask: Task<Void, Never>?
+
+    var hasSources: Bool { !sources.isEmpty }
+    var hasPlex: Bool { sources.contains { $0.kind == .plex } }
+
+    var selectedLibrary: Library? {
+        libraries.first { $0.id == selectedLibraryID } ?? libraries.first
+    }
+
+    init() {
+        let fm = FileManager.default
+        let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let dir = base.appendingPathComponent("Larsen", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        core = LarsenCore(dataDir: dir.path, secrets: KeychainStore())
+        ArtworkLoader.shared.core = core
+        selectedLibraryID = UserDefaults.standard.string(forKey: "larsen.library")
+        reload()
+        if hasSources {
+            Task { await refreshLibraries(quiet: true) }
+        }
+    }
+
+    /// Relit l'état du cœur (sans réseau).
+    func reload() {
+        sources = core.sources()
+        libraries = core.libraries()
+        preferences = core.preferences()
+        if selectedLibraryID == nil || !libraries.contains(where: { $0.id == selectedLibraryID }) {
+            selectedLibraryID = libraries.first?.id
+        }
+    }
+
+    /// Redécouvre les serveurs Plex (adresses, partages) et leurs bibliothèques.
+    func refreshLibraries(quiet: Bool = false) async {
+        refreshing = true
+        defer { refreshing = false }
+        do {
+            _ = try await core.refreshLibraries()
+        } catch {
+            if !quiet { toast(describe(error)) }
+        }
+        reload()
+    }
+
+    func selectLibrary(id: String) {
+        selectedLibraryID = id
+        UserDefaults.standard.set(id, forKey: "larsen.library")
+    }
+
+    func removeSource(_ source: SourceInfo) {
+        core.removeSource(id: source.id)
+        reload()
+        toast(source.kind == .plex ? "Compte Plex déconnecté" : "Source « \(source.name) » retirée")
+    }
+
+    func setLrclib(_ on: Bool) {
+        core.setLrclib(enabled: on)
+        preferences = core.preferences()
+    }
+
+    func setMaxBitrate(_ kbps: UInt32) {
+        core.setMaxBitrate(kbps: kbps)
+        preferences = core.preferences()
+    }
+
+    func toast(_ text: String) {
+        toastText = text
+        toastTask?.cancel()
+        toastTask = Task {
+            try? await Task.sleep(for: .seconds(2.5))
+            if !Task.isCancelled { toastText = nil }
+        }
+    }
+
+    // MARK: - Notes et « J'aime »
+
+    func state(_ t: Track) -> RatingState { ratings[t.uid] ?? RatingState(rating: t.rating, liked: t.liked) }
+    func state(_ a: Album) -> RatingState { ratings[a.uid] ?? RatingState(rating: a.rating, liked: a.liked) }
+
+    /// Note relue sur le serveur (titre en cours).
+    func remember(_ uid: String, _ state: RatingState) { ratings[uid] = state }
+
+    func rate(_ t: Track, halves: Int) async {
+        await setRating(sourceId: t.sourceId, id: t.id, uid: t.uid, halves: halves, current: state(t))
+    }
+
+    func rate(_ a: Album, halves: Int) async {
+        await setRating(sourceId: a.sourceId, id: a.id, uid: a.uid, halves: halves, current: state(a))
+    }
+
+    func toggleLike(_ t: Track) async {
+        let s = state(t)
+        await setLiked(sourceId: t.sourceId, id: t.id, uid: t.uid, kind: .track, liked: !s.liked, current: s, title: t.title)
+    }
+
+    func toggleLike(_ a: Album) async {
+        let s = state(a)
+        await setLiked(sourceId: a.sourceId, id: a.id, uid: a.uid, kind: .album, liked: !s.liked, current: s, title: a.title)
+    }
+
+    private func setRating(sourceId: String, id: String, uid: String, halves: Int, current: RatingState) async {
+        let plex = isPlexSource(sourceId)
+        // Subsonic : étoiles entières seulement.
+        let wanted = max(0, min(10, plex ? halves : (halves + 1) / 2 * 2))
+        let h = UInt8(wanted)
+        ratings[uid] = RatingState(rating: h, liked: plex ? h >= 10 : current.liked)
+        do {
+            let saved = try await core.setRating(sourceId: sourceId, itemId: id, halves: h)
+            ratings[uid] = RatingState(rating: saved, liked: plex ? saved >= 10 : current.liked)
+        } catch {
+            ratings[uid] = current
+            toast("Note non enregistrée : \(describe(error))")
+        }
+    }
+
+    private func setLiked(sourceId: String, id: String, uid: String, kind: ItemKind, liked: Bool, current: RatingState, title: String) async {
+        // Plex : « J'aime » = 5 étoiles ; Subsonic : favori, indépendant de la note.
+        ratings[uid] = isPlexSource(sourceId)
+            ? RatingState(rating: liked ? 10 : 0, liked: liked)
+            : RatingState(rating: current.rating, liked: liked)
+        do {
+            try await core.setLiked(sourceId: sourceId, itemId: id, kind: kind, liked: liked)
+            toast(liked ? "« \(title) » : j'aime" : "« \(title) » : je n'aime plus")
+        } catch {
+            ratings[uid] = current
+            toast(describe(error))
+        }
+    }
+}
+
+func isPlexSource(_ sourceId: String) -> Bool { sourceId.hasPrefix("plex:") }
+
+/// Message lisible d'une erreur (les erreurs du cœur sont déjà en français).
+func describe(_ error: Error) -> String {
+    if let e = error as? CoreError { return e.description }
+    return error.localizedDescription
+}

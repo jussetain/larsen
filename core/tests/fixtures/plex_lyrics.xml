@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MediaContainer size="1">
+  <Lyrics timed="1" provider="com.plexapp.agents.lyricfind">
+    <Line startOffset="1500"><Span startOffset="1500" endOffset="3000" text="One more time"/></Line>
+    <Line startOffset="4200"><Span text="We&apos;re gonna "/><Span text="celebrate"/></Line>
+    <Line><Span text="♪"/></Line>
+    <Line startOffset="9000"><Span text="Oh yeah, all right"/></Line>
+    <Line startOffset="12000"><Span text="Celebration"/></Line>
+  </Lyrics>
+</MediaContainer>

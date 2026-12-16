@@ -1,0 +1,4 @@
+{ "subsonic-response": { "status": "ok", "version": "1.16.1", "albumList2": { "album": [
+  { "id": "al-3", "name": "Discovery", "artist": "Daft Punk", "artistId": "ar-1", "coverArt": "al-3", "songCount": 14, "year": 2001 },
+  { "id": "al-9", "name": "Moon Safari", "artist": "Air", "artistId": "ar-2", "coverArt": "al-9", "songCount": 10, "year": 1998 }
+] } } }

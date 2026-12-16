@@ -1,0 +1,8 @@
+{ "MediaContainer": { "size": 4, "Metadata": [
+  { "ratingKey": "77", "type": "playlist", "title": "Été", "summary": "Pour la plage", "smart": false, "playlistType": "audio",
+    "thumb": "/library/metadata/77/thumb/1700000001", "composite": "/playlists/77/composite/1700000001", "leafCount": 18, "duration": 3600000 },
+  { "ratingKey": "78", "type": "playlist", "title": "Les mieux notés", "smart": true, "playlistType": "audio",
+    "composite": "/playlists/78/composite/1700000002", "leafCount": 52, "duration": 12000000 },
+  { "ratingKey": "79", "type": "playlist", "title": "Vide", "smart": true, "playlistType": "audio", "leafCount": 0 },
+  { "ratingKey": "80", "type": "playlist", "title": "Films", "smart": false, "playlistType": "video", "leafCount": 3 }
+] } }
