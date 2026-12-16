@@ -126,7 +126,14 @@ final class AppModel {
         let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let dir = base.appendingPathComponent("Larsen", isDirectory: true)
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        core = LarsenCore(dataDir: dir.path, secrets: KeychainStore())
+        let secrets = KeychainStore()
+        // Le trousseau survit à la désinstallation, pas les réglages : sur une installation neuve
+        // (aucun réglage), on efface les secrets orphelins d'une installation précédente.
+        let fresh = !UserDefaults.standard.bool(forKey: "larsen.installed")
+            && !fm.fileExists(atPath: dir.appendingPathComponent("config.json").path)
+        if fresh { secrets.deleteAll() }
+        UserDefaults.standard.set(true, forKey: "larsen.installed")
+        core = LarsenCore(dataDir: dir.path, secrets: secrets)
         ArtworkLoader.shared.core = core
         selectedLibraryID = UserDefaults.standard.string(forKey: "larsen.library")
         reload()
@@ -168,6 +175,20 @@ final class AppModel {
         core.removeSource(id: source.id)
         reload()
         toast(source.kind == .plex ? "Compte Plex déconnecté" : "Source « \(source.name) » retirée")
+    }
+
+    /// Déconnexion complète : toutes les sources (identifiants effacés du trousseau par le cœur),
+    /// l'index local, le cache des pochettes. Sans source, RootView revient à l'écran d'accueil.
+    func signOutAll() {
+        for s in core.sources() { core.removeSource(id: s.id) }
+        try? core.indexDelete()
+        URLCache.shared.removeAllCachedResponses()
+        ArtworkLoader.shared.purge()
+        selectedLibraryID = nil
+        UserDefaults.standard.removeObject(forKey: "larsen.library")
+        ratings = [:]
+        reload()
+        toast("Déconnecté")
     }
 
     func setLrclib(_ on: Bool) {

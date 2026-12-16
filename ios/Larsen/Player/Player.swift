@@ -147,6 +147,25 @@ final class Player {
         isPlaying ? pause() : resume()
     }
 
+    /// Arrête tout et vide la file (déconnexion des serveurs).
+    func stopAndClear() {
+        loadToken += 1
+        preloadToken += 1
+        engine.pause()
+        engine.removeAllItems()
+        queue = []
+        original = []
+        index = 0
+        preloaded = nil
+        artwork = nil
+        waveform = []
+        palette = .rest
+        savedMark = ""
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        let core = self.core
+        Task { await core.saveQueue(queue: SavedQueue(tracks: [], index: 0, position: 0, shuffle: false, repeatMode: repeatMode)) }
+    }
+
     func pause() {
         engine.pause()
         persist()

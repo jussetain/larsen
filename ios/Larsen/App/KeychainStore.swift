@@ -47,4 +47,12 @@ final class KeychainStore: SecretStore, @unchecked Sendable {
     func delete(key: String) {
         _ = SecItemDelete(query(key) as CFDictionary)
     }
+
+    /// Efface tous les secrets de Larsen (installation neuve).
+    func deleteAll() {
+        _ = SecItemDelete([
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+        ] as CFDictionary)
+    }
 }

@@ -47,6 +47,17 @@ final class ArtworkLoader {
         return cg.bytesPerRow * cg.height
     }
 
+    /// Oublie toutes les pochettes, en mémoire et sur disque (déconnexion).
+    func purge() {
+        for t in tasks.values { t.cancel() }
+        tasks = [:]
+        waiters = [:]
+        palettes = [:]
+        memory.removeAllObjects()
+        try? FileManager.default.removeItem(at: dir)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+
     func cached(_ key: String, size: Int) -> UIImage? {
         memory.object(forKey: Self.cacheKey(key, size) as NSString)
     }

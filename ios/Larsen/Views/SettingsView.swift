@@ -8,6 +8,7 @@ struct SettingsView: View {
     @Environment(Player.self) private var player
     @State private var addSheet: SourceSheet?
     @State private var pendingRemoval: SourceInfo?
+    @State private var confirmSignOut = false
     @AppStorage(AppearanceChoice.key) private var appearance = AppearanceChoice.system.rawValue
 
     var body: some View {
@@ -64,10 +65,15 @@ struct SettingsView: View {
                     } label: {
                         Label("Ajouter une source", systemImage: "plus")
                     }
+                    Button(role: .destructive) {
+                        confirmSignOut = true
+                    } label: {
+                        Label("Se déconnecter de tous les serveurs", systemImage: "rectangle.portrait.and.arrow.right")
+                    }
                 } header: {
                     Text("Sources")
                 } footer: {
-                    Text("Balaie une source vers la gauche pour la retirer. Les jetons et mots de passe restent dans le trousseau de l'iPhone.")
+                    Text("Balaie une source vers la gauche pour la retirer seule. Les jetons et mots de passe sont rangés dans le trousseau de l'iPhone.")
                 }
 
                 Section {
@@ -167,6 +173,14 @@ struct SettingsView: View {
                 case .subsonic: AddSubsonicView()
                 }
             }
+        }
+        .confirmationDialog("Se déconnecter de tous les serveurs ?", isPresented: $confirmSignOut, titleVisibility: .visible) {
+            Button("Se déconnecter", role: .destructive) {
+                player.stopAndClear()
+                model.signOutAll()
+            }
+        } message: {
+            Text("La lecture s'arrête, les identifiants sont effacés du trousseau et l'index local est supprimé. Rien n'est supprimé sur les serveurs.")
         }
         .confirmationDialog(
             pendingRemoval?.kind == .plex ? "Déconnecter le compte Plex ?" : "Retirer cette source ?",

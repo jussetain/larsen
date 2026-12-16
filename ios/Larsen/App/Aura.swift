@@ -533,21 +533,40 @@ struct LarsenMark: View {
     var palette: AuraPalette = .rest
     var size: CGFloat = 64
 
+    private static func hex(_ v: UInt32, _ a: Double = 1) -> Color {
+        Color(red: Double(v >> 16 & 0xff) / 255, green: Double(v >> 8 & 0xff) / 255, blue: Double(v & 0xff) / 255, opacity: a)
+    }
+
+    /// Le logo : la boule « Aura » (mêmes dégradés que l'icône de l'app, ui/logo.svg).
     var body: some View {
-        RoundedRectangle(cornerRadius: size * 0.31, style: .continuous)
-            .fill(AngularGradient(colors: [palette.c1, palette.c2, palette.c3, palette.c1], center: .center, angle: .degrees(200)))
-            .frame(width: size, height: size)
-            .mask {
-                ZStack {
-                    Rectangle()
-                    Circle()
-                        .frame(width: size * 0.34, height: size * 0.34)
-                        .blendMode(.destinationOut)
-                }
-                .compositingGroup()
-            }
-            .shadow(color: palette.c1.opacity(0.7), radius: size * 0.3, y: size * 0.12)
-            .accessibilityHidden(true)
+        let r = size / 2
+        ZStack {
+            Circle().fill(RadialGradient(stops: [
+                .init(color: Self.hex(0xffe0a0), location: 0),
+                .init(color: Self.hex(0xf2994a), location: 0.35),
+                .init(color: Self.hex(0xe0573a), location: 0.55),
+                .init(color: Self.hex(0x8a3df0), location: 0.78),
+                .init(color: Self.hex(0x4a1fa8), location: 1),
+            ], center: UnitPoint(x: 0.325, y: 0.3), startRadius: 0, endRadius: r * 1.75))
+            // ombre propre en bas à droite : le volume
+            Circle().fill(RadialGradient(stops: [
+                .init(color: Self.hex(0x0a0612, 0), location: 0.55),
+                .init(color: Self.hex(0x0a0612, 0.9), location: 1),
+            ], center: UnitPoint(x: 0.35, y: 0.325), startRadius: 0, endRadius: r * 1.45))
+            // reflet
+            Circle().fill(RadialGradient(colors: [.white.opacity(0.7), .white.opacity(0)],
+                                         center: UnitPoint(x: 0.31, y: 0.275), startRadius: 0, endRadius: r * 0.55))
+            // liseré violet côté bas-droite
+            Circle().fill(RadialGradient(stops: [
+                .init(color: Self.hex(0xb07cff, 0), location: 0.8),
+                .init(color: Self.hex(0xb07cff, 0.75), location: 1),
+            ], center: .center, startRadius: 0, endRadius: r))
+            .mask(LinearGradient(stops: [.init(color: .clear, location: 0.45), .init(color: .black, location: 1)],
+                                 startPoint: UnitPoint(x: 0.2, y: 0.2), endPoint: UnitPoint(x: 0.9, y: 0.9)))
+        }
+        .frame(width: size, height: size)
+        .shadow(color: Self.hex(0xe0573a, 0.55), radius: size * 0.22, y: size * 0.04)
+        .accessibilityHidden(true)
     }
 }
 
