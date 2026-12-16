@@ -1,0 +1,11 @@
+{ "MediaContainer": { "size": 2, "Metadata": [
+  { "ratingKey": "5000", "type": "track", "title": "One More Time", "grandparentTitle": "Daft Punk",
+    "grandparentRatingKey": "1000", "parentTitle": "Discovery", "parentRatingKey": "1001", "index": 1, "parentIndex": 1,
+    "duration": 320357, "userRating": 10, "parentThumb": "/library/metadata/1001/thumb/1700000000",
+    "Media": [ { "id": 7001, "duration": 320357, "bitrate": 1012, "audioChannels": 2, "audioCodec": "FLAC", "container": "flac",
+      "Part": [ { "id": 5001, "key": "/library/parts/5001/1700000000/file.flac", "duration": 320357, "size": 40000000 } ] } ] },
+  { "ratingKey": "5002", "type": "track", "title": "Too Long", "grandparentTitle": "Daft Punk", "originalTitle": "Daft Punk feat. Romanthony",
+    "grandparentRatingKey": "1000", "parentTitle": "Discovery", "parentRatingKey": "1001", "index": 14, "parentIndex": 1,
+    "duration": 600000, "thumb": "/library/metadata/1001/thumb/1700000000",
+    "Media": [ { "audioCodec": "mp3", "bitrate": 320, "Part": [ { "key": "/library/parts/5003/1700000000/file.mp3" } ] } ] }
+] } }

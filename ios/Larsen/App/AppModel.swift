@@ -1,0 +1,261 @@
+// État global de l'app : cœur Rust, sources, bibliothèques, réglages, notes modifiées et
+// messages éphémères (« toasts »).
+
+import Foundation
+import Observation
+import SwiftUI
+
+@MainActor
+@Observable
+final class AppModel {
+    let core: LarsenCore
+
+    private(set) var sources: [SourceInfo] = []
+    private(set) var libraries: [Library] = []
+    private(set) var selectedLibraryID: String?
+    private(set) var preferences = Preferences(lrclib: false, maxBitrate: 0)
+    private(set) var refreshing = false
+    /// Incrémenté au retour dans l'app après une absence : les écrans rechargent leurs données
+    /// (équivalent du temps réel du bureau, sans connexion permanente qui viderait la batterie).
+    private(set) var revision = 0
+    @ObservationIgnored private var backgroundedAt: Date?
+    /// Clé de rechargement des écrans : bibliothèque choisie + révision.
+    var libraryTaskID: String { "\(selectedLibraryID ?? "")#\(revision)" }
+
+    func didEnterBackground() { backgroundedAt = Date() }
+
+    // MARK: Bibliothèque commune (comme le bureau : recherche et mix sur plusieurs bibliothèques)
+
+    var commonEnabled = UserDefaults.standard.bool(forKey: "larsen.common") {
+        didSet { UserDefaults.standard.set(commonEnabled, forKey: "larsen.common") }
+    }
+    /// Bibliothèques décochées (toutes les autres participent, y compris les nouvelles).
+    var commonExcluded = Set(UserDefaults.standard.stringArray(forKey: "larsen.common.excluded") ?? []) {
+        didSet { UserDefaults.standard.set(Array(commonExcluded), forKey: "larsen.common.excluded") }
+    }
+    /// Bibliothèques interrogées ensemble, ou nil si le mode est coupé ou n'en réunit pas deux.
+    var commonLibraryIDs: [String]? {
+        guard commonEnabled else { return nil }
+        let ids = libraries.map(\.id).filter { !commonExcluded.contains($0) }
+        return ids.count >= 2 ? ids : nil
+    }
+
+    // MARK: Index local (bibliothèque commune)
+
+    /// Index local activé (Réglages › Bibliothèque commune) : « Toutes les bibliothèques ».
+    var indexEnabled = UserDefaults.standard.bool(forKey: "larsen.index") {
+        didSet {
+            UserDefaults.standard.set(indexEnabled, forKey: "larsen.index")
+            if indexEnabled && (indexStatus?.lastSync == nil) { startIndexSync() }
+        }
+    }
+    /// Mise à jour de l'index au lancement (si la dernière date de plus de 6 h).
+    var indexAuto = UserDefaults.standard.object(forKey: "larsen.index.auto") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(indexAuto, forKey: "larsen.index.auto") }
+    }
+    private(set) var indexStatus: IndexStatus?
+
+    /// Bibliothèques indexées : celles de la bibliothèque commune.
+    var indexLibraryIDs: [String] { libraries.map(\.id).filter { !commonExcluded.contains($0) } }
+    /// « Toutes les bibliothèques » disponible : mode commun et index activés, index rempli.
+    var indexReady: Bool { commonEnabled && indexEnabled && (indexStatus?.albums ?? 0) + (indexStatus?.tracks ?? 0) > 0 }
+
+    func refreshIndexStatus() { indexStatus = core.indexStatus() }
+
+    func startIndexSync() {
+        do {
+            try core.indexSync(libraryIds: indexLibraryIDs)
+        } catch {
+            toast(describe(error))
+        }
+        refreshIndexStatus()
+    }
+
+    /// Au lancement : index à jour si l'utilisateur l'a demandé.
+    private func autoSyncIndex() {
+        refreshIndexStatus()
+        guard commonEnabled, indexEnabled, indexAuto, indexStatus?.running == false else { return }
+        let last = indexStatus?.lastSync.map { Date(timeIntervalSince1970: TimeInterval($0)) } ?? .distantPast
+        if Date().timeIntervalSince(last) > 6 * 3600 { startIndexSync() }
+    }
+
+    // MARK: Lecture
+
+    /// Normalisation du volume (ReplayGain) : on atténue les titres trop forts.
+    var normalize = UserDefaults.standard.object(forKey: "larsen.normalize") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(normalize, forKey: "larsen.normalize") }
+    }
+
+    /// Compte Last.fm connecté (nom d'utilisateur), lu dans le cœur.
+    private(set) var lastfmUser: String?
+    func refreshLastfm() { lastfmUser = core.lastfmStatus() }
+
+    // MARK: Feuilles globales
+
+    /// « Ajouter à une playlist » demandé pour ces titres.
+    var playlistRequest: PlaylistRequest?
+    /// Infos techniques demandées pour ce titre.
+    var detailsTrack: Track?
+
+    /// Retour au premier plan : après plus de 2 minutes d'absence, on relit serveurs et écrans.
+    func didBecomeActive() {
+        guard let t = backgroundedAt else { return }
+        backgroundedAt = nil
+        guard Date().timeIntervalSince(t) > 120, hasSources else { return }
+        Task {
+            await refreshLibraries(quiet: true)
+            revision += 1
+        }
+    }
+    /// Message éphémère affiché en haut de l'écran.
+    private(set) var toastText: String?
+    /// Notes et « J'aime » modifiés pendant la session (uid → état), prioritaires sur les listes.
+    private(set) var ratings: [String: RatingState] = [:]
+
+    @ObservationIgnored private var toastTask: Task<Void, Never>?
+
+    var hasSources: Bool { !sources.isEmpty }
+    var hasPlex: Bool { sources.contains { $0.kind == .plex } }
+
+    var selectedLibrary: Library? {
+        libraries.first { $0.id == selectedLibraryID } ?? libraries.first
+    }
+
+    init() {
+        let fm = FileManager.default
+        let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let dir = base.appendingPathComponent("Larsen", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        core = LarsenCore(dataDir: dir.path, secrets: KeychainStore())
+        ArtworkLoader.shared.core = core
+        selectedLibraryID = UserDefaults.standard.string(forKey: "larsen.library")
+        reload()
+        if hasSources {
+            Task { await refreshLibraries(quiet: true) }
+        }
+    }
+
+    /// Relit l'état du cœur (sans réseau).
+    func reload() {
+        sources = core.sources()
+        libraries = core.libraries()
+        preferences = core.preferences()
+        refreshLastfm()
+        if !libraries.isEmpty { autoSyncIndex() }
+        if selectedLibraryID == nil || !libraries.contains(where: { $0.id == selectedLibraryID }) {
+            selectedLibraryID = libraries.first?.id
+        }
+    }
+
+    /// Redécouvre les serveurs Plex (adresses, partages) et leurs bibliothèques.
+    func refreshLibraries(quiet: Bool = false) async {
+        refreshing = true
+        defer { refreshing = false }
+        do {
+            _ = try await core.refreshLibraries()
+        } catch {
+            if !quiet { toast(describe(error)) }
+        }
+        reload()
+    }
+
+    func selectLibrary(id: String) {
+        selectedLibraryID = id
+        UserDefaults.standard.set(id, forKey: "larsen.library")
+    }
+
+    func removeSource(_ source: SourceInfo) {
+        core.removeSource(id: source.id)
+        reload()
+        toast(source.kind == .plex ? "Compte Plex déconnecté" : "Source « \(source.name) » retirée")
+    }
+
+    func setLrclib(_ on: Bool) {
+        core.setLrclib(enabled: on)
+        preferences = core.preferences()
+    }
+
+    func setMaxBitrate(_ kbps: UInt32) {
+        core.setMaxBitrate(kbps: kbps)
+        preferences = core.preferences()
+    }
+
+    func toast(_ text: String) {
+        toastText = text
+        AccessibilityNotification.Announcement(text).post()
+        toastTask?.cancel()
+        toastTask = Task {
+            try? await Task.sleep(for: .seconds(2.5))
+            if !Task.isCancelled { toastText = nil }
+        }
+    }
+
+    // MARK: - Notes et « J'aime »
+
+    func state(_ t: Track) -> RatingState { ratings[t.uid] ?? RatingState(rating: t.rating, liked: t.liked) }
+    func state(_ a: Album) -> RatingState { ratings[a.uid] ?? RatingState(rating: a.rating, liked: a.liked) }
+
+    /// Note relue sur le serveur (titre en cours).
+    func remember(_ uid: String, _ state: RatingState) { ratings[uid] = state }
+
+    func rate(_ t: Track, halves: Int) async {
+        await setRating(sourceId: t.sourceId, id: t.id, uid: t.uid, halves: halves, current: state(t))
+    }
+
+    func rate(_ a: Album, halves: Int) async {
+        await setRating(sourceId: a.sourceId, id: a.id, uid: a.uid, halves: halves, current: state(a))
+    }
+
+    func toggleLike(_ t: Track) async {
+        let s = state(t)
+        await setLiked(sourceId: t.sourceId, id: t.id, uid: t.uid, kind: .track, liked: !s.liked, current: s, title: t.title)
+    }
+
+    func toggleLike(_ a: Album) async {
+        let s = state(a)
+        await setLiked(sourceId: a.sourceId, id: a.id, uid: a.uid, kind: .album, liked: !s.liked, current: s, title: a.title)
+    }
+
+    private func setRating(sourceId: String, id: String, uid: String, halves: Int, current: RatingState) async {
+        let plex = isPlexSource(sourceId)
+        // Subsonic : étoiles entières seulement.
+        let wanted = max(0, min(10, plex ? halves : (halves + 1) / 2 * 2))
+        let h = UInt8(wanted)
+        ratings[uid] = RatingState(rating: h, liked: plex ? h >= 10 : current.liked)
+        do {
+            let saved = try await core.setRating(sourceId: sourceId, itemId: id, halves: h)
+            ratings[uid] = RatingState(rating: saved, liked: plex ? saved >= 10 : current.liked)
+        } catch {
+            ratings[uid] = current
+            toast("Note non enregistrée : \(describe(error))")
+        }
+    }
+
+    private func setLiked(sourceId: String, id: String, uid: String, kind: ItemKind, liked: Bool, current: RatingState, title: String) async {
+        // Plex : « J'aime » = 5 étoiles ; Subsonic : favori, indépendant de la note.
+        ratings[uid] = isPlexSource(sourceId)
+            ? RatingState(rating: liked ? 10 : 0, liked: liked)
+            : RatingState(rating: current.rating, liked: liked)
+        do {
+            try await core.setLiked(sourceId: sourceId, itemId: id, kind: kind, liked: liked)
+            toast(liked ? "« \(title) » : j'aime" : "« \(title) » : je n'aime plus")
+        } catch {
+            ratings[uid] = current
+            toast(describe(error))
+        }
+    }
+}
+
+func isPlexSource(_ sourceId: String) -> Bool { sourceId.hasPrefix("plex:") }
+
+/// Message lisible d'une erreur (les erreurs du cœur sont déjà en français).
+func describe(_ error: Error) -> String {
+    if let e = error as? CoreError { return e.description }
+    return error.localizedDescription
+}
+
+/// Titres à ajouter à une playlist (feuille de choix).
+struct PlaylistRequest: Identifiable {
+    let id = UUID()
+    let tracks: [Track]
+}

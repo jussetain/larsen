@@ -1,0 +1,236 @@
+// Racine : accueil de première connexion, ou onglets (Accueil, Bibliothèque, Recherche,
+// Réglages) avec le mini-lecteur au-dessus de la barre d'onglets et le lecteur plein écran.
+
+import SwiftUI
+
+struct RootView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(Player.self) private var player
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        Group {
+            if model.hasSources {
+                MainTabs()
+            } else {
+                OnboardingView()
+            }
+        }
+        .overlay(alignment: .top) {
+            if let text = model.toastText {
+                ToastView(text: text)
+                    .padding(.top, 8)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.spring(duration: 0.35), value: model.toastText)
+        .task { await player.restoreQueue() }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .background:
+                player.persist()
+                model.didEnterBackground()
+            case .active:
+                Task { await model.core.listensFlush() }
+                model.didBecomeActive()
+            default:
+                break
+            }
+        }
+    }
+}
+
+enum AppTab: Hashable {
+    case home, library, search, settings
+}
+
+struct MainTabs: View {
+    @State private var tab: AppTab = .home
+    @State private var showPlayer = false
+    @Namespace private var namespace
+
+    var body: some View {
+        TabView(selection: $tab) {
+            Tab("Accueil", systemImage: "house.fill", value: AppTab.home) {
+                NavigationStack { HomeView().larsenDestinations() }
+            }
+            Tab("Bibliothèque", systemImage: "square.stack.fill", value: AppTab.library) {
+                NavigationStack { LibraryView().larsenDestinations() }
+            }
+            Tab("Réglages", systemImage: "gearshape.fill", value: AppTab.settings) {
+                NavigationStack { SettingsView() }
+            }
+            Tab("Recherche", systemImage: "magnifyingglass", value: AppTab.search, role: .search) {
+                NavigationStack { SearchView().larsenDestinations() }
+            }
+        }
+        .modifier(MiniPlayerHost(namespace: namespace) { showPlayer = true })
+        // Lecteur ouvert : c'est lui qui présente ces feuilles (sinon elles le refermeraient).
+        .modifier(GlobalSheets(active: !showPlayer))
+        .sheet(isPresented: $showPlayer) {
+            NowPlayingView()
+                .presentationDragIndicator(.visible)
+                .navigationTransition(.zoom(sourceID: "mini-player", in: namespace))
+        }
+    }
+}
+
+/// Mini-lecteur : accessoire de la barre d'onglets (iOS 26, Liquid Glass), sinon posé au-dessus.
+struct MiniPlayerHost: ViewModifier {
+    let namespace: Namespace.ID
+    let open: () -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content
+                .tabBarMinimizeBehavior(.onScrollDown)
+                .tabViewBottomAccessory {
+                    MiniPlayerAccessory(open: open)
+                        .matchedTransitionSource(id: "mini-player", in: namespace)
+                }
+        } else {
+            content.overlay(alignment: .bottom) {
+                MiniPlayer(open: open)
+                    .frame(height: 56)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .matchedTransitionSource(id: "mini-player", in: namespace)
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 56)
+            }
+        }
+    }
+}
+
+/// Mini-lecteur dans l'accessoire de la barre d'onglets (iOS 26) : version compacte quand la
+/// barre se replie au défilement (le bouton « suivant » s'efface).
+@available(iOS 26.0, *)
+struct MiniPlayerAccessory: View {
+    @Environment(\.tabViewBottomAccessoryPlacement) private var placement
+    let open: () -> Void
+
+    var body: some View {
+        MiniPlayer(open: open, compact: placement == .inline)
+    }
+}
+
+/// Mini-lecteur : pochette, titre et artiste, lecture / pause entourée de l'anneau d'avancement,
+/// titre suivant. Pas de teinte par-dessus : le verre du système reste net.
+struct MiniPlayer: View {
+    @Environment(Player.self) private var player
+    @Environment(AppModel.self) private var model
+    let open: () -> Void
+    var compact = false
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ArtworkView(key: player.current?.artwork, size: 120, cornerRadius: 8, placeholder: "waveform")
+                .frame(width: compact ? 30 : 40, height: compact ? 30 : 40)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(player.current?.title ?? "Rien en lecture")
+                    .font(.aura(.subheadline, .heavy))
+                    .foregroundStyle(Color.auraText)
+                    .lineLimit(1)
+                if !compact {
+                    Text(player.current?.artist ?? "Mélange toute ta bibliothèque")
+                        .font(.aura(.caption, .semibold))
+                        .foregroundStyle(player.current == nil ? Color.auraFaint : Color.auraMuted)
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(player.current == nil ? [] : .isButton)
+            .accessibilityHint(player.current == nil ? "" : "Ouvre le lecteur")
+            if player.current == nil {
+                if let lib = model.selectedLibrary {
+                    Button {
+                        Task { await player.shuffleLibrary(lib) }
+                    } label: {
+                        Image(systemName: "shuffle")
+                            .font(.body.weight(.semibold))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Lecture aléatoire de la bibliothèque")
+                }
+            } else {
+                Button {
+                    player.togglePlayPause()
+                } label: {
+                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 15, weight: .bold))
+                        .contentTransition(.symbolEffect(.replace))
+                        .frame(width: 34, height: 34)
+                        .overlay { ProgressRing(color: player.palette.accent) }
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(player.isPlaying ? "Pause" : "Lecture")
+                if !compact {
+                    Button {
+                        player.next()
+                    } label: {
+                        Image(systemName: "forward.fill")
+                            .font(.body.weight(.semibold))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Titre suivant")
+                }
+            }
+        }
+        .buttonStyle(AuraPressStyle(scale: 0.85))
+        .foregroundStyle(Color.auraText)
+        .padding(.leading, compact ? 8 : 10)
+        .padding(.trailing, 4)
+        .frame(maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if player.current != nil { open() }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityAction(named: "Ouvrir le lecteur") { open() }
+    }
+}
+
+/// Anneau d'avancement autour du bouton lecture du mini-lecteur.
+private struct ProgressRing: View {
+    @Environment(Player.self) private var player
+    var color: Color
+
+    var body: some View {
+        let k = player.duration > 0 ? min(1, max(0, player.position / player.duration)) : 0
+        ZStack {
+            Circle().stroke(Color.auraTrack, lineWidth: 2.5)
+            Circle()
+                .trim(from: 0, to: k)
+                .stroke(color, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .animation(.linear(duration: 0.5), value: k)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// Feuilles ouvertes depuis n'importe quel menu : ajout à une playlist, infos techniques.
+struct GlobalSheets: ViewModifier {
+    @Environment(AppModel.self) private var model
+    var active = true
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(item: Binding(get: { active ? model.playlistRequest : nil }, set: { model.playlistRequest = $0 })) { r in
+                PlaylistPickerSheet(request: r)
+            }
+            .sheet(item: Binding(get: { active ? model.detailsTrack.map(DetailsRequest.init) : nil },
+                                 set: { model.detailsTrack = $0?.track })) { r in
+                TrackDetailsSheet(track: r.track)
+            }
+    }
+}
+
+private struct DetailsRequest: Identifiable {
+    let track: Track
+    var id: String { track.uid }
+}

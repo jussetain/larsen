@@ -1,0 +1,5 @@
+{ "subsonic-response": { "status": "ok", "version": "1.16.1", "searchResult3": {
+  "artist": [ { "id": "ar-1", "name": "Daft Punk", "albumCount": 5 } ],
+  "album": [ { "id": "al-3", "name": "Discovery", "artist": "Daft Punk", "coverArt": "al-3" } ],
+  "song": [ { "id": "tr-1", "title": "One More Time", "artist": "Daft Punk", "album": "Discovery", "duration": 320 } ]
+} } }

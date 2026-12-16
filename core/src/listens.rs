@@ -1,0 +1,88 @@
+//! Historique d'écoute : envoi des écoutes à un service compatible avec l'API de gregoarr
+//! (`POST {url}/api/music/plays`, en-tête `X-Api-Key`). Optionnel, désactivé par défaut.
+//!
+//! Repris de src/listens.rs. L'adresse est dans config.json ; la clé d'API, jamais écrite sur
+//! disque, est dans le trousseau (`SecretStore`). Les écoutes sont mises en file
+//! (listens-queue.json) puis envoyées par lots ; si le service est injoignable, la file est
+//! gardée et renvoyée plus tard (le service dédoublonne : renvoyer une écoute est sans risque).
+
+use crate::model::Listen;
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::time::Duration;
+
+pub const PLAYER: &str = "Larsen";
+pub const BATCH: usize = 1000;
+/// Au-delà, les plus anciennes écoutes en attente sont abandonnées.
+pub const MAX_QUEUE: usize = 20_000;
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Cfg {
+    pub enabled: bool,
+    pub url: String,
+    pub last_ok: u64,
+    pub last_error: String,
+    pub sent_total: u64,
+}
+
+pub fn norm_url(u: &str) -> String {
+    let u = u.trim().trim_end_matches('/');
+    let u = u.strip_suffix("/api/music/plays").unwrap_or(u);
+    if u.is_empty() || u.contains("://") {
+        u.to_string()
+    } else {
+        format!("http://{u}")
+    }
+}
+
+/// Corps de la requête : { player, plays: [{ at, artist, title, album?, duration?, listened }] }.
+pub fn body(plays: &[Listen]) -> Value {
+    json!({ "player": PLAYER, "plays": plays })
+}
+
+/// Écoute à garder ? (un simple passage de moins de 3 s n'est pas une écoute)
+pub fn worth(l: &Listen) -> bool {
+    l.listened >= 3 && !l.artist.trim().is_empty() && !l.title.trim().is_empty()
+}
+
+pub async fn post(http: &Client, url: &str, key: &str, plays: &[Listen]) -> Result<Value, String> {
+    let base = norm_url(url);
+    if base.is_empty() {
+        return Err("Saisis l'adresse du service.".into());
+    }
+    let r = http
+        .post(format!("{base}/api/music/plays"))
+        .header("X-Api-Key", key)
+        .json(&body(plays))
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|e| format!("Service injoignable : {e}"))?;
+    match r.status().as_u16() {
+        200..=299 => Ok(r.json::<Value>().await.unwrap_or_else(|_| json!({}))),
+        401 | 403 => Err("Clé d'API refusée.".into()),
+        400 => Err(format!("Requête refusée : {}", r.text().await.unwrap_or_default())),
+        s => Err(format!("Le service a répondu {s}.")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn urls_and_body() {
+        assert_eq!(norm_url("192.168.1.2:9797/"), "http://192.168.1.2:9797");
+        assert_eq!(norm_url("https://music.example.org/api/music/plays"), "https://music.example.org");
+        assert_eq!(norm_url("  "), "");
+        let l = Listen { at: "2026-12-16T10:00:00Z".into(), artist: "Air".into(), title: "La femme d'argent".into(), album: None, duration: Some(430), listened: 120 };
+        let b = body(std::slice::from_ref(&l));
+        assert_eq!(b["player"], "Larsen");
+        assert_eq!(b["plays"][0]["listened"], 120);
+        assert!(b["plays"][0].get("album").is_none(), "album absent : pas de null envoyé");
+        assert!(worth(&l));
+        assert!(!worth(&Listen { listened: 2, ..l }));
+    }
+}

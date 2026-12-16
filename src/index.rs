@@ -22,6 +22,7 @@
 use crate::App;
 use futures::future::join_all;
 use reqwest::Method;
+use larsen_index::{init, link_sources, upsert, Shape};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -70,42 +71,6 @@ fn path(h: &AppHandle) -> Result<PathBuf, String> {
     Ok(h.path().app_data_dir().map_err(|e| e.to_string())?.join(FILE))
 }
 
-/// Clé de tri : minuscules, sans accents courants.
-fn fold(s: &str) -> String {
-    s.chars()
-        .flat_map(|c| c.to_lowercase())
-        .map(|c| match c {
-            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' => 'a',
-            'ç' | 'č' => 'c',
-            'è' | 'é' | 'ê' | 'ë' | 'ē' => 'e',
-            'ì' | 'í' | 'î' | 'ï' => 'i',
-            'ñ' => 'n',
-            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' => 'o',
-            'ù' | 'ú' | 'û' | 'ü' | 'ū' => 'u',
-            'ý' | 'ÿ' => 'y',
-            'œ' => 'o',
-            'æ' => 'a',
-            other => other,
-        })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-fn letter(sort_key: &str) -> String {
-    match sort_key.chars().next() {
-        Some(c) if c.is_ascii_lowercase() => c.to_ascii_uppercase().to_string(),
-        _ => "#".into(),
-    }
-}
-fn plex_guid(v: &Value) -> Option<String> {
-    v["guid"].as_str().filter(|g| g.starts_with("plex://")).map(str::to_string)
-}
-/// Identifiant MusicBrainz : Guid[] de Plex (includeGuids=1) ou guid « mbid://… » des sources Subsonic.
-fn mbid(v: &Value) -> Option<String> {
-    let from = |g: &str| g.strip_prefix("mbid://").map(str::to_string).filter(|m| !m.is_empty());
-    v["Guid"].as_array().and_then(|a| a.iter().find_map(|g| g["id"].as_str().and_then(from))).or_else(|| v["guid"].as_str().and_then(from))
-}
 fn s(v: &Value, k: &str) -> String {
     match &v[k] {
         Value::String(x) => x.clone(),
@@ -119,41 +84,6 @@ fn n(v: &Value, k: &str) -> i64 {
         Value::String(x) => x.parse().unwrap_or(0),
         _ => 0,
     }
-}
-
-const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
-CREATE TABLE IF NOT EXISTS servers(machine_id TEXT PRIMARY KEY, name TEXT);
-CREATE TABLE IF NOT EXISTS libraries(id TEXT PRIMARY KEY, machine_id TEXT, key TEXT, title TEXT, synced_at INTEGER, error TEXT);
-CREATE TABLE IF NOT EXISTS artists(lib TEXT, rk TEXT, machine_id TEXT, guid TEXT, title TEXT, title_sort TEXT, sort_key TEXT, letter TEXT,
-  thumb TEXT, added_at INTEGER, updated_at INTEGER, dkey TEXT, gen INTEGER, mbid TEXT, tkey TEXT, PRIMARY KEY(lib, rk));
-CREATE TABLE IF NOT EXISTS albums(lib TEXT, rk TEXT, machine_id TEXT, guid TEXT, title TEXT, title_sort TEXT, sort_key TEXT, letter TEXT,
-  parent_rk TEXT, parent_title TEXT, artist_sort TEXT, year INTEGER, leaf_count INTEGER, thumb TEXT, added_at INTEGER, updated_at INTEGER,
-  dkey TEXT, gen INTEGER, mbid TEXT, tkey TEXT, PRIMARY KEY(lib, rk));
-CREATE TABLE IF NOT EXISTS tracks(lib TEXT, rk TEXT, machine_id TEXT, guid TEXT, title TEXT, sort_key TEXT, parent_rk TEXT, parent_title TEXT,
-  gp_rk TEXT, gp_title TEXT, duration INTEGER, idx INTEGER, thumb TEXT, part_key TEXT, codec TEXT, bitrate INTEGER,
-  added_at INTEGER, updated_at INTEGER, dkey TEXT, gen INTEGER, mbid TEXT, tkey TEXT, PRIMARY KEY(lib, rk));
-";
-/// Index créés après la migration (colonnes mbid / tkey ajoutées aux index existants).
-const SCHEMA_IDX: &str = "
-CREATE INDEX IF NOT EXISTS albums_sort ON albums(sort_key);
-CREATE INDEX IF NOT EXISTS albums_dkey ON albums(dkey);
-CREATE INDEX IF NOT EXISTS artists_sort ON artists(sort_key);
-CREATE INDEX IF NOT EXISTS artists_dkey ON artists(dkey);
-CREATE INDEX IF NOT EXISTS albums_tkey ON albums(tkey);
-CREATE INDEX IF NOT EXISTS artists_tkey ON artists(tkey);
-CREATE INDEX IF NOT EXISTS tracks_tkey ON tracks(tkey);
-";
-
-/// Crée les tables, ajoute les colonnes des versions récentes à un index plus ancien.
-fn init(c: &Connection) -> rusqlite::Result<()> {
-    c.execute_batch(SCHEMA)?;
-    for t in ["artists", "albums", "tracks"] {
-        for col in ["mbid", "tkey"] {
-            let _ = c.execute(&format!("ALTER TABLE {t} ADD COLUMN {col} TEXT"), []); // déjà là : erreur ignorée
-        }
-    }
-    c.execute_batch(SCHEMA_IDX)
 }
 
 impl Index {
@@ -197,84 +127,6 @@ const KINDS: [Kind; 3] = [
     Kind { ty: 9, table: "albums", phase: "albums" },
     Kind { ty: 10, table: "tracks", phase: "titres" },
 ];
-
-fn upsert(c: &Connection, table: &str, lib: &str, mid: &str, gen: i64, list: &[Value]) -> rusqlite::Result<()> {
-    let tx = c.unchecked_transaction()?;
-    for v in list {
-        let rk = s(v, "ratingKey");
-        if rk.is_empty() {
-            continue;
-        }
-        let title = s(v, "title");
-        let ts = { let t = s(v, "titleSort"); if t.is_empty() { title.clone() } else { t } };
-        let sk = fold(&ts);
-        let guid = s(v, "guid");
-        let mb = mbid(v);
-        // Clé de dédoublonnage : GUID Plex, sinon MusicBrainz, sinon le texte normalisé (tkey).
-        let key = |tk: &str| plex_guid(v).or_else(|| mb.as_ref().map(|m| format!("mb:{m}"))).unwrap_or_else(|| format!("t:{tk}"));
-        match table {
-            "artists" => {
-                let tk = fold(&title);
-                tx.execute(
-                    "INSERT OR REPLACE INTO artists(lib, rk, machine_id, guid, title, title_sort, sort_key, letter, thumb, added_at, updated_at, dkey, gen, mbid, tkey)
-                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
-                    params![lib, rk, mid, guid, title, ts, sk, letter(&sk), s(v, "thumb"), n(v, "addedAt"), n(v, "updatedAt"), key(&tk), gen, mb, tk],
-                )?;
-            }
-            "albums" => {
-                let pt = s(v, "parentTitle");
-                let tk = format!("{}|{}", fold(&pt), fold(&title));
-                tx.execute(
-                    "INSERT OR REPLACE INTO albums(lib, rk, machine_id, guid, title, title_sort, sort_key, letter, parent_rk, parent_title, artist_sort, year,
-                       leaf_count, thumb, added_at, updated_at, dkey, gen, mbid, tkey)
-                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
-                    params![lib, rk, mid, guid, title, ts, sk, letter(&sk), s(v, "parentRatingKey"), pt, fold(&pt), n(v, "year"),
-                        n(v, "leafCount"), s(v, "thumb"), n(v, "addedAt"), n(v, "updatedAt"), key(&tk), gen, mb, tk],
-                )?;
-            }
-            _ => {
-                let gp = s(v, "grandparentTitle");
-                let tk = format!("{}|{}|{}", fold(&gp), fold(&s(v, "parentTitle")), fold(&title));
-                let m = &v["Media"][0];
-                tx.execute(
-                    "INSERT OR REPLACE INTO tracks(lib, rk, machine_id, guid, title, sort_key, parent_rk, parent_title, gp_rk, gp_title, duration, idx,
-                       thumb, part_key, codec, bitrate, added_at, updated_at, dkey, gen, mbid, tkey)
-                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)",
-                    params![lib, rk, mid, guid, title, sk, s(v, "parentRatingKey"), s(v, "parentTitle"), s(v, "grandparentRatingKey"), gp,
-                        n(v, "duration"), n(v, "index"), s(v, "parentThumb"), s(&m["Part"][0], "key"), s(m, "audioCodec"), n(m, "bitrate"),
-                        n(v, "addedAt"), n(v, "updatedAt"), key(&tk), gen, mb, tk],
-                )?;
-            }
-        }
-    }
-    tx.commit()
-}
-
-/// Rapproche les éléments des sources Subsonic de ceux de Plex (qui gardent leur GUID Plex) :
-/// même identifiant MusicBrainz, sinon même texte normalisé sans identifiants MusicBrainz
-/// contradictoires (titres : ± 2 s). L'élément Subsonic prend alors la clé de l'élément Plex.
-fn link_sources(c: &Connection) -> rusqlite::Result<()> {
-    for t in ["artists", "albums", "tracks"] {
-        let dur = if t == "tracks" { format!("AND abs(p.duration - {t}.duration) <= 2000") } else { String::new() };
-        let by_mb = format!("SELECT p.dkey FROM {t} p WHERE p.machine_id NOT LIKE 'ss-%' AND p.mbid = {t}.mbid LIMIT 1");
-        c.execute(
-            &format!("UPDATE {t} SET dkey = ({by_mb}) WHERE machine_id LIKE 'ss-%' AND COALESCE(mbid,'') <> '' AND EXISTS ({by_mb})"),
-            [],
-        )?;
-        let by_text = format!(
-            "SELECT p.dkey FROM {t} p WHERE p.machine_id NOT LIKE 'ss-%' AND p.tkey = {t}.tkey \
-             AND NOT (COALESCE(p.mbid,'') <> '' AND COALESCE({t}.mbid,'') <> '' AND p.mbid <> {t}.mbid) {dur} LIMIT 1"
-        );
-        c.execute(
-            &format!(
-                "UPDATE {t} SET dkey = ({by_text}) WHERE machine_id LIKE 'ss-%' \
-                 AND dkey NOT IN (SELECT dkey FROM {t} WHERE machine_id NOT LIKE 'ss-%') AND EXISTS ({by_text})"
-            ),
-            [],
-        )?;
-    }
-    Ok(())
-}
 
 fn emit(h: &AppHandle, ix: &Index) {
     let p = ix.progress.lock().unwrap().clone();
@@ -601,97 +453,12 @@ pub fn index_query(kind: String, sort: String, start: i64, size: i64, libs: Vec<
     if !enabled(&app) {
         return Err("L'index local est désactivé.".into());
     }
-    let libs = serde_json::to_string(&libs).unwrap_or_else(|_| "[]".into());
-    ix.read(&h, |c| query_db(c, &kind, &sort, start, size, &libs))
-}
-
-fn query_db(c: &Connection, kind: &str, sort: &str, start: i64, size: i64, libs: &str) -> rusqlite::Result<Value> {
-    if kind == "tracks" {
-        return query_tracks(c, sort, start, size, libs);
-    }
-    let albums = kind == "albums";
-    let table = if albums { "albums" } else { "artists" };
-    let order = match (albums, sort) {
-        (true, "artist.titleSort,album.titleSort") => "ask, sk",
-        (true, "year:desc") => "yr DESC, sk",
-        (_, "addedAt:desc") => "ad DESC, sk",
-        _ => "sk",
-    };
-    let alt = if albums {
-        "json_object('srv',machine_id,'lib',lib,'ratingKey',rk,'guid',guid,'title',title,'titleSort',title_sort,'parentTitle',parent_title,'parentRatingKey',parent_rk,'year',year,'leafCount',leaf_count,'thumb',thumb,'addedAt',added_at)"
-    } else {
-        "json_object('srv',machine_id,'lib',lib,'ratingKey',rk,'guid',guid,'title',title,'titleSort',title_sort,'thumb',thumb,'addedAt',added_at)"
-    };
-    let extra = if albums { ", MIN(artist_sort) ask, MAX(year) yr" } else { "" };
-    let w = "lib IN (SELECT value FROM json_each(?1))";
-    let total: i64 = c.query_row(&format!("SELECT COUNT(DISTINCT dkey) FROM {table} WHERE {w}"), params![libs], |r| r.get(0))?;
-    let sql = format!("SELECT json_group_array({alt}), MIN(sort_key) sk, MAX(added_at) ad{extra} FROM {table} WHERE {w} GROUP BY dkey ORDER BY {order} LIMIT ?2 OFFSET ?3");
-    let mut st = c.prepare(&sql)?;
-    let items: Vec<Value> = st
-        .query_map(params![libs, size, start], |r| r.get::<_, String>(0))?
-        .filter_map(Result::ok)
-        .map(|j| serde_json::from_str(&j).unwrap_or(Value::Null))
-        .collect();
-    let mut letters = Vec::new();
-    if order == "sk" {
-        let mut st = c.prepare(&format!("SELECT l, COUNT(*) FROM (SELECT MIN(letter) l, MIN(sort_key) sk FROM {table} WHERE {w} GROUP BY dkey) GROUP BY l ORDER BY MIN(sk)"))?;
-        letters = st.query_map(params![libs], |r| Ok(json!({ "l": r.get::<_, String>(0)?, "n": r.get::<_, i64>(1)? })))?.filter_map(Result::ok).collect();
-    }
-    Ok(json!({ "total": total, "items": items, "letters": letters }))
-}
-
-/// Page fusionnée de titres (dédoublonnés par GUID). Tris : titre, artiste, album, durée,
-/// date d'ajout (chacun inversable avec « :desc ») et « random » pour la lecture aléatoire.
-fn query_tracks(c: &Connection, sort: &str, start: i64, size: i64, libs: &str) -> rusqlite::Result<Value> {
-    let first = sort.split(',').next().unwrap_or("");
-    let desc = first.ends_with(":desc");
-    let key = first.trim_end_matches(":desc");
-    let dir = if desc { "DESC" } else { "ASC" };
-    let order = match key {
-        "random" => "random()".to_string(),
-        "artist.titleSort" => format!("ark {dir}, alk {dir}, ix, sk"),
-        "album.titleSort" => format!("alk {dir}, ix, sk"),
-        "duration" => format!("dur {dir}, sk"),
-        "addedAt" => format!("ad {dir}, sk"),
-        _ => format!("sk {dir}"),
-    };
-    let alt = "json_object('srv',machine_id,'lib',lib,'ratingKey',rk,'guid',guid,'title',title,'parentRatingKey',parent_rk,'parentTitle',parent_title,\
-        'grandparentRatingKey',gp_rk,'grandparentTitle',gp_title,'duration',duration,'index',idx,'parentThumb',thumb,'partKey',part_key,'codec',codec,'bitrate',bitrate,'addedAt',added_at)";
-    let w = "lib IN (SELECT value FROM json_each(?1))";
-    let total: i64 = c.query_row(&format!("SELECT COUNT(DISTINCT dkey) FROM tracks WHERE {w}"), params![libs], |r| r.get(0))?;
-    let sql = format!(
-        "SELECT json_group_array({alt}), MIN(sort_key) sk, MAX(added_at) ad, MIN(lower(gp_title)) ark, MIN(lower(parent_title)) alk, MIN(idx) ix, MAX(duration) dur \
-         FROM tracks WHERE {w} GROUP BY dkey ORDER BY {order} LIMIT ?2 OFFSET ?3"
-    );
-    let mut st = c.prepare(&sql)?;
-    let items: Vec<Value> = st
-        .query_map(params![libs, size, start], |r| r.get::<_, String>(0))?
-        .filter_map(Result::ok)
-        .map(|j| serde_json::from_str(&j).unwrap_or(Value::Null))
-        .collect();
-    Ok(json!({ "total": total, "items": items, "letters": [] }))
+    ix.read(&h, |c| larsen_index::query(c, &kind, &sort, start, size, &libs, Shape::Plex))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn merge_and_query() {
-        let c = Connection::open_in_memory().unwrap();
-        init(&c).unwrap();
-        let a = |rk: &str, guid: &str, t: &str| json!({ "ratingKey": rk, "guid": guid, "title": t, "parentTitle": "Daft Punk", "year": 2001, "addedAt": 5 });
-        upsert(&c, "albums", "abc/3", "abc", 1, &[a("1", "plex://album/x", "Discovery"), a("2", "local://2", "Électrique")]).unwrap();
-        upsert(&c, "albums", "lea/7", "lea", 1, &[a("9", "plex://album/x", "Discovery"), a("8", "local://8", "Zéro")]).unwrap();
-        let v = query_db(&c, "albums", "titleSort", 0, 50, r#"["abc/3","lea/7"]"#).unwrap();
-        assert_eq!(v["total"], 3);
-        assert_eq!(v["items"][0][0]["title"], "Discovery");
-        assert_eq!(v["items"][0].as_array().unwrap().len(), 2);
-        assert_eq!(v["items"][1][0]["title"], "Électrique");
-        assert_eq!(v["letters"][1]["l"], "E");
-        let only = query_db(&c, "albums", "titleSort", 0, 50, r#"["lea/7"]"#).unwrap();
-        assert_eq!(only["total"], 2);
-    }
-
     /// Plex + Subsonic : rapprochement par MusicBrainz, sinon par texte (pas si les MBID diffèrent).
     #[test]
     fn merge_subsonic() {
@@ -714,7 +481,7 @@ mod tests {
         upsert(&c, "albums", "ss-x/all", "ss-x", 1, &[ss("al-1", "Discovery (Remaster)", Some("mb-disc")), ss("al-2", "Homework", Some("mb-home")),
             ss("al-3", "Alive", Some("mb-alive-2007")), ss("al-4", "Random Access Memories", None)]).unwrap();
         link_sources(&c).unwrap();
-        let v = query_db(&c, "albums", "titleSort", 0, 50, r#"["abc/3","ss-x/all"]"#).unwrap();
+        let v = larsen_index::query(&c, "albums", "titleSort", 0, 50, &["abc/3".into(), "ss-x/all".into()], Shape::Plex).unwrap();
         assert_eq!(v["total"], 5, "{v}");
         let group = |t: &str| v["items"].as_array().unwrap().iter().find(|g| g.as_array().unwrap().iter().any(|x| x["title"] == t)).unwrap().as_array().unwrap().len();
         assert_eq!(group("Discovery"), 2);
@@ -727,7 +494,7 @@ mod tests {
         let st = |id: &str, d: i64| song_to_plex(&json!({ "id": id, "title": "One More Time", "album": "Discovery", "artist": "Daft Punk", "duration": d }), "ss-x");
         upsert(&c, "tracks", "ss-x/all", "ss-x", 1, &[st("t1", 321), st("t2", 330)]).unwrap();
         link_sources(&c).unwrap();
-        let t = query_db(&c, "tracks", "titleSort", 0, 50, r#"["abc/3","ss-x/all"]"#).unwrap();
+        let t = larsen_index::query(&c, "tracks", "titleSort", 0, 50, &["abc/3".into(), "ss-x/all".into()], Shape::Plex).unwrap();
         assert_eq!(t["total"], 2, "{t}");
     }
 
@@ -739,7 +506,7 @@ mod tests {
         let p = std::env::temp_dir().join("onde-index-size-test.sqlite");
         let _ = std::fs::remove_file(&p);
         let c = Connection::open(&p).unwrap();
-        c.execute_batch(SCHEMA).unwrap();
+        init(&c).unwrap();
         let ar: Vec<Value> = (0..174).map(|i| json!({ "ratingKey": i.to_string(), "guid": format!("plex://artist/{i}"), "title": format!("Artiste numéro {i}"), "thumb": format!("/library/metadata/{i}/thumb/1700000000"), "addedAt": 1700000000 })).collect();
         let al: Vec<Value> = (0..1480).map(|i| json!({ "ratingKey": (20000 + i).to_string(), "guid": format!("plex://album/5d07bbfc403c6402904a{i:04}"), "title": format!("Un titre d'album {i}"), "parentTitle": format!("Artiste numéro {}", i % 174), "parentRatingKey": (i % 174).to_string(), "year": 1999, "leafCount": 9, "thumb": format!("/library/metadata/{}/thumb/1700000000", 20000 + i), "addedAt": 1700000000 })).collect();
         let tr: Vec<Value> = (0..12113).map(|i| json!({ "ratingKey": (2000000 + i).to_string(), "guid": format!("plex://track/5d07bbfc403c6402904b{i:05}"), "title": format!("Titre {i}"), "parentTitle": "Un titre d'album", "grandparentTitle": "Artiste", "parentRatingKey": "20000", "grandparentRatingKey": "1", "duration": 215000, "index": 3, "parentThumb": "/library/metadata/20000/thumb/1700000000", "Media": [{ "audioCodec": "flac", "bitrate": 950, "Part": [{ "key": format!("/library/parts/{i}/1700000000/file.flac") }] }] })).collect();

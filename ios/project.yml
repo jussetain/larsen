@@ -1,0 +1,47 @@
+# Projet Xcode de l'app iOS native Larsen (SwiftUI), généré par XcodeGen :
+#   ios/scripts/build-core.sh   (cœur Rust → LarsenCore.xcframework + liaisons Swift UniFFI)
+#   cd ios && xcodegen generate
+# Le projet généré (Larsen.xcodeproj), le XCFramework et les liaisons ne sont pas versionnés.
+name: Larsen
+options:
+  bundleIdPrefix: com.jussetain
+  deploymentTarget:
+    iOS: "18.0"
+  developmentLanguage: fr
+  createIntermediateGroups: true
+settings:
+  base:
+    # Remplacés en CI : version de tauri.conf.json et numéro d'exécution du workflow.
+    MARKETING_VERSION: "0.4.1"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+targets:
+  Larsen:
+    type: application
+    platform: iOS
+    sources:
+      - path: Larsen
+      # Liaisons Swift générées par uniffi-bindgen (ios/scripts/build-core.sh).
+      - path: Generated
+    dependencies:
+      # Cœur Rust (bibliothèque statique iPhone + simulateur arm64), non embarqué.
+      - framework: Frameworks/LarsenCore.xcframework
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.jussetain.larsen
+        PRODUCT_NAME: Larsen
+        INFOPLIST_FILE: Support/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        CODE_SIGN_STYLE: Automatic
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
+        # Le cœur Rust n'est compilé que pour arm64 (iPhone et simulateur des Mac Apple Silicon).
+        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
+    scheme: {}

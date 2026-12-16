@@ -4,6 +4,15 @@ version = "0.4.3"
 description = "Larsen — un lecteur de musique Plex, beau et rapide"
 edition = "2021"
 
+# Espace de travail : l'application de bureau (ce paquet, Tauri) et le cœur partagé de l'app
+# iOS native (core/, crate `larsen-core`, sans Tauri, exposé à Swift par UniFFI).
+# `cargo build` à la racine ne compile que le bureau ; `cargo test --workspace` teste les deux.
+# Le plugin Tauri native-audio (iOS de l'ancienne app WebView) reste hors de l'espace de travail.
+[workspace]
+members = [".", "core", "index"]
+exclude = ["plugins/native-audio"]
+resolver = "2"
+
 # Tout le code est dans la bibliothèque (src/lib.rs). Le binaire de bureau (src/main.rs) l'appelle ;
 # l'application iOS (projet Xcode de `tauri ios init`) lie la bibliothèque statique (staticlib).
 # (Pas de cdylib : utile seulement pour Android, et lourd à lier pour Windows avec MinGW.)
@@ -30,6 +39,7 @@ tauri-plugin-notification = "2"
 md5 = "0.8"
 # Index local optionnel de la bibliothèque commune (src/index.rs)
 rusqlite = { version = "0.32", features = ["bundled"] }
+larsen-index = { path = "index" }
 # Jams : liens larsen://jam/… (schéma dans tauri.conf.json) relayés à l'instance déjà ouverte (src/jam.rs)
 tauri-plugin-deep-link = "2"
 

@@ -1,0 +1,336 @@
+//! Modèles typés partagés avec Swift (enregistrements UniFFI).
+//!
+//! Identifiants :
+//! - source : « plex:<machineId> » pour un serveur Plex (le sien ou celui d'un ami),
+//!   « ss-xxxxxxxxxx » pour une source Subsonic / OpenSubsonic ;
+//! - bibliothèque : « plex:<machineId>/<clé de section> », ou l'identifiant de la source Subsonic ;
+//! - élément (titre, album, artiste, playlist) : `ratingKey` Plex ou identifiant Subsonic,
+//!   toujours accompagné de son `source_id`.
+//!
+//! Les pochettes sont des clés opaques (« source|chemin ») : l'URL complète, jeton compris,
+//! n'est construite que côté Rust (voir `LarsenCore::artwork`).
+
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+pub enum SourceKind {
+    Plex,
+    Subsonic,
+}
+
+/// Une source configurée (le compte Plex, ou une source Subsonic).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SourceInfo {
+    /// « plex » pour le compte Plex, sinon l'identifiant de la source Subsonic.
+    pub id: String,
+    pub kind: SourceKind,
+    pub name: String,
+    /// Détail affiché : serveurs Plex joints, ou adresse et utilisateur Subsonic.
+    pub detail: String,
+}
+
+/// Bibliothèque musicale parcourable (section Plex, y compris partagée, ou source Subsonic).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct Library {
+    pub id: String,
+    pub source_id: String,
+    pub kind: SourceKind,
+    pub title: String,
+    /// Serveur Plex (« Serveur de Marie ») ou nom de la source Subsonic.
+    pub server_name: String,
+    /// Serveur à soi (Plex) ; toujours vrai pour Subsonic.
+    pub owned: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct Track {
+    /// Identifiant unique toutes sources confondues (« source|id »).
+    pub uid: String,
+    pub source_id: String,
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub album_id: Option<String>,
+    pub artist_id: Option<String>,
+    pub duration_ms: u64,
+    pub track_number: u32,
+    pub disc_number: u32,
+    pub artwork: Option<String>,
+    /// Note en demi-étoiles, 0–10 (Plex : 0–10 natif ; Subsonic : étoiles entières, donc paire).
+    pub rating: u8,
+    /// Plex : note de 5 étoiles ; Subsonic : favori (star).
+    pub liked: bool,
+    /// Plex : clé du fichier (/library/parts/…) pour la lecture directe.
+    pub part_key: Option<String>,
+    /// Codec du fichier (« flac », « mp3 », « aac »…), vide si inconnu.
+    pub codec: String,
+    pub bitrate: u32,
+    /// GUID Plex (« plex://track/… »), identique d'un serveur à l'autre (dédoublonnage).
+    #[serde(default)]
+    #[uniffi(default)]
+    pub guid: Option<String>,
+    /// Identifiant MusicBrainz (Plex : Guid « mbid:// » ; OpenSubsonic : musicBrainzId).
+    #[serde(default)]
+    #[uniffi(default)]
+    pub mbid: Option<String>,
+    /// ReplayGain du titre et de l'album, en dB (Plex : analyse de volume ; OpenSubsonic : replayGain).
+    #[serde(default)]
+    #[uniffi(default)]
+    pub gain_db: Option<f32>,
+    #[serde(default)]
+    #[uniffi(default)]
+    pub album_gain_db: Option<f32>,
+    /// Position dans une playlist : playlistItemID Plex, index (base 0) Subsonic.
+    #[serde(default)]
+    #[uniffi(default)]
+    pub playlist_item_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct Album {
+    pub uid: String,
+    pub source_id: String,
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub artist_id: Option<String>,
+    pub year: u32,
+    pub track_count: u32,
+    pub artwork: Option<String>,
+    pub rating: u8,
+    pub liked: bool,
+    /// « album », « ep », « single », « compilation », « live », « appearance » ; vide si inconnu.
+    #[serde(default)]
+    #[uniffi(default)]
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct Artist {
+    pub uid: String,
+    pub source_id: String,
+    pub id: String,
+    pub name: String,
+    pub artwork: Option<String>,
+    pub album_count: u32,
+    pub liked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct Playlist {
+    pub uid: String,
+    pub source_id: String,
+    pub id: String,
+    pub title: String,
+    /// Description (Plex « summary », Subsonic « comment »).
+    pub summary: String,
+    pub track_count: u32,
+    pub duration_ms: u64,
+    /// Image personnalisée de la playlist, sinon la mosaïque générée par le serveur.
+    pub artwork: Option<String>,
+    pub smart: bool,
+}
+
+/// Rangée de l'accueil (« Ajoutés récemment », « Écoutés récemment »…).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Shelf {
+    pub id: String,
+    pub title: String,
+    pub albums: Vec<Album>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, uniffi::Record)]
+pub struct SearchResults {
+    pub artists: Vec<Artist>,
+    pub albums: Vec<Album>,
+    pub tracks: Vec<Track>,
+}
+
+/// Tris des albums (ceux de la vue Albums du bureau, library.js).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum AlbumSort {
+    Title,
+    Artist,
+    RecentlyAdded,
+    Year,
+    RecentlyPlayed,
+    MostPlayed,
+    Rating,
+    Random,
+}
+
+/// Tris de la vue Titres.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum TrackSort {
+    Title,
+    Artist,
+    Album,
+    RecentlyAdded,
+    RecentlyPlayed,
+    MostPlayed,
+    /// Popularité (Plex : ratingCount, fourni par Last.fm).
+    Popularity,
+    Rating,
+    Random,
+}
+
+/// Filtres de la vue Albums (genre / décennie : `id` d'un [`Tag`]).
+#[derive(Debug, Clone, PartialEq, Default, uniffi::Record)]
+pub struct AlbumFilter {
+    #[uniffi(default)]
+    pub genre: Option<String>,
+    #[uniffi(default)]
+    pub decade: Option<String>,
+    #[uniffi(default)]
+    pub unplayed: bool,
+    #[uniffi(default)]
+    pub rated: bool,
+}
+
+/// Valeur de filtre (genre, décennie) : `id` à repasser au cœur, `title` à afficher.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Tag {
+    pub id: String,
+    pub title: String,
+}
+
+/// Infos techniques d'un titre (fenêtre « Informations »). Tout est facultatif.
+#[derive(Debug, Clone, PartialEq, Default, uniffi::Record)]
+pub struct TrackDetails {
+    pub codec: Option<String>,
+    pub container: Option<String>,
+    /// kbit/s
+    pub bitrate: Option<u32>,
+    /// Hz
+    pub sample_rate: Option<u32>,
+    pub bit_depth: Option<u32>,
+    pub channels: Option<u32>,
+    pub channel_layout: Option<String>,
+    pub size_bytes: Option<u64>,
+    pub gain_db: Option<f32>,
+    pub album_gain_db: Option<f32>,
+    pub peak: Option<f32>,
+    pub loudness_lufs: Option<f32>,
+    pub play_count: Option<u32>,
+    /// Format des paroles du serveur (« LRC », « TXT »…).
+    pub lyrics: Option<String>,
+}
+
+/// Autorisation Last.fm en cours : ouvrir `url`, puis appeler `lastfm_finish(token)`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LastfmAuth {
+    pub token: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum ItemKind {
+    Track,
+    Album,
+    Artist,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum PlaybackState {
+    Playing,
+    Paused,
+    Stopped,
+}
+
+/// Note et « J'aime » à jour d'un élément.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct RatingState {
+    pub rating: u8,
+    pub liked: bool,
+}
+
+/// Flux prêt pour AVPlayer : URL complète (identifiants compris) et en-têtes HTTP.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct StreamInfo {
+    pub url: String,
+    pub headers: HashMap<String, String>,
+    /// Vrai si le serveur transcode (HLS Plex, MP3 Subsonic).
+    pub transcoded: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct LyricLine {
+    /// Début de la ligne en secondes (paroles synchronisées), sinon absent.
+    pub time: Option<f64>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Lyrics {
+    pub synced: bool,
+    pub lines: Vec<LyricLine>,
+    /// « Plex », « Subsonic » ou « LRCLIB ».
+    pub provider: String,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PlexPin {
+    pub id: u64,
+    pub code: String,
+    /// Page plex.tv d'autorisation (ASWebAuthenticationSession), qui renvoie vers larsen://plex-auth.
+    pub auth_url: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, uniffi::Enum)]
+pub enum RepeatMode {
+    #[default]
+    Off,
+    All,
+    One,
+}
+
+/// Dernière file d'attente, reprise au lancement.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct SavedQueue {
+    pub tracks: Vec<Track>,
+    pub index: u32,
+    pub position: f64,
+    pub shuffle: bool,
+    pub repeat_mode: RepeatMode,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Preferences {
+    /// Paroles de secours LRCLIB (désactivé par défaut).
+    pub lrclib: bool,
+    /// Débit maximal en kbit/s ; 0 = fichier original.
+    pub max_bitrate: u32,
+}
+
+/// Une écoute, au format de l'API gregoarr.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct Listen {
+    /// Début de l'écoute, ISO 8601.
+    pub at: String,
+    pub artist: String,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub album: Option<String>,
+    /// Durée du morceau en secondes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration: Option<u32>,
+    /// Secondes réellement écoutées.
+    pub listened: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ListensStatus {
+    pub enabled: bool,
+    pub url: String,
+    pub has_key: bool,
+    pub pending: u32,
+    pub last_ok: u64,
+    pub last_error: String,
+    pub sent_total: u64,
+}
+
+pub(crate) fn uid(source: &str, id: &str) -> String {
+    format!("{source}|{id}")
+}

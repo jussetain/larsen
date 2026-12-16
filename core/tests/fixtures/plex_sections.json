@@ -1,0 +1,5 @@
+{ "MediaContainer": { "size": 3, "Directory": [
+  { "key": "1", "type": "movie", "title": "Films" },
+  { "key": "3", "type": "artist", "title": "Musique", "agent": "tv.plex.agents.music" },
+  { "key": "4", "type": "photo", "title": "Photos" }
+] } }

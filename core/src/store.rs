@@ -1,0 +1,149 @@
+//! Persistance : réglages (config.json, sans aucun secret), file d'attente reprise au lancement
+//! (queue.json), écoutes en attente (listens-queue.json) — tous dans le dossier de données de
+//! l'app — et secrets (jetons Plex, mots de passe Subsonic, clé d'API gregoarr) dans le
+//! stockage sécurisé fourni par l'app (Keychain iOS), via le rappel [`SecretStore`].
+
+use crate::model::Library;
+use crate::{listens, plex, subsonic};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+/// Stockage sécurisé des secrets, implémenté côté Swift (Keychain, `kSecClassGenericPassword`).
+///
+/// Pourquoi un rappel plutôt que la crate `keyring` : l'app choisit elle-même la classe de
+/// protection (accessible après le premier déverrouillage, pour la lecture en arrière-plan
+/// écran verrouillé), le cœur reste testable sous Windows / Linux avec un stockage en mémoire,
+/// et aucune dépendance propre à une plateforme n'entre dans le cœur.
+#[uniffi::export(foreign)]
+pub trait SecretStore: Send + Sync {
+    /// Valeur enregistrée sous `key`, ou None.
+    fn get(&self, key: String) -> Option<String>;
+    /// Enregistre (ou remplace) la valeur ; faux si le stockage a échoué.
+    fn set(&self, key: String, value: String) -> bool;
+    /// Supprime la valeur (sans erreur si elle n'existe pas).
+    fn delete(&self, key: String);
+}
+
+pub const KEY_PLEX_ACCOUNT: &str = "plex.account";
+pub const KEY_LISTENS: &str = "listens.gregoarr";
+pub fn key_plex_server(machine: &str) -> String {
+    format!("plex.server.{machine}")
+}
+pub fn key_subsonic(id: &str) -> String {
+    format!("subsonic.{id}")
+}
+
+/// Accès aux secrets avec un cache mémoire (un seul aller-retour au Keychain par secret).
+pub struct Secrets {
+    store: Arc<dyn SecretStore>,
+    cache: Mutex<HashMap<String, Option<String>>>,
+}
+
+impl Secrets {
+    pub fn new(store: Arc<dyn SecretStore>) -> Self {
+        Self { store, cache: Mutex::new(HashMap::new()) }
+    }
+    pub fn get(&self, key: &str) -> Option<String> {
+        if let Some(v) = self.cache.lock().unwrap().get(key) {
+            return v.clone();
+        }
+        let v = self.store.get(key.to_string()).filter(|v| !v.is_empty());
+        self.cache.lock().unwrap().insert(key.to_string(), v.clone());
+        v
+    }
+    pub fn set(&self, key: &str, value: &str) -> Result<(), String> {
+        if !self.store.set(key.to_string(), value.to_string()) {
+            return Err("Impossible d'enregistrer le secret dans le trousseau.".into());
+        }
+        self.cache.lock().unwrap().insert(key.to_string(), Some(value.to_string()));
+        Ok(())
+    }
+    pub fn delete(&self, key: &str) {
+        self.store.delete(key.to_string());
+        self.cache.lock().unwrap().insert(key.to_string(), None);
+    }
+}
+
+/// Réglages persistés (config.json). Aucun secret ici.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// Identifiant client Plex (X-Plex-Client-Identifier), tiré au premier lancement.
+    pub client_id: String,
+    /// Compte plex.tv connecté (jeton dans le trousseau).
+    pub plex_signed_in: bool,
+    /// Serveurs Plex joints (le sien et ceux des amis).
+    pub plex_servers: Vec<plex::Server>,
+    /// Bibliothèques musicales Plex de ces serveurs.
+    pub plex_libraries: Vec<Library>,
+    pub subsonic: Vec<subsonic::SubCfg>,
+    /// Paroles de secours LRCLIB (désactivé par défaut).
+    pub lrclib: bool,
+    /// Débit maximal (kbit/s), 0 = original.
+    pub max_bitrate: u32,
+    pub listens: listens::Cfg,
+    /// Nom d'utilisateur Last.fm connecté (clé, secret et session : dans le trousseau).
+    pub lastfm_user: String,
+}
+
+pub fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok())
+}
+
+/// Écriture atomique (fichier temporaire puis renommage) : pas de fichier à moitié écrit.
+pub fn write_json<T: Serialize>(path: &Path, value: &T) {
+    let Ok(data) = serde_json::to_vec(value) else { return };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp: PathBuf = path.with_extension("tmp");
+    if std::fs::write(&tmp, data).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    /// Stockage en mémoire pour les tests (le Keychain n'existe que sur iOS).
+    #[derive(Default)]
+    pub struct MemStore(pub Mutex<HashMap<String, String>>);
+    impl SecretStore for MemStore {
+        fn get(&self, key: String) -> Option<String> {
+            self.0.lock().unwrap().get(&key).cloned()
+        }
+        fn set(&self, key: String, value: String) -> bool {
+            self.0.lock().unwrap().insert(key, value);
+            true
+        }
+        fn delete(&self, key: String) {
+            self.0.lock().unwrap().remove(&key);
+        }
+    }
+
+    #[test]
+    fn secrets_cache() {
+        let mem = Arc::new(MemStore::default());
+        let s = Secrets::new(mem.clone());
+        assert_eq!(s.get("a"), None);
+        s.set("a", "1").unwrap();
+        assert_eq!(s.get("a").as_deref(), Some("1"));
+        assert_eq!(mem.get("a".into()).as_deref(), Some("1"));
+        s.delete("a");
+        assert_eq!(s.get("a"), None);
+        assert!(mem.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn config_has_no_secret() {
+        let c = Config { client_id: "cid".into(), plex_signed_in: true, ..Default::default() };
+        let j = serde_json::to_string(&c).unwrap();
+        assert!(!j.contains("token") && !j.contains("password"));
+        let back: Config = serde_json::from_str(r#"{"client_id":"x","inconnu":1}"#).unwrap();
+        assert_eq!(back.client_id, "x");
+        assert_eq!(back.max_bitrate, 0);
+    }
+}
