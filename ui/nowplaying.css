@@ -50,7 +50,8 @@ body.mini .pb-cover { border-radius: 12px; }
 body.mini .pb-meta { grid-area: meta; align-self: center; }
 body.mini .rt-like { grid-area: rate; }
 body.mini .pb-right { grid-area: tools; position: static; display: flex; gap: 0; }
-body.mini .pb-right > :not(.btn-mini):not(.btn-mute) { display: none; }
+body.mini .pb-right > :not(.btn-mini):not(.btn-mute):not(.vol) { display: none; }
+body.mini .pb-right .vol { width: 64px; margin: 0 4px 0 0; }
 body.mini .ctl.on::after { display: none; }
 body.mini .controls { grid-area: ctrl; justify-content: center; gap: 2px; }
 body.mini .player .play-btn { width: 36px; height: 36px; margin: 0 6px; }

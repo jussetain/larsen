@@ -825,13 +825,16 @@ let muted = false;
 function setVolume(v, save = true) {
   volume = clamp(v, 0, 1);
   audio.volume = muted ? 0 : volume * volume;
-  $('.vol').style.setProperty('--v', volume);
+  // plusieurs barres (barre du bas, plein écran) : toutes reflètent le même réglage
+  $$('.vol').forEach((v) => v.style.setProperty('--v', volume));
   const ic = muted || volume === 0 ? I.mute : volume < 0.5 ? I.volumeLow : I.volume;
-  $('.btn-mute').innerHTML = ic;
+  $$('.btn-mute').forEach((b) => { b.innerHTML = ic; });
   if (save) localStorage.setItem('onde.vol', volume);
 }
-bindSlider($('.vol'), { onInput: (f) => { muted = false; setVolume(f); } });
-$('.vol').addEventListener('wheel', (e) => { e.preventDefault(); muted = false; setVolume(volume - Math.sign(e.deltaY) * 0.05); }, { passive: false });
+$$('.vol').forEach((el) => {
+  bindSlider(el, { onInput: (f) => { muted = false; setVolume(f); } });
+  el.addEventListener('wheel', (e) => { e.preventDefault(); muted = false; setVolume(volume - Math.sign(e.deltaY) * 0.05); }, { passive: false });
+});
 setVolume(volume, false);
 
 /* Mise à jour de l'UI */

@@ -292,6 +292,7 @@ html.ios .rp-val { font-size: 14px; }
 html.ios .np-info .seekrow { width: 100%; margin-top: 14px; }
 html.ios .np-info .seek.wave { height: 44px; }
 html.ios .np .controls { width: 100%; justify-content: space-between; gap: 0; margin-top: 12px; }
+html.ios .np-volrow { display: none; } /* volume : boutons physiques du téléphone */
 html.ios .np .ctl { width: 52px; height: 52px; }
 html.ios .np .ctl:hover { transform: none; }
 html.ios .np .play-btn { width: 72px; height: 72px; margin: 0; }

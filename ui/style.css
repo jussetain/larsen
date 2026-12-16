@@ -393,6 +393,9 @@ body.paused .np-art, body.paused .np-art::before { animation-play-state: paused;
 .np .slider .fill { background: #fff; box-shadow: 0 0 16px rgba(255,255,255,.45); }
 .np .seek.wave .track, .np .seek.wave:hover .track { background: linear-gradient(90deg, #fff 0 calc(var(--v) * 100%), rgba(255,255,255,.26) calc(var(--v) * 100%)); filter: drop-shadow(0 0 8px rgba(255,255,255,.25)); }
 .np .slider .track { background: rgba(255,255,255,.16); }
+/* Volume du plein écran : discret, sous les contrôles, centré */
+.np-volrow { display: flex; align-items: center; justify-content: center; gap: 6px; margin-top: 14px; width: min(52vh, 34vw, 520px); color: rgba(255,255,255,.7); }
+.np-volrow .vol { width: 140px; flex: none; margin: 0; }
 .np .controls { margin-top: 18px; gap: 14px; width: min(52vh, 34vw, 520px); justify-content: center; }
 .np .play-btn { width: 68px; height: 68px; }
 .np .play-btn svg { width: 26px; height: 26px; }
