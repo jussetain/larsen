@@ -44,7 +44,7 @@ struct AlbumView: View {
             }
         }
         .listStyle(.plain)
-        .auraScreen(player.palette, tint: tint)
+        .auraScreen(tint: tint)
         .overlay {
             if tracks.isEmpty && loading {
                 ProgressView()
@@ -219,7 +219,7 @@ struct PlaylistView: View {
             }
         }
         .listStyle(.plain)
-        .auraScreen(player.palette, tint: tint)
+        .auraScreen(tint: tint)
         .overlay {
             if tracks.isEmpty && loading {
                 ProgressView()
@@ -332,7 +332,7 @@ struct ArtistView: View {
             }
             .padding(.vertical)
         }
-        .auraScreen(player.palette, tint: tint)
+        .auraScreen(tint: tint)
         .overlay {
             if albums.isEmpty && top.isEmpty && loading {
                 ProgressView()

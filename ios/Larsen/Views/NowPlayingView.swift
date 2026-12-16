@@ -103,6 +103,7 @@ struct NowPlayingView: View {
             AuraSeekBar(
                 value: min(shown, total) / total,
                 color: player.palette.accent,
+                shape: player.waveform,
                 onScrub: { scrub = $0 * total },
                 onCommit: {
                     if let s = scrub { player.seek(to: s) }
@@ -235,28 +236,38 @@ struct AirPlayButton: UIViewRepresentable {
     }
 }
 
-/// Barre de progression « Aura » : fine piste, remplissage d'accent lumineux, qui s'épaissit
-/// sous le doigt (ressort). Réglable par VoiceOver (± 5 %).
+/// Barre de progression « Aura » en forme d'onde, comme le bureau : la vraie forme sonore du
+/// titre (analyse Plex), ou des barres régulières sans analyse (Subsonic) ; partie écoutée en
+/// accent lumineux. Elle grandit sous le doigt (ressort). Réglable par VoiceOver (± 5 %).
 struct AuraSeekBar: View {
     var value: Double
     var color: Color
+    var shape: [Float] = []
     var onScrub: (Double) -> Void
     var onCommit: () -> Void
     @GestureState private var dragging = false
+
+    private static let bars = 90
 
     var body: some View {
         GeometryReader { geo in
             let w = geo.size.width
             let k = min(1, max(0, value))
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.2))
-                Capsule()
-                    .fill(color)
-                    .frame(width: max(dragging ? 10 : 4, w * k))
-                    .shadow(color: color.opacity(0.7), radius: dragging ? 10 : 5)
+            Canvas { ctx, size in
+                let n = Self.bars
+                let step = size.width / CGFloat(n)
+                let barW = max(1.5, step * 0.58)
+                for i in 0..<n {
+                    let h = shape.isEmpty ? 0.3 : CGFloat(shape[min(shape.count - 1, i * shape.count / n)])
+                    let bh = max(3, h * size.height)
+                    let rect = CGRect(x: CGFloat(i) * step, y: (size.height - bh) / 2, width: barW, height: bh)
+                    let played = (CGFloat(i) + 0.5) / CGFloat(n) <= k
+                    ctx.fill(Path(roundedRect: rect, cornerRadius: barW / 2), with: .color(played ? color : Color.white.opacity(0.24)))
+                }
             }
-            .frame(height: dragging ? 10 : 4)
-            .frame(maxHeight: .infinity)
+            .shadow(color: color.opacity(0.55), radius: 6)
+            .scaleEffect(y: dragging ? 1.35 : 1)
+            .frame(width: w)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
@@ -264,9 +275,10 @@ struct AuraSeekBar: View {
                     .onChanged { g in onScrub(min(1, max(0, g.location.x / w))) }
                     .onEnded { _ in onCommit() }
             )
-            .animation(.spring(response: 0.3, dampingFraction: 0.6), value: dragging)
+            .animation(.spring(response: 0.3, dampingFraction: 0.55), value: dragging)
+            .animation(.easeOut(duration: 0.4), value: shape)
         }
-        .frame(height: 28)
+        .frame(height: 34)
         .accessibilityElement()
         .accessibilityAdjustableAction { dir in
             switch dir {

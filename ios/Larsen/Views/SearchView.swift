@@ -15,22 +15,28 @@ struct SearchView: View {
     var body: some View {
         List {
             if !results.artists.isEmpty {
-                Section("Artistes") {
+                Section {
                     ForEach(results.artists, id: \.uid) { a in
                         NavigationLink(value: a) { ArtistRow(artist: a) }
+                            .auraRow()
                     }
+                } header: {
+                    SearchHeader(title: "Artistes")
                 }
             }
             if !results.albums.isEmpty {
-                Section("Albums") {
+                Section {
                     ForEach(results.albums, id: \.uid) { al in
                         NavigationLink(value: al) { AlbumRow(album: al) }
                             .contextMenu { AlbumMenuItems(album: al) }
+                            .auraRow()
                     }
+                } header: {
+                    SearchHeader(title: "Albums")
                 }
             }
             if !results.tracks.isEmpty {
-                Section("Titres") {
+                Section {
                     ForEach(Array(results.tracks.enumerated()), id: \.offset) { i, t in
                         Button {
                             player.play(results.tracks, startAt: i)
@@ -38,7 +44,10 @@ struct SearchView: View {
                             TrackRow(track: t)
                         }
                         .trackActions(t)
+                        .auraRow()
                     }
+                } header: {
+                    SearchHeader(title: "Titres")
                 }
             }
         }
@@ -59,7 +68,7 @@ struct SearchView: View {
                 ContentUnavailableView.search(text: q)
             }
         }
-        .auraScreen(player.palette)
+        .auraScreen()
         .navigationTitle("Recherche")
         .searchable(text: $query, prompt: "Artistes, albums, titres")
         .autocorrectionDisabled()
@@ -88,5 +97,17 @@ struct SearchView: View {
             results = SearchResults(artists: [], albums: [], tracks: [])
             errorText = describe(error)
         }
+    }
+}
+
+/// En-tête de section de la recherche : kicker d'accent.
+private struct SearchHeader: View {
+    @Environment(Player.self) private var player
+    let title: String
+
+    var body: some View {
+        Text(title)
+            .auraKicker(player.palette.accent)
+            .accessibilityAddTraits(.isHeader)
     }
 }

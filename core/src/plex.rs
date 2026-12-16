@@ -6,7 +6,7 @@
 //! compte plex.tv ne part jamais vers un serveur, et le jeton d'un serveur ne part que vers lui.
 
 use crate::model::*;
-use crate::util::{arr, enc, n, opt, s, truthy, u32_of};
+use crate::util::{arr, enc, f, n, opt, s, truthy, u32_of};
 use futures::future::join_all;
 use reqwest::{Client, Method, RequestBuilder};
 use serde::{Deserialize, Serialize};
@@ -414,6 +414,37 @@ pub fn lyric_stream_key(v: &Value) -> Option<String> {
     opt(pick, "key").or_else(|| opt(pick, "id").map(|id| format!("/library/streams/{id}")))
 }
 
+/// Identifiant du flux audio (streamType 2) d'un titre (/library/metadata/{id}).
+pub fn audio_stream_id(v: &Value) -> Option<String> {
+    let m = items(v).first()?;
+    arr(m, "Media")
+        .iter()
+        .flat_map(|media| arr(media, "Part"))
+        .flat_map(|part| arr(part, "Stream"))
+        .find(|st| n(st, "streamType") == 2)
+        .and_then(|st| opt(st, "id"))
+        .filter(|id| id.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Forme sonore d'un titre pour la barre de progression, comme ui/wave.js : niveaux (dB) que le
+/// serveur calcule pendant son analyse sonore (/library/streams/{id}/levels), réduits à `bars`
+/// hauteurs de 0,1 à 1. Vide sans analyse : on n'invente pas de forme.
+pub fn wave_shape(v: &Value, bars: usize) -> Vec<f32> {
+    let levels: Vec<f64> = arr(&v["MediaContainer"], "Level").iter().map(|l| f(l, "v")).collect();
+    if levels.is_empty() || bars == 0 {
+        return Vec::new();
+    }
+    (0..bars)
+        .map(|i| {
+            let a = i * levels.len() / bars;
+            let b = ((i + 1) * levels.len() / bars).max(a + 1).min(levels.len());
+            let m = levels[a.min(levels.len() - 1)..b].iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            // dB (~ -60…0) → hauteur 0,1…1, avec une courbe douce
+            (((m + 60.0) / 60.0).max(0.0).powf(1.6)).clamp(0.1, 1.0) as f32
+        })
+        .collect()
+}
+
 /* ───────────────────────── URLs ───────────────────────── */
 
 /// Pochette redimensionnée par le serveur (photo transcoder), jeton compris.
@@ -612,6 +643,18 @@ mod tests {
         assert!(auth_url("cid", "CODE").contains("forwardUrl=larsen%3A%2F%2Fplex-auth"));
         assert_eq!(pin_token(&serde_json::json!({ "authToken": "x" })).as_deref(), Some("x"));
         assert_eq!(pin_token(&serde_json::json!({ "authToken": null })), None);
+    }
+
+    #[test]
+    fn wave() {
+        assert_eq!(audio_stream_id(&fixture("plex_track_meta.json")).as_deref(), Some("8001"));
+        let lv = serde_json::json!({ "MediaContainer": { "Level": [{ "v": -60.0 }, { "v": "-30" }, { "v": 0 }, { "v": -12.5 }] } });
+        let w = wave_shape(&lv, 2);
+        assert_eq!(w.len(), 2);
+        assert!((w[0] - ((30.0f64 / 60.0).powf(1.6)) as f32).abs() < 1e-6, "max de la 1re moitié : -30 dB");
+        assert_eq!(w[1], 1.0, "0 dB : pleine hauteur");
+        assert_eq!(wave_shape(&lv, 8).len(), 8, "plus de barres que de niveaux");
+        assert!(wave_shape(&serde_json::json!({}), 10).is_empty(), "sans analyse : rien");
     }
 
     #[test]

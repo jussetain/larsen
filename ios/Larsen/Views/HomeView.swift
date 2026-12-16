@@ -78,7 +78,7 @@ struct HomeView: View {
             .padding(.top, 4)
             .padding(.bottom, 24)
         }
-        .auraScreen(player.palette)
+        .auraScreen()
         .overlay {
             if model.selectedLibrary == nil {
                 ContentUnavailableView(

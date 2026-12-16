@@ -227,37 +227,57 @@ struct AuraBackground: View {
     var palette: AuraPalette
     /// Intensité des halos : 1 dans les pages, plus dans le lecteur plein écran.
     var intensity: Double = 1
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                Color.auraBG
+                // La taille arrive parfois nulle au premier passage : les halos (et leur dérive,
+                // une animation infinie figée sur ses valeurs de départ) n'apparaissent qu'avec
+                // une vraie taille, et repartent de zéro si elle change (rotation).
+                if geo.size.width > 0 && geo.size.height > 0 {
+                    AuraHalos(size: geo.size, palette: palette, intensity: intensity)
+                        .id("\(Int(geo.size.width))x\(Int(geo.size.height))")
+                }
+                AuraGrain()
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Les trois halos et le vignettage, pour une taille donnée.
+private struct AuraHalos: View {
+    let size: CGSize
+    var palette: AuraPalette
+    var intensity: Double
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var drift = false
 
     var body: some View {
-        GeometryReader { geo in
-            let w = geo.size.width, h = geo.size.height
-            ZStack {
-                Color.auraBG
-                halo(palette.c1, opacity: 0.36, diameter: w * 1.45)
-                    .offset(x: -w * 0.42 + (drift ? w * 0.22 : 0), y: -h * 0.42 + (drift ? h * 0.08 : 0))
-                    .scaleEffect(drift ? 1.15 : 1)
-                    .animation(motion(28), value: drift)
-                halo(palette.c2, opacity: 0.30, diameter: w * 1.25)
-                    .offset(x: w * 0.45 - (drift ? w * 0.26 : 0), y: -h * 0.02 - (drift ? h * 0.06 : 0))
-                    .scaleEffect(drift ? 0.9 : 1)
-                    .animation(motion(33), value: drift)
-                halo(palette.c3, opacity: 0.16, diameter: w * 1.0)
-                    .offset(x: w * 0.12 + (drift ? w * 0.2 : 0), y: h * 0.48 - (drift ? h * 0.08 : 0))
-                    .scaleEffect(drift ? 1.2 : 1)
-                    .animation(motion(24), value: drift)
-                RadialGradient(colors: [.clear, Color.auraBG.opacity(0.6)], center: UnitPoint(x: 0.5, y: 0.3),
-                               startRadius: 0, endRadius: max(w, h) * 0.78)
-                AuraGrain()
-            }
-            .frame(width: w, height: h)
-            .clipped()
+        let w = size.width, h = size.height
+        ZStack {
+            halo(palette.c1, opacity: 0.36, diameter: w * 1.45)
+                .offset(x: -w * 0.42 + (drift ? w * 0.22 : 0), y: -h * 0.42 + (drift ? h * 0.08 : 0))
+                .scaleEffect(drift ? 1.15 : 1)
+                .animation(motion(28), value: drift)
+            halo(palette.c2, opacity: 0.30, diameter: w * 1.25)
+                .offset(x: w * 0.45 - (drift ? w * 0.26 : 0), y: -h * 0.02 - (drift ? h * 0.06 : 0))
+                .scaleEffect(drift ? 0.9 : 1)
+                .animation(motion(33), value: drift)
+            halo(palette.c3, opacity: 0.16, diameter: w * 1.0)
+                .offset(x: w * 0.12 + (drift ? w * 0.2 : 0), y: h * 0.48 - (drift ? h * 0.08 : 0))
+                .scaleEffect(drift ? 1.2 : 1)
+                .animation(motion(24), value: drift)
+            RadialGradient(colors: [.clear, Color.auraBG.opacity(0.6)], center: UnitPoint(x: 0.5, y: 0.3),
+                           startRadius: 0, endRadius: max(w, h) * 0.78)
         }
-        .ignoresSafeArea()
+        .frame(width: w, height: h)
         .animation(.easeInOut(duration: 1.4), value: palette)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
         .onAppear { if !reduceMotion { drift = true } }
     }
 
@@ -321,17 +341,38 @@ struct AuraPageTint: View {
     }
 }
 
-extension View {
-    /// Écran « Aura » : fond animé de la palette en cours, listes et défilements transparents.
-    func auraScreen(_ palette: AuraPalette, tint: AuraPalette? = nil) -> some View {
-        scrollContentBackground(.hidden)
+/// Écran « Aura » : fond animé de la palette du titre en cours, listes et défilements transparents.
+private struct AuraScreen: ViewModifier {
+    @Environment(Player.self) private var player
+    var tint: AuraPalette?
+
+    func body(content: Content) -> some View {
+        content
+            .scrollContentBackground(.hidden)
             .background {
                 ZStack {
-                    AuraBackground(palette: palette)
+                    AuraBackground(palette: player.palette)
                     if let tint { AuraPageTint(palette: tint) }
                 }
             }
             .toolbarBackground(.hidden, for: .navigationBar)
+    }
+}
+
+extension View {
+    /// Écran « Aura » ; `tint` : teinte radiale de la page (pochette de l'album, de l'artiste…).
+    func auraScreen(tint: AuraPalette? = nil) -> some View {
+        modifier(AuraScreen(tint: tint))
+    }
+
+    /// Ligne de liste « Aura » : sans fond propre ni séparateur (pas de cadres).
+    func auraRow() -> some View {
+        listRowBackground(Color.clear).listRowSeparator(.hidden)
+    }
+
+    /// Ligne de formulaire « Aura » : voile blanc très léger au lieu du gris système.
+    func auraFormRow() -> some View {
+        listRowBackground(Color.white.opacity(0.06))
     }
 }
 

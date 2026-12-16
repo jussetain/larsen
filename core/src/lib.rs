@@ -577,6 +577,24 @@ impl LarsenCore {
         .await
     }
 
+    /// Forme sonore d'un titre (`bars` hauteurs de 0,1 à 1) pour la barre de progression.
+    /// Plex seulement, si le serveur a fait l'analyse sonore ; sinon vide (barre régulière).
+    pub async fn waveform(&self, track: Track, bars: u32) -> Res<Vec<f32>> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            if plex::machine_of(&track.source_id).is_none() {
+                return Ok(Vec::new());
+            }
+            let id = check_id(&track.id)?;
+            let meta = i.plex_get(&track.source_id, &format!("/library/metadata/{id}")).await?;
+            let Some(stream) = plex::audio_stream_id(&meta) else { return Ok(Vec::new()) };
+            let bars = bars.clamp(10, 400);
+            let lv = i.plex_get(&track.source_id, &format!("/library/streams/{stream}/levels?subsample={}", bars * 2)).await;
+            Ok(lv.map(|v| plex::wave_shape(&v, bars as usize)).unwrap_or_default())
+        })
+        .await
+    }
+
     /* ───────── File d'attente ───────── */
 
     pub fn save_queue(&self, queue: SavedQueue) {

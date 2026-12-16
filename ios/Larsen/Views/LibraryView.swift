@@ -6,37 +6,98 @@ import SwiftUI
 struct LibraryView: View {
     @Environment(AppModel.self) private var model
     @Environment(Player.self) private var player
+    @State private var recent: [Album] = []
+    private let columns = [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
 
     var body: some View {
-        List {
+        ScrollView {
             if let lib = model.selectedLibrary {
-                Section {
-                    NavigationLink { AlbumsGridView() } label: { Label("Albums", systemImage: "square.stack") }
-                    NavigationLink { ArtistsListView() } label: { Label("Artistes", systemImage: "music.mic") }
-                    NavigationLink { PlaylistsListView() } label: { Label("Playlists", systemImage: "music.note.list") }
-                    NavigationLink { LikedTracksView() } label: { Label("Titres aimés", systemImage: "heart") }
-                } header: {
-                    Text("\(lib.title) · \(lib.serverName)")
-                }
-                Section {
-                    Button {
-                        Task { await player.shuffleLibrary(lib) }
-                    } label: {
-                        Label("Lecture aléatoire de la bibliothèque", systemImage: "shuffle")
+                VStack(alignment: .leading, spacing: 28) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text("\(lib.title) · \(lib.serverName)")
+                            .auraKicker(player.palette.accent)
+                            .lineLimit(1)
+                        LazyVGrid(columns: columns, spacing: 14) {
+                            NavigationLink { AlbumsGridView() } label: { LibraryTile(title: "Albums", symbol: "square.stack.fill") }
+                            NavigationLink { ArtistsListView() } label: { LibraryTile(title: "Artistes", symbol: "music.mic") }
+                            NavigationLink { PlaylistsListView() } label: { LibraryTile(title: "Playlists", symbol: "music.note.list") }
+                            NavigationLink { LikedTracksView() } label: { LibraryTile(title: "Titres aimés", symbol: "heart.fill") }
+                        }
+                        .buttonStyle(AuraPressStyle())
+                        Button {
+                            Task { await player.shuffleLibrary(lib) }
+                        } label: {
+                            Label("Lecture aléatoire de la bibliothèque", systemImage: "shuffle")
+                        }
+                        .buttonStyle(AuraSecondaryButtonStyle())
+                    }
+                    if !recent.isEmpty {
+                        VStack(alignment: .leading, spacing: 14) {
+                            Text("Ajoutés récemment")
+                                .auraTitle()
+                                .accessibilityAddTraits(.isHeader)
+                            LazyVGrid(columns: columns, spacing: 22) {
+                                ForEach(recent, id: \.uid) { album in
+                                    NavigationLink(value: album) { AlbumCard(album: album) }
+                                        .buttonStyle(AuraPressStyle())
+                                        .contextMenu { AlbumMenuItems(album: album) }
+                                }
+                            }
+                        }
                     }
                 }
+                .padding(.horizontal)
+                .padding(.top, 4)
+                .padding(.bottom, 24)
             }
         }
+        .auraScreen()
         .overlay {
             if model.selectedLibrary == nil {
                 ContentUnavailableView("Aucune bibliothèque", systemImage: "music.note.house", description: Text("Ajoute une source dans les Réglages."))
             }
         }
-        .auraScreen(player.palette)
         .navigationTitle("Bibliothèque")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) { LibraryPicker() }
         }
+        .refreshable { await loadRecent() }
+        .task(id: model.selectedLibrary?.id) { await loadRecent() }
+    }
+
+    private func loadRecent() async {
+        guard let lib = model.selectedLibrary else {
+            recent = []
+            return
+        }
+        recent = (try? await model.core.albums(libraryId: lib.id, sort: .recentlyAdded, offset: 0, limit: 12)) ?? recent
+    }
+}
+
+/// Tuile d'entrée de la bibliothèque : icône d'accent lumineuse, titre en gras, voile léger.
+struct LibraryTile: View {
+    @Environment(Player.self) private var player
+    let title: String
+    let symbol: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Image(systemName: symbol)
+                .font(.title2.weight(.semibold))
+                .foregroundStyle(player.palette.accent)
+                .shadow(color: player.palette.accent.opacity(0.5), radius: 8)
+                .frame(height: 30, alignment: .leading) // même hauteur pour toutes les icônes : grille alignée
+                .accessibilityHidden(true)
+            Text(title)
+                .font(.aura(.body, .heavy))
+                .foregroundStyle(Color.auraText)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity, minHeight: 86, alignment: .leading)
+        .padding(.horizontal, 16)
+        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 }
 
@@ -52,12 +113,12 @@ struct AlbumsGridView: View {
 
     var body: some View {
         ScrollView {
-            LazyVGrid(columns: columns, spacing: 20) {
+            LazyVGrid(columns: columns, spacing: 22) {
                 ForEach(albums, id: \.uid) { album in
                     NavigationLink(value: album) {
                         AlbumCard(album: album)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(AuraPressStyle())
                     .contextMenu { AlbumMenuItems(album: album) }
                     .onAppear {
                         if album.uid == albums.last?.uid { Task { await loadMore() } }
@@ -76,6 +137,7 @@ struct AlbumsGridView: View {
                 ContentUnavailableView("Albums indisponibles", systemImage: "wifi.exclamationmark", description: Text(errorText))
             }
         }
+        .auraScreen()
         .navigationTitle("Albums")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -135,6 +197,7 @@ struct ArtistsListView: View {
         List {
             ForEach(shown, id: \.uid) { artist in
                 NavigationLink(value: artist) { ArtistRow(artist: artist) }
+                    .auraRow()
                     .onAppear {
                         if filter.isEmpty, artist.uid == artists.last?.uid { Task { await loadMore() } }
                     }
@@ -149,6 +212,7 @@ struct ArtistsListView: View {
                 ContentUnavailableView("Artistes indisponibles", systemImage: "wifi.exclamationmark", description: Text(errorText))
             }
         }
+        .auraScreen()
         .navigationTitle("Artistes")
         .refreshable {
             artists = []
@@ -189,6 +253,7 @@ struct PlaylistsListView: View {
         List {
             ForEach(playlists, id: \.uid) { p in
                 NavigationLink(value: p) { PlaylistRow(playlist: p) }
+                    .auraRow()
                     .swipeActions(edge: .leading) {
                         Button {
                             Task { await player.playPlaylist(p, shuffled: true) }
@@ -221,6 +286,7 @@ struct PlaylistsListView: View {
                 ContentUnavailableView("Aucune playlist", systemImage: "music.note.list", description: Text("Crée des playlists sur ton serveur, elles apparaîtront ici."))
             }
         }
+        .auraScreen()
         .navigationTitle("Playlists")
         .refreshable { await load() }
         .task(id: model.selectedLibrary?.id) { await load() }
@@ -255,9 +321,11 @@ struct LikedTracksView: View {
                     TrackRow(track: t)
                 }
                 .trackActions(t)
+                .auraRow()
             }
         }
         .listStyle(.plain)
+        .auraScreen()
         .overlay {
             if tracks.isEmpty && loading {
                 ProgressView()

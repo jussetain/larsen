@@ -11,125 +11,128 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Section {
-                ForEach(model.sources, id: \.id) { s in
-                    HStack(spacing: 12) {
-                        Image(systemName: s.kind == .plex ? "play.square.stack" : "server.rack")
-                            .foregroundStyle(.tint)
-                            .frame(width: 28)
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(s.name)
-                            Text(s.detail)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
+            Group {
+                Section {
+                    ForEach(model.sources, id: \.id) { s in
+                        HStack(spacing: 12) {
+                            Image(systemName: s.kind == .plex ? "play.square.stack" : "server.rack")
+                                .foregroundStyle(.tint)
+                                .frame(width: 28)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(s.name)
+                                Text(s.detail)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                            }
+                        }
+                        .swipeActions {
+                            Button(role: .destructive) {
+                                pendingRemoval = s
+                            } label: {
+                                Label(s.kind == .plex ? "Déconnecter" : "Retirer", systemImage: "trash")
+                            }
+                        }
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                pendingRemoval = s
+                            } label: {
+                                Label(s.kind == .plex ? "Déconnecter" : "Retirer", systemImage: "trash")
+                            }
                         }
                     }
-                    .swipeActions {
-                        Button(role: .destructive) {
-                            pendingRemoval = s
-                        } label: {
-                            Label(s.kind == .plex ? "Déconnecter" : "Retirer", systemImage: "trash")
+                    Menu {
+                        if !model.hasPlex {
+                            Button {
+                                addSheet = .plex
+                            } label: {
+                                Label("Compte Plex", systemImage: "play.square.stack")
+                            }
                         }
-                    }
-                    .contextMenu {
-                        Button(role: .destructive) {
-                            pendingRemoval = s
-                        } label: {
-                            Label(s.kind == .plex ? "Déconnecter" : "Retirer", systemImage: "trash")
-                        }
-                    }
-                }
-                Menu {
-                    if !model.hasPlex {
                         Button {
-                            addSheet = .plex
+                            addSheet = .subsonic
                         } label: {
-                            Label("Compte Plex", systemImage: "play.square.stack")
+                            Label("Serveur Subsonic", systemImage: "server.rack")
+                        }
+                    } label: {
+                        Label("Ajouter une source", systemImage: "plus")
+                    }
+                } header: {
+                    Text("Sources")
+                } footer: {
+                    Text("Balaie une source vers la gauche pour la retirer. Les jetons et mots de passe restent dans le trousseau de l'iPhone.")
+                }
+
+                Section {
+                    if !model.libraries.isEmpty {
+                        Picker("Bibliothèque", selection: Binding(
+                            get: { model.selectedLibrary?.id ?? "" },
+                            set: { model.selectLibrary(id: $0) }
+                        )) {
+                            ForEach(model.libraries, id: \.id) { lib in
+                                Text("\(lib.title) · \(lib.serverName)").tag(lib.id)
+                            }
                         }
                     }
                     Button {
-                        addSheet = .subsonic
+                        Task { await model.refreshLibraries() }
                     } label: {
-                        Label("Serveur Subsonic", systemImage: "server.rack")
+                        HStack {
+                            Label("Actualiser les serveurs", systemImage: "arrow.clockwise")
+                            if model.refreshing {
+                                Spacer()
+                                ProgressView()
+                            }
+                        }
                     }
-                } label: {
-                    Label("Ajouter une source", systemImage: "plus")
+                    .disabled(model.refreshing)
+                } header: {
+                    Text("Bibliothèque")
+                } footer: {
+                    if model.hasPlex {
+                        Text("Les bibliothèques musicales que tes amis partagent avec toi sur Plex apparaissent aussi.")
+                    }
                 }
-            } header: {
-                Text("Sources")
-            } footer: {
-                Text("Balaie une source vers la gauche pour la retirer. Les jetons et mots de passe restent dans le trousseau de l'iPhone.")
-            }
 
-            Section {
-                if !model.libraries.isEmpty {
-                    Picker("Bibliothèque", selection: Binding(
-                        get: { model.selectedLibrary?.id ?? "" },
-                        set: { model.selectLibrary(id: $0) }
+                Section {
+                    Picker("Qualité du flux", selection: Binding(
+                        get: { model.preferences.maxBitrate },
+                        set: { model.setMaxBitrate($0) }
                     )) {
-                        ForEach(model.libraries, id: \.id) { lib in
-                            Text("\(lib.title) · \(lib.serverName)").tag(lib.id)
-                        }
+                        Text("Originale").tag(UInt32(0))
+                        Text("320 kbit/s").tag(UInt32(320))
+                        Text("256 kbit/s").tag(UInt32(256))
+                        Text("192 kbit/s").tag(UInt32(192))
+                        Text("128 kbit/s").tag(UInt32(128))
                     }
+                } header: {
+                    Text("Lecture")
+                } footer: {
+                    Text("« Originale » lit le fichier tel quel (FLAC, ALAC…) ; les formats que l'iPhone ne lit pas sont convertis par le serveur.")
                 }
-                Button {
-                    Task { await model.refreshLibraries() }
-                } label: {
-                    HStack {
-                        Label("Actualiser les serveurs", systemImage: "arrow.clockwise")
-                        if model.refreshing {
-                            Spacer()
-                            ProgressView()
-                        }
-                    }
+
+                Section {
+                    Toggle("Compléter avec LRCLIB", isOn: Binding(
+                        get: { model.preferences.lrclib },
+                        set: { model.setLrclib($0) }
+                    ))
+                } header: {
+                    Text("Paroles")
+                } footer: {
+                    Text("Quand ton serveur n'a pas de paroles synchronisées, Larsen peut demander à LRCLIB (lrclib.net) ; le service reçoit l'artiste, le titre, l'album et la durée du morceau. Désactivé par défaut.")
                 }
-                .disabled(model.refreshing)
-            } header: {
-                Text("Bibliothèque")
-            } footer: {
-                if model.hasPlex {
-                    Text("Les bibliothèques musicales que tes amis partagent avec toi sur Plex apparaissent aussi.")
+
+                ListensSection()
+
+                Section("À propos") {
+                    LabeledContent("Version", value: appVersion)
+                    LabeledContent("Cœur", value: model.core.version())
                 }
             }
-
-            Section {
-                Picker("Qualité du flux", selection: Binding(
-                    get: { model.preferences.maxBitrate },
-                    set: { model.setMaxBitrate($0) }
-                )) {
-                    Text("Originale").tag(UInt32(0))
-                    Text("320 kbit/s").tag(UInt32(320))
-                    Text("256 kbit/s").tag(UInt32(256))
-                    Text("192 kbit/s").tag(UInt32(192))
-                    Text("128 kbit/s").tag(UInt32(128))
-                }
-            } header: {
-                Text("Lecture")
-            } footer: {
-                Text("« Originale » lit le fichier tel quel (FLAC, ALAC…) ; les formats que l'iPhone ne lit pas sont convertis par le serveur.")
-            }
-
-            Section {
-                Toggle("Compléter avec LRCLIB", isOn: Binding(
-                    get: { model.preferences.lrclib },
-                    set: { model.setLrclib($0) }
-                ))
-            } header: {
-                Text("Paroles")
-            } footer: {
-                Text("Quand ton serveur n'a pas de paroles synchronisées, Larsen peut demander à LRCLIB (lrclib.net) ; le service reçoit l'artiste, le titre, l'album et la durée du morceau. Désactivé par défaut.")
-            }
-
-            ListensSection()
-
-            Section("À propos") {
-                LabeledContent("Version", value: appVersion)
-                LabeledContent("Cœur", value: model.core.version())
-            }
+            .auraFormRow()
         }
-        .auraScreen(player.palette)
+        .auraScreen()
         .navigationTitle("Réglages")
         .sheet(item: $addSheet) { s in
             NavigationStack {

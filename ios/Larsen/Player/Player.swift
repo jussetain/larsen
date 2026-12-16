@@ -41,6 +41,8 @@ final class Player {
     private(set) var artwork: UIImage?
     /// Palette « Aura » du titre en cours (repos : palette du bureau).
     private(set) var palette: AuraPalette = .rest
+    /// Forme sonore du titre en cours (hauteurs 0,1…1), vide sans analyse Plex.
+    private(set) var waveform: [Float] = []
 
     var current: Track? { queue.indices.contains(index) ? queue[index] : nil }
     var upcoming: [Track] { index + 1 < queue.count ? Array(queue[(index + 1)...]) : [] }
@@ -530,12 +532,17 @@ final class Player {
 
     private func trackChanged() {
         updateNowPlaying()
+        waveform = []
         guard let t = current else {
             artwork = nil
             palette = .rest
             return
         }
         let uid = t.uid
+        Task {
+            let w = (try? await core.waveform(track: t, bars: 90)) ?? []
+            if current?.uid == uid { waveform = w }
+        }
         if let key = t.artwork, let img = ArtworkLoader.shared.cached(key, size: 600) {
             artwork = img
         } else {
