@@ -427,6 +427,10 @@ pub fn photo_url(c: &Conn, thumb: &str, size: u32) -> String {
     )
 }
 
+/// Cible de transcodage déclarée au serveur pour le flux HLS (voir `stream`).
+pub const HLS_PROFILE_EXTRA: &str =
+    "add-transcode-target(type=musicProfile&context=streaming&protocol=hls&container=mpegts&audioCodec=aac)";
+
 /// Codecs lus nativement par AVPlayer ; les autres (Vorbis, Opus, WMA…) sont transcodés.
 pub fn native_codec(codec: &str) -> bool {
     matches!(codec.to_ascii_lowercase().as_str(), "" | "mp3" | "aac" | "alac" | "flac" | "wav" | "pcm" | "aiff" | "aif" | "m4a" | "mp4")
@@ -454,6 +458,9 @@ pub fn stream(c: &Conn, cid: &str, t: &Track, max_bitrate: u32, session: &str) -
                 .append_pair("directStream", "0")
                 .append_pair("musicBitrate", &br.to_string())
                 .append_pair("hasMDE", "1")
+                // Sans profil client connu (« Larsen » n'en a pas chez Plex), le serveur refuse toute
+                // conversion (start.m3u8 → HTTP 400) : on déclare la cible HLS / MPEG-TS / AAC.
+                .append_pair("X-Plex-Client-Profile-Extra", HLS_PROFILE_EXTRA)
                 .append_pair("session", session)
                 .append_pair("X-Plex-Session-Identifier", session);
             u
@@ -620,6 +627,12 @@ mod tests {
         assert!(h.transcoded && h.url.contains("start.m3u8") && h.url.contains("musicBitrate=192"));
         t.codec = "vorbis".into();
         assert!(stream(&c, "cid", &t, 0, "s1").unwrap().transcoded, "Vorbis : transcodé pour AVPlayer");
+        t.codec = "opus".into();
+        let o = stream(&c, "cid", &t, 0, "s1").unwrap();
+        assert!(o.transcoded, "Opus : transcodé pour AVPlayer");
+        // Sans cette cible, un serveur Plex sans profil « Larsen » répond 400 au start.m3u8.
+        let q: HashMap<String, String> = reqwest::Url::parse(&o.url).unwrap().query_pairs().into_owned().collect();
+        assert_eq!(q.get("X-Plex-Client-Profile-Extra").map(String::as_str), Some(HLS_PROFILE_EXTRA));
         let p = timeline_path(&t, PlaybackState::Paused, 1500);
         assert!(p.contains("state=paused") && p.contains("time=1500") && p.contains("key=%2Flibrary%2Fmetadata%2F5000"));
     }
