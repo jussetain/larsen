@@ -9,6 +9,7 @@ Larsen est un lecteur de musique pour vos propres serveurs Plex et OpenSubsonic.
 - **Vos serveurs**, Plex ou OpenSubsonic, pour lire votre bibliothèque et votre musique. Pour Plex, l'application passe aussi par plex.tv, pour la connexion et pour trouver vos serveurs.
 - **LRCLIB** (lrclib.net), pour récupérer les paroles du morceau en cours : seuls le titre, l'artiste, l'album et la durée sont envoyés.
 - **Last.fm**, uniquement si vous l'activez vous-même, pour enregistrer vos écoutes sur votre compte Last.fm.
+- **Un journal d'écoute auto-hébergé** (point d'accès `/api/music/plays`), uniquement si vous en ajoutez un vous-même : désactivé par défaut.
 
 Ces échanges se font directement entre votre appareil et ces services, selon leurs propres politiques de confidentialité. Rien ne passe par un serveur de Larsen : il n'en existe pas.
 
@@ -33,6 +34,7 @@ Larsen is a music player for your own Plex and OpenSubsonic servers. The app pro
 - **Your servers**, Plex or OpenSubsonic, to read your library and play your music. For Plex, the app also uses plex.tv, to sign in and to discover your servers.
 - **LRCLIB** (lrclib.net), to fetch lyrics for the current track: only the title, artist, album and duration are sent.
 - **Last.fm**, only if you turn it on yourself, to scrobble your plays to your Last.fm account.
+- **A self-hosted listening log** (`/api/music/plays` endpoint), only if you add one yourself: off by default.
 
 These connections go directly from your device to those services, under their own privacy policies. Nothing goes through a Larsen server: there is none.
 
