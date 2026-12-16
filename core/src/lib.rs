@@ -20,6 +20,7 @@ uniffi::setup_scaffolding!();
 mod browse;
 mod discover;
 pub mod error;
+mod index;
 mod lastfm;
 mod listens;
 mod lyrics;
@@ -116,6 +117,8 @@ struct Inner {
     alts: Mutex<HashMap<String, Arc<Vec<Track>>>>,
     /// Nombre de titres par bibliothèque (mix au prorata), avec l'heure de la mesure.
     sizes: Mutex<HashMap<String, (u64, Instant)>>,
+    /// Index local de la bibliothèque commune (index.rs).
+    index: index::IndexState,
 }
 
 /// Cœur de Larsen, un seul par application.
@@ -152,6 +155,7 @@ impl LarsenCore {
             flushing: AtomicBool::new(false),
             alts: Mutex::new(HashMap::new()),
             sizes: Mutex::new(HashMap::new()),
+            index: Default::default(),
         });
         if fresh {
             inner.save();

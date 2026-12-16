@@ -13,6 +13,9 @@ struct LibraryView: View {
         ScrollView {
             if let lib = model.selectedLibrary {
                 VStack(alignment: .leading, spacing: 28) {
+                    if model.indexReady {
+                        AllLibrariesSection()
+                    }
                     VStack(alignment: .leading, spacing: 14) {
                         Text("\(lib.title) · \(lib.serverName)")
                             .auraKicker(player.palette.accent)

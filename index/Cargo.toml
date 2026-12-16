@@ -1,0 +1,10 @@
+[package]
+name = "larsen-index"
+version = "0.4.1"
+description = "Larsen — index local de la bibliothèque commune (SQLite), partagé par le bureau et l'app iOS"
+edition = "2021"
+publish = false
+
+[dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde_json = "1"

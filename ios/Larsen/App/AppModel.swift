@@ -40,6 +40,45 @@ final class AppModel {
         return ids.count >= 2 ? ids : nil
     }
 
+    // MARK: Index local (bibliothèque commune)
+
+    /// Index local activé (Réglages › Bibliothèque commune) : « Toutes les bibliothèques ».
+    var indexEnabled = UserDefaults.standard.bool(forKey: "larsen.index") {
+        didSet {
+            UserDefaults.standard.set(indexEnabled, forKey: "larsen.index")
+            if indexEnabled && (indexStatus?.lastSync == nil) { startIndexSync() }
+        }
+    }
+    /// Mise à jour de l'index au lancement (si la dernière date de plus de 6 h).
+    var indexAuto = UserDefaults.standard.object(forKey: "larsen.index.auto") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(indexAuto, forKey: "larsen.index.auto") }
+    }
+    private(set) var indexStatus: IndexStatus?
+
+    /// Bibliothèques indexées : celles de la bibliothèque commune.
+    var indexLibraryIDs: [String] { libraries.map(\.id).filter { !commonExcluded.contains($0) } }
+    /// « Toutes les bibliothèques » disponible : mode commun et index activés, index rempli.
+    var indexReady: Bool { commonEnabled && indexEnabled && (indexStatus?.albums ?? 0) + (indexStatus?.tracks ?? 0) > 0 }
+
+    func refreshIndexStatus() { indexStatus = core.indexStatus() }
+
+    func startIndexSync() {
+        do {
+            try core.indexSync(libraryIds: indexLibraryIDs)
+        } catch {
+            toast(describe(error))
+        }
+        refreshIndexStatus()
+    }
+
+    /// Au lancement : index à jour si l'utilisateur l'a demandé.
+    private func autoSyncIndex() {
+        refreshIndexStatus()
+        guard commonEnabled, indexEnabled, indexAuto, indexStatus?.running == false else { return }
+        let last = indexStatus?.lastSync.map { Date(timeIntervalSince1970: TimeInterval($0)) } ?? .distantPast
+        if Date().timeIntervalSince(last) > 6 * 3600 { startIndexSync() }
+    }
+
     // MARK: Lecture
 
     /// Normalisation du volume (ReplayGain) : on atténue les titres trop forts.
@@ -102,6 +141,7 @@ final class AppModel {
         libraries = core.libraries()
         preferences = core.preferences()
         refreshLastfm()
+        if !libraries.isEmpty { autoSyncIndex() }
         if selectedLibraryID == nil || !libraries.contains(where: { $0.id == selectedLibraryID }) {
             selectedLibraryID = libraries.first?.id
         }

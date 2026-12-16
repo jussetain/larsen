@@ -433,6 +433,9 @@ struct CommonLibrarySection: View {
         } footer: {
             Text("La recherche et les mix aléatoires réunissent les bibliothèques cochées (les tiennes, celles de tes amis et tes serveurs Subsonic). Les doublons sont fusionnés, et si un serveur est hors ligne, Larsen lit la copie d'un autre.")
         }
+        if model.commonEnabled {
+            IndexSection()
+        }
     }
 }
 

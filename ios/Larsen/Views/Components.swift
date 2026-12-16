@@ -82,6 +82,8 @@ struct CoverCard: View {
     let title: String
     let subtitle: String
     var placeholder = "square.stack"
+    /// Provenance (serveurs), sous le sous-titre.
+    var badge: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -97,6 +99,14 @@ struct CoverCard: View {
                 .foregroundStyle(Color.auraMuted)
                 .lineLimit(1)
                 .padding(.top, 2)
+            if let badge {
+                Label(badge, systemImage: "person.2.fill")
+                    .labelStyle(.titleAndIcon)
+                    .font(.aura(.caption2, .semibold))
+                    .foregroundStyle(Color.auraFaint)
+                    .lineLimit(1)
+                    .padding(.top, 2)
+            }
         }
         .accessibilityElement(children: .combine)
     }
