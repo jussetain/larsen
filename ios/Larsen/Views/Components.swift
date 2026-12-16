@@ -332,6 +332,21 @@ struct TrackMenuItems: View {
         } label: {
             Label("Ajouter à la file", systemImage: "text.append")
         }
+        Button {
+            Task { await player.startRadio { try await model.core.radioForTrack(track: track) } }
+        } label: {
+            Label("Radio du titre", systemImage: "dot.radiowaves.left.and.right")
+        }
+        Button {
+            model.playlistRequest = PlaylistRequest(tracks: [track])
+        } label: {
+            Label("Ajouter à une playlist…", systemImage: "text.badge.plus")
+        }
+        Button {
+            model.detailsTrack = track
+        } label: {
+            Label("Infos techniques", systemImage: "info.circle")
+        }
         Divider()
         Button {
             Task { await model.toggleLike(track) }
@@ -370,6 +385,20 @@ struct AlbumMenuItems: View {
             Task { await player.queueAlbum(album, next: false) }
         } label: {
             Label("Ajouter à la file", systemImage: "text.append")
+        }
+        Button {
+            Task { await player.startRadio { try await model.core.radioForAlbum(album: album) } }
+        } label: {
+            Label("Radio de l'album", systemImage: "dot.radiowaves.left.and.right")
+        }
+        Button {
+            Task {
+                if let t = try? await model.core.albumTracks(sourceId: album.sourceId, albumId: album.id), !t.isEmpty {
+                    model.playlistRequest = PlaylistRequest(tracks: t)
+                }
+            }
+        } label: {
+            Label("Ajouter à une playlist…", systemImage: "text.badge.plus")
         }
         Divider()
         Button {

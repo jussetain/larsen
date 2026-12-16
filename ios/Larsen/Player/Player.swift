@@ -53,6 +53,8 @@ final class Player {
     }
     /// Atténuation de normalisation (ReplayGain) du titre en cours, 0…1.
     @ObservationIgnored private var gainFactor: Float = 1
+    @ObservationIgnored private var triedAlternates: Set<String> = []
+    @ObservationIgnored private var lastfmDone = false
 
     var current: Track? { queue.indices.contains(index) ? queue[index] : nil }
     var upcoming: [Track] { index + 1 < queue.count ? Array(queue[(index + 1)...]) : [] }
@@ -320,9 +322,24 @@ final class Player {
     }
 
     /// Lecture aléatoire de toute la bibliothèque.
+    /// Radio (titres proches d'un titre, d'un album ou d'un artiste).
+    func startRadio(_ fetch: () async throws -> [Track]) async {
+        do {
+            let t = try await fetch()
+            if t.isEmpty { model.toast("Pas de radio pour cet élément") } else { play(t) }
+        } catch {
+            model.toast(describe(error))
+        }
+    }
+
     func shuffleLibrary(_ lib: Library) async {
         do {
-            play(try await core.randomTracks(libraryId: lib.id, count: 200), shuffled: true)
+            let tracks = if let ids = model.commonLibraryIDs {
+                try await core.randomMulti(libraryIds: ids, count: 200)
+            } else {
+                try await core.randomTracks(libraryId: lib.id, count: 200)
+            }
+            play(tracks, shuffled: true)
         } catch {
             model.toast(describe(error))
         }
@@ -413,6 +430,14 @@ final class Player {
     }
 
     private func failed(_ message: String) {
+        // Serveur injoignable : une autre copie connue du même titre prend le relais.
+        if let t = current, !triedAlternates.contains(t.uid),
+           let alt = core.trackAlternates(track: t).first(where: { $0.uid != t.uid }) {
+            triedAlternates.insert(t.uid)
+            queue[index] = alt
+            load(index, autoplay: true)
+            return
+        }
         errors += 1
         model.toast("Lecture impossible : \(message)")
         if errors < 3, let n = nextIndex(auto: false), n != index {
@@ -501,6 +526,12 @@ final class Player {
             scrobbled = true
             let core = self.core
             Task { try? await core.scrobble(track: t) }
+        }
+        // Last.fm : après la moitié du titre ou 4 minutes d'écoute réelle (règle Last.fm).
+        if !lastfmDone, model.lastfmUser != nil, duration > 30, listened >= min(duration / 2, 240) {
+            lastfmDone = true
+            let core = self.core, started = Int64(listenStart.timeIntervalSince1970)
+            Task { await core.lastfmScrobble(track: t, startedAtUnix: started) }
         }
         if Date().timeIntervalSince(lastReport) >= 10 { report(.playing) }
         if Date().timeIntervalSince(lastSave) >= 15 { persist() }
@@ -613,6 +644,11 @@ final class Player {
     // MARK: - Titre en cours : pochette, note, écran verrouillé
 
     private func trackChanged() {
+        if let t = current, model.normalize, let g = t.gainDb, g < 0 {
+            gainFactor = Float(pow(10, Double(g) / 20))
+        } else {
+            gainFactor = 1
+        }
         if sleep == .endOfAlbum { stopAfterTrack = isLastOfAlbum }
         updateNowPlaying()
         waveform = []
@@ -746,6 +782,11 @@ final class Player {
         listened = 0
         lastTick = nil
         scrobbled = false
+        lastfmDone = false
+        if model.lastfmUser != nil {
+            let core = self.core
+            Task { await core.lastfmNowPlaying(track: t) }
+        }
     }
 
     /// Écoute terminée (titre fini, passé ou remplacé) : envoyée si au moins 3 s ont été écoutées.

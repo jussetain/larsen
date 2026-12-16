@@ -24,6 +24,40 @@ final class AppModel {
 
     func didEnterBackground() { backgroundedAt = Date() }
 
+    // MARK: Bibliothèque commune (comme le bureau : recherche et mix sur plusieurs bibliothèques)
+
+    var commonEnabled = UserDefaults.standard.bool(forKey: "larsen.common") {
+        didSet { UserDefaults.standard.set(commonEnabled, forKey: "larsen.common") }
+    }
+    /// Bibliothèques décochées (toutes les autres participent, y compris les nouvelles).
+    var commonExcluded = Set(UserDefaults.standard.stringArray(forKey: "larsen.common.excluded") ?? []) {
+        didSet { UserDefaults.standard.set(Array(commonExcluded), forKey: "larsen.common.excluded") }
+    }
+    /// Bibliothèques interrogées ensemble, ou nil si le mode est coupé ou n'en réunit pas deux.
+    var commonLibraryIDs: [String]? {
+        guard commonEnabled else { return nil }
+        let ids = libraries.map(\.id).filter { !commonExcluded.contains($0) }
+        return ids.count >= 2 ? ids : nil
+    }
+
+    // MARK: Lecture
+
+    /// Normalisation du volume (ReplayGain) : on atténue les titres trop forts.
+    var normalize = UserDefaults.standard.object(forKey: "larsen.normalize") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(normalize, forKey: "larsen.normalize") }
+    }
+
+    /// Compte Last.fm connecté (nom d'utilisateur), lu dans le cœur.
+    private(set) var lastfmUser: String?
+    func refreshLastfm() { lastfmUser = core.lastfmStatus() }
+
+    // MARK: Feuilles globales
+
+    /// « Ajouter à une playlist » demandé pour ces titres.
+    var playlistRequest: PlaylistRequest?
+    /// Infos techniques demandées pour ce titre.
+    var detailsTrack: Track?
+
     /// Retour au premier plan : après plus de 2 minutes d'absence, on relit serveurs et écrans.
     func didBecomeActive() {
         guard let t = backgroundedAt else { return }
@@ -67,6 +101,7 @@ final class AppModel {
         sources = core.sources()
         libraries = core.libraries()
         preferences = core.preferences()
+        refreshLastfm()
         if selectedLibraryID == nil || !libraries.contains(where: { $0.id == selectedLibraryID }) {
             selectedLibraryID = libraries.first?.id
         }
@@ -177,4 +212,10 @@ func isPlexSource(_ sourceId: String) -> Bool { sourceId.hasPrefix("plex:") }
 func describe(_ error: Error) -> String {
     if let e = error as? CoreError { return e.description }
     return error.localizedDescription
+}
+
+/// Titres à ajouter à une playlist (feuille de choix).
+struct PlaylistRequest: Identifiable {
+    let id = UUID()
+    let tracks: [Track]
 }

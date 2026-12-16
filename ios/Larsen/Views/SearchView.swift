@@ -88,7 +88,12 @@ struct SearchView: View {
         searching = true
         defer { searching = false }
         do {
-            let r = try await model.core.search(libraryId: lib.id, query: q)
+            // Bibliothèque commune : toutes les bibliothèques à la fois, doublons fusionnés.
+            let r = if let ids = model.commonLibraryIDs {
+                try await model.core.searchMulti(libraryIds: ids, query: q)
+            } else {
+                try await model.core.search(libraryId: lib.id, query: q)
+            }
             guard !Task.isCancelled else { return }
             results = r
             errorText = nil

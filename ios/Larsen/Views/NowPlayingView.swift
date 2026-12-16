@@ -37,6 +37,7 @@ struct NowPlayingView: View {
             .padding(.bottom, 8)
         }
         .preferredColorScheme(.dark)
+        .modifier(GlobalSheets())
     }
 
     // MARK: - Pochette
@@ -559,8 +560,14 @@ struct SleepTimerMenu: View {
 /// Actions sur la file d'attente (vider ; enregistrer comme playlist).
 struct QueueMenuItems: View {
     @Environment(Player.self) private var player
+    @Environment(AppModel.self) private var model
 
     var body: some View {
+        Button {
+            model.playlistRequest = PlaylistRequest(tracks: (player.current.map { [$0] } ?? []) + player.upcoming)
+        } label: {
+            Label("Enregistrer comme playlist", systemImage: "text.badge.plus")
+        }
         Button(role: .destructive) {
             player.clearUpcoming()
         } label: {

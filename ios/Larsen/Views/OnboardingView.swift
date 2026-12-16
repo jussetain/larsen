@@ -5,7 +5,7 @@ import WebKit
 import SwiftUI
 
 enum SourceSheet: String, Identifiable {
-    case plex, subsonic
+    case plex, plexManual, subsonic
     var id: String { rawValue }
 }
 
@@ -56,6 +56,7 @@ struct OnboardingView: View {
             NavigationStack {
                 switch s {
                 case .plex: AddPlexView()
+                case .plexManual: AddPlexManualView()
                 case .subsonic: AddSubsonicView()
                 }
             }
@@ -302,6 +303,7 @@ struct AddSubsonicView: View {
     @State private var url = ""
     @State private var username = ""
     @State private var password = ""
+    @State private var apiKey = ""
     @State private var name = ""
     @State private var busy = false
     @State private var errorText: String?
@@ -320,6 +322,9 @@ struct AddSubsonicView: View {
                     .autocorrectionDisabled()
                 SecureField("Mot de passe", text: $password)
                     .textContentType(.password)
+                SecureField("Clé d'API OpenSubsonic (facultatif)", text: $apiKey)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
             } header: {
                 Text("Serveur")
             } footer: {
@@ -346,7 +351,7 @@ struct AddSubsonicView: View {
                     ProgressView()
                 } else {
                     Button("Ajouter") { add() }
-                        .disabled(url.isEmpty || username.isEmpty || password.isEmpty)
+                        .disabled(url.isEmpty || (apiKey.isEmpty && (username.isEmpty || password.isEmpty)))
                 }
             }
         }
@@ -358,7 +363,9 @@ struct AddSubsonicView: View {
         Task {
             defer { busy = false }
             do {
-                let s = try await model.core.subsonicAdd(url: url, username: username, password: password, name: name)
+                let key = apiKey.trimmingCharacters(in: .whitespaces)
+                let s = try await model.core.subsonicAdd(url: url, username: username, password: password, name: name,
+                                                         apiKey: key.isEmpty ? nil : key)
                 model.reload()
                 if let lib = model.libraries.first(where: { $0.sourceId == s.id }), model.libraries.count == 1 {
                     model.selectLibrary(id: lib.id)

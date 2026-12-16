@@ -28,12 +28,14 @@ pub fn cap_per_artist(list: Vec<Track>, max: usize) -> Vec<Track> {
         .collect()
 }
 
-/// Mélange, sans doublon ni titres exclus, au plus 3 par artiste.
+/// Mélange, sans doublon ni titres exclus, au plus 3 par artiste quand la radio réunit assez
+/// d'artistes (sinon, sans voisins soniques, on n'aurait que 3 titres).
 fn radio_mix(list: Vec<Track>, exclude: &HashSet<String>) -> Vec<Track> {
     let mut seen = exclude.clone();
     let mut v: Vec<Track> = list.into_iter().filter(|t| seen.insert(t.uid.clone())).collect();
     util::shuffle(&mut v);
-    let mut v = cap_per_artist(v, 3);
+    let artists: HashSet<String> = v.iter().map(|t| t.artist_id.clone().unwrap_or_else(|| t.artist.clone())).collect();
+    let mut v = if artists.len() >= 4 { cap_per_artist(v, 3) } else { v };
     v.truncate(RADIO);
     v
 }
@@ -53,7 +55,7 @@ impl LarsenCore {
             }
             let mut near = i.nearest(src, id, 40).await;
             if near.is_empty() {
-                near = i.artist_tracks(src, track.artist_id.as_deref()).await;
+                near = i.artist_pool(src, track.artist_id.as_deref()).await;
             }
             Ok(radio_mix(near, &skip))
         })
@@ -77,7 +79,7 @@ impl LarsenCore {
             if !near.is_empty() {
                 return Ok(radio_mix(near, &HashSet::new()));
             }
-            let mut pool = i.artist_tracks(src, album.artist_id.as_deref()).await;
+            let mut pool = i.artist_pool(src, album.artist_id.as_deref()).await;
             if pool.is_empty() {
                 pool = own;
             }
@@ -96,21 +98,7 @@ impl LarsenCore {
                 let r = i.ss_call(src, "getSimilarSongs2", &[("id", id.to_string()), ("count", "50".into())]).await?;
                 return Ok(radio_mix(subsonic::songs(arr(&r["similarSongs2"], "song"), src), &HashSet::new()));
             }
-            let mut pool: Vec<String> = match i.plex_get(src, &format!("/library/metadata/{id}/nearest?limit=15")).await {
-                Ok(v) => plex::artists_of(&v, src).into_iter().map(|a| a.id).filter(|x| x != id).collect(),
-                Err(_) => Vec::new(),
-            };
-            util::shuffle(&mut pool);
-            let chosen: Vec<String> = std::iter::once(id.to_string()).chain(pool.into_iter().take(3)).collect();
-            let got = join_all(chosen.iter().map(|a| i.artist_tracks(src, Some(a)))).await;
-            let list: Vec<Track> = got
-                .into_iter()
-                .flat_map(|mut ts| {
-                    util::shuffle(&mut ts);
-                    ts.truncate(8);
-                    ts
-                })
-                .collect();
+            let list = i.artist_pool(src, Some(id)).await;
             Ok(radio_mix(list, &HashSet::new()))
         })
         .await
@@ -220,6 +208,33 @@ impl Inner {
     }
 
     /// Tous les titres d'un artiste Plex (vide en cas d'échec).
+    /// Repli des radios sans voisins soniques : titres de l'artiste et de quelques artistes liés.
+    async fn artist_pool(&self, src: &str, artist_id: Option<&str>) -> Vec<Track> {
+        let Some(a) = artist_id.filter(|a| check_id(a).is_ok()) else { return Vec::new() };
+        let mut related: Vec<String> = match self.plex_get(src, &format!("/library/metadata/{a}/nearest?limit=15")).await {
+            Ok(v) => plex::artists_of(&v, src).into_iter().map(|x| x.id).filter(|x| x != a).collect(),
+            Err(_) => Vec::new(),
+        };
+        if related.is_empty() {
+            if let Ok(v) = self.plex_get(src, &format!("/library/metadata/{a}/related")).await {
+                related = plex::related_artists(&v, src).into_iter().map(|x| x.id).filter(|x| x != a).collect();
+            }
+        }
+        util::shuffle(&mut related);
+        related.dedup();
+        let chosen: Vec<String> = std::iter::once(a.to_string()).chain(related.into_iter().take(5)).collect();
+        let per = if chosen.len() > 1 { 10 } else { RADIO };
+        join_all(chosen.iter().map(|x| self.artist_tracks(src, Some(x))))
+            .await
+            .into_iter()
+            .flat_map(|mut ts| {
+                util::shuffle(&mut ts);
+                ts.truncate(per);
+                ts
+            })
+            .collect()
+    }
+
     async fn artist_tracks(&self, src: &str, artist_id: Option<&str>) -> Vec<Track> {
         let Some(a) = artist_id.filter(|a| check_id(a).is_ok()) else { return Vec::new() };
         self.plex_get(src, &format!("/library/metadata/{a}/allLeaves?includeGuids=1")).await.map(|v| plex::tracks_of(&v, src)).unwrap_or_default()

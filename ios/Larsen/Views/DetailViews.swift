@@ -157,7 +157,13 @@ struct AlbumView: View {
 struct PlaylistView: View {
     @Environment(AppModel.self) private var model
     @Environment(Player.self) private var player
+    @Environment(\.dismiss) private var dismiss
     let playlist: Playlist
+    @State private var title: String?
+    @State private var renaming = false
+    @State private var newTitle = ""
+    @State private var confirmDelete = false
+    @State private var editing = false
     @State private var tracks: [Track] = []
     @State private var loading = false
     @State private var errorText: String?
@@ -174,7 +180,7 @@ struct PlaylistView: View {
                         Text("Playlist · \(playlist.trackCount) titres\(playlist.durationMs > 0 ? " · " + formatLong(ms: playlist.durationMs) : "")\(playlist.smart ? " · intelligente" : "")")
                             .auraKicker((tint ?? player.palette).accent)
                             .multilineTextAlignment(.center)
-                        Text(playlist.title)
+                        Text(title ?? playlist.title)
                             .auraTitle(.title)
                             .multilineTextAlignment(.center)
                         if !playlist.summary.isEmpty {
@@ -206,7 +212,7 @@ struct PlaylistView: View {
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
             Section {
-                ForEach(Array(tracks.enumerated()), id: \.offset) { i, t in
+                ForEach(Array(tracks.enumerated()), id: \.element.uid) { i, t in
                     Button {
                         player.play(tracks, startAt: i)
                     } label: {
@@ -216,10 +222,50 @@ struct PlaylistView: View {
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                 }
+                .onDelete(perform: playlist.smart ? nil : { offsets in Task { await remove(offsets) } })
+                .onMove(perform: playlist.smart ? nil : { from, to in Task { await move(from, to) } })
             }
         }
         .listStyle(.plain)
+        .environment(\.editMode, .constant(editing ? .active : .inactive))
         .auraScreen(tint: tint)
+        .toolbar {
+            if !playlist.smart {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button {
+                            editing.toggle()
+                        } label: {
+                            Label(editing ? "Terminer" : "Réordonner", systemImage: "arrow.up.arrow.down")
+                        }
+                        Button {
+                            newTitle = title ?? playlist.title
+                            renaming = true
+                        } label: {
+                            Label("Renommer", systemImage: "pencil")
+                        }
+                        Button(role: .destructive) {
+                            confirmDelete = true
+                        } label: {
+                            Label("Supprimer la playlist", systemImage: "trash")
+                        }
+                    } label: {
+                        Image(systemName: editing ? "checkmark.circle.fill" : "ellipsis.circle")
+                    }
+                    .accessibilityLabel("Modifier la playlist")
+                }
+            }
+        }
+        .alert("Renommer la playlist", isPresented: $renaming) {
+            TextField("Nom", text: $newTitle)
+            Button("Renommer") { Task { await rename() } }
+            Button("Annuler", role: .cancel) {}
+        }
+        .confirmationDialog("Supprimer « \(title ?? playlist.title) » ?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Supprimer", role: .destructive) { Task { await deletePlaylist() } }
+        } message: {
+            Text("La playlist est supprimée sur le serveur ; les titres restent dans ta bibliothèque.")
+        }
         .overlay {
             if tracks.isEmpty && loading {
                 ProgressView()
@@ -234,6 +280,51 @@ struct PlaylistView: View {
             tint = await ArtworkLoader.shared.palette(playlist.artwork)
         }
         .task(id: playlist.uid) { await load() }
+    }
+
+    private func remove(_ offsets: IndexSet) async {
+        let gone = offsets.map { tracks[$0] }
+        tracks.remove(atOffsets: offsets)
+        do {
+            for t in gone { try await model.core.removeFromPlaylist(playlist: playlist, track: t) }
+        } catch {
+            model.toast(describe(error))
+        }
+        await load()
+    }
+
+    private func move(_ from: IndexSet, _ to: Int) async {
+        guard let i = from.first else { return }
+        let moved = tracks[i]
+        tracks.move(fromOffsets: from, toOffset: to)
+        let at = tracks.firstIndex { $0.uid == moved.uid } ?? 0
+        do {
+            try await model.core.movePlaylistItem(playlist: playlist, track: moved, after: at > 0 ? tracks[at - 1] : nil)
+        } catch {
+            model.toast(describe(error))
+        }
+        await load()
+    }
+
+    private func rename() async {
+        let t = newTitle.trimmingCharacters(in: .whitespaces)
+        guard !t.isEmpty else { return }
+        do {
+            try await model.core.renamePlaylist(playlist: playlist, title: t)
+            title = t
+        } catch {
+            model.toast(describe(error))
+        }
+    }
+
+    private func deletePlaylist() async {
+        do {
+            try await model.core.deletePlaylist(playlist: playlist)
+            model.toast("Playlist supprimée")
+            dismiss()
+        } catch {
+            model.toast(describe(error))
+        }
     }
 
     private func load() async {
@@ -290,6 +381,12 @@ struct ArtistView: View {
                         .buttonStyle(AuraSecondaryButtonStyle())
                     }
                     .disabled(albums.isEmpty && top.isEmpty)
+                    Button {
+                        Task { await player.startRadio { try await model.core.radioForArtist(artist: artist) } }
+                    } label: {
+                        Label("Radio de l'artiste", systemImage: "dot.radiowaves.left.and.right")
+                    }
+                    .buttonStyle(AuraSecondaryButtonStyle())
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal)
@@ -312,13 +409,14 @@ struct ArtistView: View {
                     .padding(.horizontal)
                 }
 
-                if !albums.isEmpty {
+                // Albums classés comme sur le bureau : albums, EP et singles, compilations, live, apparitions.
+                ForEach(AlbumKindGroup.groups(albums), id: \.title) { group in
                     VStack(alignment: .leading, spacing: 12) {
-                        Text("Albums")
+                        Text(group.title)
                             .auraTitle()
                             .accessibilityAddTraits(.isHeader)
                         LazyVGrid(columns: columns, spacing: 20) {
-                            ForEach(albums, id: \.uid) { album in
+                            ForEach(group.albums, id: \.uid) { album in
                                 NavigationLink(value: album) {
                                     AlbumCard(album: album)
                                 }
@@ -329,6 +427,8 @@ struct ArtistView: View {
                     }
                     .padding(.horizontal)
                 }
+
+                SimilarArtistsShelf(artist: artist)
             }
             .padding(.vertical)
         }
@@ -369,5 +469,31 @@ struct ArtistView: View {
         }
         if all.isEmpty { all = top }
         player.play(all, shuffled: true)
+    }
+}
+
+/// Regroupe les albums d'un artiste par type (Album.kind du cœur).
+struct AlbumKindGroup {
+    let title: String
+    let albums: [Album]
+
+    static func groups(_ albums: [Album]) -> [AlbumKindGroup] {
+        let order: [(String, Set<String>)] = [
+            ("Albums", ["album", ""]),
+            ("EP et singles", ["ep", "single"]),
+            ("Compilations", ["compilation"]),
+            ("Live", ["live"]),
+            ("Apparitions", ["appearance"]),
+        ]
+        var used = Set<String>()
+        var out: [AlbumKindGroup] = []
+        for (title, kinds) in order {
+            let list = albums.filter { kinds.contains($0.kind.lowercased()) && !used.contains($0.uid) }
+            used.formUnion(list.map(\.uid))
+            if !list.isEmpty { out.append(AlbumKindGroup(title: title, albums: list)) }
+        }
+        let rest = albums.filter { !used.contains($0.uid) }
+        if !rest.isEmpty { out.append(AlbumKindGroup(title: "Autres", albums: rest)) }
+        return out
     }
 }

@@ -23,6 +23,8 @@ struct LibraryView: View {
                             NavigationLink { ArtistsListView() } label: { LibraryTile(title: "Artistes", symbol: "music.mic") }
                             NavigationLink { PlaylistsListView() } label: { LibraryTile(title: "Playlists", symbol: "music.note.list") }
                             NavigationLink { LikedTracksView() } label: { LibraryTile(title: "Titres aimés", symbol: "heart.fill") }
+                            NavigationLink { TracksListView() } label: { LibraryTile(title: "Titres", symbol: "music.note") }
+                            NavigationLink { ExploreView() } label: { LibraryTile(title: "Explorer", symbol: "safari.fill") }
                         }
                         .buttonStyle(AuraPressStyle())
                         }
@@ -105,8 +107,13 @@ struct LibraryTile: View {
 
 struct AlbumsGridView: View {
     @Environment(AppModel.self) private var model
+    var title = "Albums"
+    /// Filtre fixé par l'écran appelant (genre, décennie d'Explorer).
+    var baseFilter = AlbumFilter(genre: nil, decade: nil, unplayed: false, rated: false)
     @State private var albums: [Album] = []
     @State private var sort: AlbumSort = .title
+    @State private var unplayed = false
+    @State private var rated = false
     @State private var loading = false
     @State private var exhausted = false
     @State private var errorText: String?
@@ -140,24 +147,32 @@ struct AlbumsGridView: View {
             }
         }
         .auraScreen()
-        .navigationTitle("Albums")
+        .navigationTitle(title)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Picker("Trier par", selection: $sort) {
                         Text("Titre").tag(AlbumSort.title)
                         Text("Artiste").tag(AlbumSort.artist)
-                        Text("Ajout récent").tag(AlbumSort.recentlyAdded)
                         Text("Année").tag(AlbumSort.year)
+                        Text("Ajout récent").tag(AlbumSort.recentlyAdded)
+                        Text("Écoute récente").tag(AlbumSort.recentlyPlayed)
+                        Text("Plus écoutés").tag(AlbumSort.mostPlayed)
+                        Text("Note").tag(AlbumSort.rating)
+                        Text("Aléatoire").tag(AlbumSort.random)
+                    }
+                    Section("Filtrer") {
+                        Toggle("Non écoutés", isOn: $unplayed)
+                        Toggle("Notés", isOn: $rated)
                     }
                 } label: {
-                    Image(systemName: "arrow.up.arrow.down")
+                    Image(systemName: unplayed || rated ? "line.3.horizontal.decrease.circle.fill" : "arrow.up.arrow.down")
                 }
-                .accessibilityLabel("Trier")
+                .accessibilityLabel("Trier et filtrer")
             }
         }
         .refreshable { await reload() }
-        .task(id: "\(model.libraryTaskID)|\(String(describing: sort))") { await reload() }
+        .task(id: "\(model.libraryTaskID)|\(String(describing: sort))|\(unplayed)|\(rated)") { await reload() }
     }
 
     private func reload() async {
@@ -171,9 +186,13 @@ struct AlbumsGridView: View {
         loading = true
         defer { loading = false }
         do {
-            let next = try await model.core.albums(libraryId: lib.id, sort: sort, offset: UInt32(albums.count), limit: page)
-            albums += next.filter { a in !albums.contains { $0.uid == a.uid } }
-            exhausted = next.count < Int(page)
+            let filter = AlbumFilter(genre: baseFilter.genre, decade: baseFilter.decade,
+                                     unplayed: unplayed || baseFilter.unplayed, rated: rated || baseFilter.rated)
+            let next = try await model.core.albumsFiltered(libraryId: lib.id, sort: sort, filter: filter,
+                                                           offset: UInt32(albums.count), limit: page)
+            let known = Set(albums.map(\.uid))
+            albums += next.filter { !known.contains($0.uid) }
+            exhausted = next.count < Int(page) || sort == .random
             errorText = nil
         } catch {
             errorText = describe(error)

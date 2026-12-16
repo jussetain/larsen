@@ -64,6 +64,8 @@ struct MainTabs: View {
             }
         }
         .modifier(MiniPlayerHost(namespace: namespace) { showPlayer = true })
+        // Lecteur ouvert : c'est lui qui présente ces feuilles (sinon elles le refermeraient).
+        .modifier(GlobalSheets(active: !showPlayer))
         .sheet(isPresented: $showPlayer) {
             NowPlayingView()
                 .presentationDragIndicator(.visible)
@@ -208,4 +210,26 @@ private struct ProgressRing: View {
         }
         .accessibilityHidden(true)
     }
+}
+
+/// Feuilles ouvertes depuis n'importe quel menu : ajout à une playlist, infos techniques.
+struct GlobalSheets: ViewModifier {
+    @Environment(AppModel.self) private var model
+    var active = true
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(item: Binding(get: { active ? model.playlistRequest : nil }, set: { model.playlistRequest = $0 })) { r in
+                PlaylistPickerSheet(request: r)
+            }
+            .sheet(item: Binding(get: { active ? model.detailsTrack.map(DetailsRequest.init) : nil },
+                                 set: { model.detailsTrack = $0?.track })) { r in
+                TrackDetailsSheet(track: r.track)
+            }
+    }
+}
+
+private struct DetailsRequest: Identifiable {
+    let track: Track
+    var id: String { track.uid }
 }
