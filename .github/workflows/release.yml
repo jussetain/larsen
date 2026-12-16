@@ -1,6 +1,7 @@
-# Larsen : la version Windows est compilée et publiée depuis le PC (scripts/release.ps1),
-# qui crée la release et son tag. Ce tag lance ce workflow : il compile Linux et ajoute l'AppImage,
-# le .deb et leur entrée dans latest.json à la même release.
+# Larsen : release Windows et Linux. Deux façons de publier :
+# - depuis le PC (scripts/release.ps1) : Windows y est compilé et la release créée avec son tag ;
+#   ce tag lance ce workflow, qui ajoute Linux à la même release (le job Windows est sauté) ;
+# - sans le PC : pousser un tag v* ; ce workflow compile les deux, crée la release et latest.json.
 name: Release
 
 on:
@@ -18,12 +19,29 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - name: Windows
+            platform: windows-latest
+            args: --bundles nsis
           - name: Linux
             platform: ubuntu-22.04
             args: --bundles appimage,deb
     runs-on: ${{ matrix.platform }}
     steps:
+      # Release créée depuis le PC (scripts/release.ps1) : l'installateur Windows y est déjà.
+      - name: Windows déjà publié ?
+        id: skip
+        if: matrix.name == 'Windows'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "${{ github.ref_name }}" -R "${{ github.repository }}" --json assets -q '.assets[].name' 2>/dev/null | grep -q 'x64-setup\.exe$'; then
+            echo "Installateur Windows déjà dans la release : rien à faire."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/checkout@v4
+        if: steps.skip.outputs.skip != 'true'
 
       - name: Dépendances système (Linux)
         if: matrix.name == 'Linux'
@@ -32,14 +50,18 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev libxdo-dev
 
       - uses: dtolnay/rust-toolchain@stable
+        if: steps.skip.outputs.skip != 'true'
 
       - uses: swatinem/rust-cache@v2
+        if: steps.skip.outputs.skip != 'true'
 
       - uses: actions/setup-node@v4
+        if: steps.skip.outputs.skip != 'true'
         with:
           node-version: 20
 
       - uses: tauri-apps/tauri-action@v0
+        if: steps.skip.outputs.skip != 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Signature des paquets pour les mises à jour intégrées (clé publique dans tauri.conf.json)
