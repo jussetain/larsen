@@ -19,12 +19,10 @@
 # ios/scripts/build-core.sh puis `xcodegen generate` (ios/project.yml) les produisent à chaque exécution.
 name: iOS
 
+# Compilation et envoi TestFlight faits en local sur le Mac : ce workflow ne se lance
+# plus tout seul (ni à chaque push, ni aux tags), seulement à la main si besoin.
 on:
   workflow_dispatch:
-  push:
-    tags: ['v*']
-    # Branches de travail iOS : compilation de vérification (le job TestFlight n'y tourne pas).
-    branches: ['feat/ios**']
 
 permissions:
   contents: read
