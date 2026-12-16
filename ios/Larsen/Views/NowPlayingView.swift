@@ -79,6 +79,11 @@ struct NowPlayingView: View {
                 .accessibilityLabel(state.liked ? "Je n'aime plus" : "J'aime")
                 Menu {
                     TrackMenuItems(track: t)
+                    Section {
+                        Toggle(isOn: Binding(get: { player.stopAfterTrack }, set: { _ in player.toggleStopAfterTrack() })) {
+                            Label("Arrêter après ce titre", systemImage: "stop.circle")
+                        }
+                    }
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.title3)
@@ -200,6 +205,8 @@ struct NowPlayingView: View {
                     .overlay(alignment: .bottom) { ActiveDot(color: player.palette.accent, on: pane == .lyrics) }
             }
             .accessibilityLabel(pane == .lyrics ? "Masquer les paroles" : "Paroles")
+            Spacer()
+            SleepTimerMenu()
             Spacer()
             AirPlayButton(active: player.palette.accent)
                 .frame(width: 44, height: 44)
@@ -427,6 +434,15 @@ struct QueueView: View {
     @Environment(Player.self) private var player
     @State private var editing = false
 
+    /// « 12 titres · 48 min » : ce qu'il reste à écouter après le titre en cours.
+    private var upcomingSummary: String {
+        let n = player.upcoming.count
+        let ms = player.upcoming.reduce(UInt64(0)) { $0 + $1.durationMs }
+        let min = Int(ms / 60_000)
+        let time = min >= 60 ? "\(min / 60) h \(String(format: "%02d", min % 60))" : "\(min) min"
+        return "\(n) titre\(n > 1 ? "s" : "") · \(time)"
+    }
+
     var body: some View {
         List {
             if let cur = player.current {
@@ -448,11 +464,28 @@ struct QueueView: View {
                 .onDelete { player.removeUpcoming(at: $0) }
             } header: {
                 HStack {
-                    Text("À suivre")
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("À suivre")
+                        if !player.upcoming.isEmpty {
+                            Text(upcomingSummary)
+                                .font(.aura(.caption, .semibold))
+                                .foregroundStyle(Color.auraMuted)
+                                .textCase(nil)
+                        }
+                    }
                     Spacer()
                     Button(editing ? "OK" : "Modifier") { editing.toggle() }
                         .font(.subheadline.weight(.semibold))
                         .disabled(player.upcoming.isEmpty)
+                    Menu {
+                        QueueMenuItems()
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.body.weight(.semibold))
+                            .frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Actions sur la file")
+                    .disabled(player.upcoming.isEmpty)
                 }
             }
         }
@@ -463,6 +496,55 @@ struct QueueView: View {
             if player.upcoming.isEmpty && player.current == nil {
                 ContentUnavailableView("File vide", systemImage: "list.bullet")
             }
+        }
+    }
+}
+
+/// Minuteur de sommeil : durées, fin du titre, fin de l'album ; lune allumée quand il tourne.
+struct SleepTimerMenu: View {
+    @Environment(Player.self) private var player
+    private static let minutes = [5, 15, 30, 45, 60, 90]
+
+    var body: some View {
+        let on = player.sleep != nil
+        Menu {
+            if let s = player.sleep {
+                Section("Arrêt : \(s.label)") {
+                    Button(role: .destructive) {
+                        player.setSleep(nil)
+                    } label: {
+                        Label("Couper le minuteur", systemImage: "xmark")
+                    }
+                }
+            }
+            Section {
+                ForEach(Self.minutes, id: \.self) { m in
+                    Button("\(m) minutes") { player.setSleep(.at(Date().addingTimeInterval(Double(m) * 60))) }
+                }
+                Button("Fin du titre") { player.setSleep(.endOfTrack) }
+                Button("Fin de l'album") { player.setSleep(.endOfAlbum) }
+            }
+        } label: {
+            Image(systemName: on ? "moon.zzz.fill" : "moon.zzz")
+                .font(.title3)
+                .foregroundStyle(on ? player.palette.accent : Color.white)
+                .frame(width: 44, height: 44)
+                .overlay(alignment: .bottom) { ActiveDot(color: player.palette.accent, on: on) }
+        }
+        .accessibilityLabel("Minuteur de sommeil")
+        .accessibilityValue(player.sleep?.label ?? "désactivé")
+    }
+}
+
+/// Actions sur la file d'attente (vider ; enregistrer comme playlist).
+struct QueueMenuItems: View {
+    @Environment(Player.self) private var player
+
+    var body: some View {
+        Button(role: .destructive) {
+            player.clearUpcoming()
+        } label: {
+            Label("Vider la file", systemImage: "trash")
         }
     }
 }

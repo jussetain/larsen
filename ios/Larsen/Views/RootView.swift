@@ -28,8 +28,10 @@ struct RootView: View {
             switch phase {
             case .background:
                 player.persist()
+                model.didEnterBackground()
             case .active:
                 Task { await model.core.listensFlush() }
+                model.didBecomeActive()
             default:
                 break
             }

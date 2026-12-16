@@ -106,7 +106,7 @@ struct HomeView: View {
             if model.selectedLibrary == nil { await model.refreshLibraries() }
             await load()
         }
-        .task(id: model.selectedLibrary?.id) { await load() }
+        .task(id: model.libraryTaskID) { await load() }
     }
 
     /// Salutation selon l'heure, en kicker.

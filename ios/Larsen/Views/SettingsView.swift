@@ -117,6 +117,10 @@ struct SettingsView: View {
                         Text("192 kbit/s").tag(UInt32(192))
                         Text("128 kbit/s").tag(UInt32(128))
                     }
+                    Picker("Fondu entre les titres", selection: Binding(get: { player.fadeSeconds }, set: { player.fadeSeconds = $0 })) {
+                        Text("Aucun").tag(0.0)
+                        ForEach([2.0, 4.0, 6.0, 8.0, 10.0, 12.0], id: \.self) { Text("\(Int($0)) s").tag($0) }
+                    }
                 } header: {
                     Text("Lecture")
                 } footer: {

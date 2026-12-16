@@ -43,6 +43,16 @@ final class Player {
     private(set) var palette: AuraPalette = .rest
     /// Forme sonore du titre en cours (hauteurs 0,1…1), vide sans analyse Plex.
     private(set) var waveform: [Float] = []
+    /// Minuteur de sommeil en cours (nil : aucun).
+    private(set) var sleep: SleepTimer?
+    /// S'arrêter à la fin du titre en cours (au lieu d'enchaîner).
+    private(set) var stopAfterTrack = false
+    /// Fondu en fin et en début de titre, en secondes (0 : aucun). Réglages › Lecture.
+    var fadeSeconds: Double = UserDefaults.standard.double(forKey: "larsen.fade") {
+        didSet { UserDefaults.standard.set(fadeSeconds, forKey: "larsen.fade") }
+    }
+    /// Atténuation de normalisation (ReplayGain) du titre en cours, 0…1.
+    @ObservationIgnored private var gainFactor: Float = 1
 
     var current: Track? { queue.indices.contains(index) ? queue[index] : nil }
     var upcoming: [Track] { index + 1 < queue.count ? Array(queue[(index + 1)...]) : [] }
@@ -218,6 +228,12 @@ final class Player {
     }
 
     /// Retire des titres « à suivre » (positions relatives à `upcoming`).
+    /// Vide la file après le titre en cours.
+    func clearUpcoming() {
+        guard index + 1 < queue.count else { return }
+        removeUpcoming(at: IndexSet(0..<(queue.count - index - 1)))
+    }
+
     func removeUpcoming(at offsets: IndexSet) {
         let absolute = offsets.map { index + 1 + $0 }.filter { queue.indices.contains($0) }.sorted(by: >)
         for i in absolute {
@@ -377,7 +393,7 @@ final class Player {
         let token = preloadToken
         if let p = preloaded, p !== engine.currentItem { engine.remove(p) }
         preloaded = nil
-        guard engine.currentItem != nil, let ni = nextIndex(auto: true) else { return }
+        guard engine.currentItem != nil, !stopAfterTrack, let ni = nextIndex(auto: true) else { return }
         let track = queue[ni]
         Task {
             guard let item = try? await makeItem(track) else { return }
@@ -398,6 +414,43 @@ final class Player {
             engine.pause()
             isPlaying = false
         }
+    }
+
+    // MARK: - Minuteur, arrêt après le titre, volume
+
+    /// Lance (ou coupe, avec nil) le minuteur de sommeil.
+    func setSleep(_ timer: SleepTimer?) {
+        sleep = timer
+        stopAfterTrack = timer == .endOfTrack || (timer == .endOfAlbum && isLastOfAlbum)
+        preloadNext()
+        applyVolume()
+    }
+
+    /// « Arrêter après ce titre ».
+    func toggleStopAfterTrack() {
+        stopAfterTrack.toggle()
+        if !stopAfterTrack, sleep == .endOfTrack || sleep == .endOfAlbum { sleep = nil }
+        preloadNext()
+    }
+
+    /// Le titre en cours est-il le dernier de son album dans la file ?
+    private var isLastOfAlbum: Bool {
+        guard let t = current else { return true }
+        guard let n = nextIndex(auto: true) else { return true }
+        return queue[n].albumId != t.albumId || queue[n].albumId == nil
+    }
+
+    /// Volume = normalisation × fondu de début / fin de titre × fondu du minuteur (30 s).
+    private func applyVolume() {
+        var v = gainFactor
+        if fadeSeconds > 0, duration > fadeSeconds * 3 {
+            let f = fadeSeconds
+            v *= Float(min(1, max(0.05, position / f), max(0, (duration - position) / f)))
+        }
+        if case .at(let end) = sleep {
+            v *= Float(min(1, max(0, end.timeIntervalSinceNow / 30)))
+        }
+        if abs(engine.volume - v) > 0.005 { engine.volume = v }
     }
 
     private func reachedEnd() {
@@ -426,6 +479,12 @@ final class Player {
             let d = seconds(item.duration)
             if d > 0 { duration = d }
         }
+        if case .at(let end) = sleep, isPlaying, end.timeIntervalSinceNow <= 0 {
+            // Minuteur écoulé : pause (le volume est déjà descendu à zéro).
+            sleep = nil
+            pause()
+        }
+        applyVolume()
         guard let t = current, isPlaying else { return }
         // Compteur de lectures du serveur : à 90 % du titre.
         if !scrobbled, duration > 20, position / duration >= 0.9 {
@@ -494,6 +553,14 @@ final class Player {
         // Un titre préchargé prend le relais tout seul (voir itemChanged).
         guard let item, preloaded == nil, item.uid == current?.uid,
               engine.currentItem == nil || engine.currentItem === item else { return }
+        if stopAfterTrack {
+            // « Arrêter après ce titre » ou minuteur de fin de titre / d'album : on se place sur
+            // le suivant, en pause.
+            stopAfterTrack = false
+            if sleep == .endOfTrack || sleep == .endOfAlbum { sleep = nil }
+            if let n = nextIndex(auto: false) { load(n, autoplay: false) } else { reachedEnd() }
+            return
+        }
         if repeatMode == .one {
             load(index, autoplay: true)
         } else if let n = nextIndex(auto: false) {
@@ -531,6 +598,7 @@ final class Player {
     // MARK: - Titre en cours : pochette, note, écran verrouillé
 
     private func trackChanged() {
+        if sleep == .endOfAlbum { stopAfterTrack = isLastOfAlbum }
         updateNowPlaying()
         waveform = []
         guard let t = current else {
@@ -705,5 +773,23 @@ final class Player {
         position = pendingSeek
         duration = Double(queue[index].durationMs) / 1000
         trackChanged()
+    }
+}
+
+/// Minuteur de sommeil : à une heure donnée (fondu de 30 s), à la fin du titre ou de l'album.
+enum SleepTimer: Equatable {
+    case at(Date)
+    case endOfTrack
+    case endOfAlbum
+
+    /// Libellé court pour l'interface.
+    var label: String {
+        switch self {
+        case .at(let d):
+            let m = max(0, Int((d.timeIntervalSinceNow / 60).rounded(.up)))
+            return "\(m) min"
+        case .endOfTrack: return "Fin du titre"
+        case .endOfAlbum: return "Fin de l'album"
+        }
     }
 }

@@ -64,7 +64,7 @@ struct LibraryView: View {
             ToolbarItem(placement: .topBarTrailing) { LibraryPicker() }
         }
         .refreshable { await loadRecent() }
-        .task(id: model.selectedLibrary?.id) { await loadRecent() }
+        .task(id: model.libraryTaskID) { await loadRecent() }
     }
 
     private func loadRecent() async {
@@ -157,7 +157,7 @@ struct AlbumsGridView: View {
             }
         }
         .refreshable { await reload() }
-        .task(id: "\(model.selectedLibrary?.id ?? "")|\(String(describing: sort))") { await reload() }
+        .task(id: "\(model.libraryTaskID)|\(String(describing: sort))") { await reload() }
     }
 
     private func reload() async {
@@ -221,7 +221,7 @@ struct ArtistsListView: View {
             exhausted = false
             await loadMore()
         }
-        .task(id: model.selectedLibrary?.id) {
+        .task(id: model.libraryTaskID) {
             artists = []
             exhausted = false
             await loadMore()
@@ -291,7 +291,7 @@ struct PlaylistsListView: View {
         .auraScreen()
         .navigationTitle("Playlists")
         .refreshable { await load() }
-        .task(id: model.selectedLibrary?.id) { await load() }
+        .task(id: model.libraryTaskID) { await load() }
     }
 
     private func load() async {
@@ -357,7 +357,7 @@ struct LikedTracksView: View {
             }
         }
         .refreshable { await load() }
-        .task(id: model.selectedLibrary?.id) { await load() }
+        .task(id: model.libraryTaskID) { await load() }
     }
 
     private func load() async {

@@ -15,6 +15,25 @@ final class AppModel {
     private(set) var selectedLibraryID: String?
     private(set) var preferences = Preferences(lrclib: false, maxBitrate: 0)
     private(set) var refreshing = false
+    /// Incrémenté au retour dans l'app après une absence : les écrans rechargent leurs données
+    /// (équivalent du temps réel du bureau, sans connexion permanente qui viderait la batterie).
+    private(set) var revision = 0
+    @ObservationIgnored private var backgroundedAt: Date?
+    /// Clé de rechargement des écrans : bibliothèque choisie + révision.
+    var libraryTaskID: String { "\(selectedLibraryID ?? "")#\(revision)" }
+
+    func didEnterBackground() { backgroundedAt = Date() }
+
+    /// Retour au premier plan : après plus de 2 minutes d'absence, on relit serveurs et écrans.
+    func didBecomeActive() {
+        guard let t = backgroundedAt else { return }
+        backgroundedAt = nil
+        guard Date().timeIntervalSince(t) > 120, hasSources else { return }
+        Task {
+            await refreshLibraries(quiet: true)
+            revision += 1
+        }
+    }
     /// Message éphémère affiché en haut de l'écran.
     private(set) var toastText: String?
     /// Notes et « J'aime » modifiés pendant la session (uid → état), prioritaires sur les listes.
