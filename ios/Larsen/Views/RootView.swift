@@ -24,6 +24,7 @@ struct RootView: View {
             }
         }
         .animation(.spring(duration: 0.35), value: model.toastText)
+        .task { await player.restoreQueue() }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .background:

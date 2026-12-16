@@ -571,6 +571,10 @@ impl LarsenCore {
             } else {
                 subsonic::cover_url(&i.ss_conn(src)?, check_id(path)?, size)?
             };
+            // Au plus 6 pochettes téléchargées à la fois : en défilant vite une grille, les
+            // suivantes attendent au lieu de saturer le serveur et la connexion.
+            static ART_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(6);
+            let _slot = ART_SLOTS.acquire().await.map_err(|_| CoreError::msg("Pochette indisponible."))?;
             let r = i.http.get(url).timeout(Duration::from_secs(20)).send().await.map_err(|e| CoreError::msg(format!("Pochette injoignable : {e}")))?;
             if !r.status().is_success() {
                 return Err(CoreError::msg(format!("Pochette : le serveur a répondu {}", r.status())));
@@ -652,12 +656,23 @@ impl LarsenCore {
 
     /* ───────── File d'attente ───────── */
 
-    pub fn save_queue(&self, queue: SavedQueue) {
-        store::write_json(&self.inner.dir.join("queue.json"), &queue);
+    /// Enregistre la file (hors du fil principal : elle peut compter des milliers de titres).
+    pub async fn save_queue(&self, queue: SavedQueue) {
+        let path = self.inner.dir.join("queue.json");
+        let _ = on_rt(async move {
+            store::write_json(&path, &queue);
+            Ok(())
+        })
+        .await;
     }
 
-    pub fn load_queue(&self) -> Option<SavedQueue> {
-        store::read_json::<SavedQueue>(&self.inner.dir.join("queue.json")).filter(|q| !q.tracks.is_empty())
+    /// Relit la file enregistrée (hors du fil principal).
+    pub async fn load_queue(&self) -> Option<SavedQueue> {
+        let path = self.inner.dir.join("queue.json");
+        on_rt(async move { Ok(store::read_json::<SavedQueue>(&path).filter(|q| !q.tracks.is_empty())) })
+            .await
+            .ok()
+            .flatten()
     }
 
     /* ───────── Réglages ───────── */
@@ -1172,7 +1187,7 @@ mod tests {
         assert!(s.url.starts_with("http://nas:4533/rest/stream.view?") && s.url.contains("maxBitRate=320"));
 
         let q = SavedQueue { tracks: vec![t], index: 0, position: 12.5, shuffle: true, repeat_mode: RepeatMode::All };
-        core.save_queue(q.clone());
+        runtime().block_on(core.save_queue(q.clone()));
 
         let disk = std::fs::read_to_string(dir.join("config.json")).unwrap();
         assert!(!disk.contains("motdepasse-secret"), "aucun secret dans config.json");
@@ -1180,7 +1195,7 @@ mod tests {
         // Relance : tout est relu.
         let again = LarsenCore::new(dir.to_string_lossy().into(), mem.clone());
         assert_eq!(again.inner.cfg().client_id, cid);
-        assert_eq!(again.load_queue(), Some(q));
+        assert_eq!(runtime().block_on(again.load_queue()), Some(q));
         assert!(again.has_sources());
 
         again.remove_source("ss-1".into());

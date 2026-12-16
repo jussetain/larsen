@@ -79,7 +79,8 @@ final class ArtworkLoader {
         } onCancel: {
             Task { @MainActor in ArtworkLoader.shared.release(k) }
         }
-        if waiters[k] != nil { release(k) }
+        // Un écran annulé a déjà été décompté par onCancel : on ne le décompte pas deux fois.
+        if !Task.isCancelled { release(k) }
         if tasks[k] == task { tasks[k] = nil }
         if let img { memory.setObject(img, forKey: k as NSString, cost: Self.cost(img)) }
         return img

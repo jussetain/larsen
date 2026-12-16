@@ -54,6 +54,9 @@ final class Player {
     /// Atténuation de normalisation (ReplayGain) du titre en cours, 0…1.
     @ObservationIgnored private var gainFactor: Float = 1
     @ObservationIgnored private var triedAlternates: Set<String> = []
+    @ObservationIgnored private var restored = false
+    @ObservationIgnored private var savedMark = ""
+    @ObservationIgnored private var savedPosition: Double = -100
     @ObservationIgnored private var lastfmDone = false
 
     var current: Track? { queue.indices.contains(index) ? queue[index] : nil }
@@ -117,7 +120,7 @@ final class Player {
             MainActor.assumeIsolated { self?.configureSession() }
         })
         setupRemoteCommands()
-        restore()
+        // La file enregistrée est relue après le premier affichage (RootView → restoreQueue).
     }
 
     // MARK: - Commandes
@@ -813,13 +816,21 @@ final class Player {
     func persist() {
         lastSave = Date()
         guard !queue.isEmpty else { return }
-        core.saveQueue(queue: SavedQueue(
-            tracks: queue, index: UInt32(index), position: position, shuffle: shuffle, repeatMode: repeatMode
-        ))
+        // Rien de neuf (même file, même titre, position à peine bougée) : pas d'écriture.
+        let mark = "\(queue.count)|\(queue.first?.uid ?? "")|\(queue.last?.uid ?? "")|\(index)|\(shuffle)|\(repeatMode)"
+        if mark == savedMark, abs(position - savedPosition) < 5 { return }
+        savedMark = mark
+        savedPosition = position
+        let snapshot = SavedQueue(tracks: queue, index: UInt32(index), position: position, shuffle: shuffle, repeatMode: repeatMode)
+        let core = self.core
+        Task { await core.saveQueue(queue: snapshot) }
     }
 
-    private func restore() {
-        guard let saved = core.loadQueue(), !saved.tracks.isEmpty else { return }
+    /// Reprend la dernière file (une fois, après le premier affichage).
+    func restoreQueue() async {
+        guard !restored else { return }
+        restored = true
+        guard queue.isEmpty, let saved = await core.loadQueue(), !saved.tracks.isEmpty, queue.isEmpty else { return }
         queue = saved.tracks
         original = saved.tracks
         index = min(Int(saved.index), saved.tracks.count - 1)
