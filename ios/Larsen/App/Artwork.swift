@@ -1,7 +1,6 @@
 // Pochettes : chargées par le cœur Rust (qui seul connaît les jetons des serveurs), gardées en
-// mémoire (NSCache) et sur disque (Caches/Artwork), et couleur dominante pour teinter les fonds.
+// mémoire (NSCache) et sur disque (Caches/Artwork), et palette « Aura » pour éclairer les fonds.
 
-import CoreImage
 import SwiftUI
 import UIKit
 
@@ -12,7 +11,7 @@ final class ArtworkLoader {
     var core: LarsenCore?
     private let memory = NSCache<NSString, UIImage>()
     private var tasks: [String: Task<UIImage?, Never>] = [:]
-    private var colors: [String: UIColor] = [:]
+    private var palettes: [String: AuraPalette] = [:]
     private let dir: URL
 
     private init() {
@@ -60,32 +59,16 @@ final class ArtworkLoader {
         return img
     }
 
-    /// Couleur d'ambiance d'une pochette (moyenne, ravivée et assombrie pour un fond lisible).
-    func tint(_ key: String?) async -> Color? {
+    /// Palette « Aura » d'une pochette (deux couleurs dominantes → accent et halos), en cache.
+    func palette(_ key: String?) async -> AuraPalette? {
         guard let key else { return nil }
-        if let c = colors[key] { return Color(uiColor: c) }
+        if let p = palettes[key] { return p }
         guard let img = await image(key, size: 300) else { return nil }
-        let c = await Task.detached(priority: .utility) { img.ambientColor() }.value
-        guard let c else { return nil }
-        colors[key] = c
-        return Color(uiColor: c)
-    }
-}
-
-extension UIImage {
-    /// Moyenne de l'image, en couleur d'ambiance : saturation relevée, luminosité bornée.
-    func ambientColor() -> UIColor? {
-        guard let input = CIImage(image: self) else { return nil }
-        let extent = CIVector(cgRect: input.extent)
-        guard let filter = CIFilter(name: "CIAreaAverage", parameters: [kCIInputImageKey: input, kCIInputExtentKey: extent]),
-              let output = filter.outputImage else { return nil }
-        var px = [UInt8](repeating: 0, count: 4)
-        let ctx = CIContext(options: [.workingColorSpace: NSNull()])
-        ctx.render(output, toBitmap: &px, rowBytes: 4, bounds: CGRect(x: 0, y: 0, width: 1, height: 1), format: .RGBA8, colorSpace: nil)
-        let avg = UIColor(red: CGFloat(px[0]) / 255, green: CGFloat(px[1]) / 255, blue: CGFloat(px[2]) / 255, alpha: 1)
-        var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        guard avg.getHue(&h, saturation: &s, brightness: &b, alpha: &a) else { return avg }
-        return UIColor(hue: h, saturation: min(0.85, s * 1.35), brightness: max(0.32, min(0.62, b)), alpha: 1)
+        let dom = await Task.detached(priority: .utility) { img.dominantColors() }.value
+        guard let dom else { return nil }
+        let p = AuraPalette(dominant: dom.0, dom.1)
+        palettes[key] = p
+        return p
     }
 }
 
@@ -128,20 +111,5 @@ struct ArtworkView: View {
                 let img = await ArtworkLoader.shared.image(key, size: size)
                 withAnimation(.easeOut(duration: 0.2)) { image = img }
             }
-    }
-}
-
-/// Fond d'une page teinté par la pochette.
-struct TintBackground: View {
-    var color: Color?
-
-    var body: some View {
-        LinearGradient(
-            colors: [(color ?? Color(white: 0.16)).opacity(0.75), Color.black],
-            startPoint: .top,
-            endPoint: UnitPoint(x: 0.5, y: 0.6)
-        )
-        .ignoresSafeArea()
-        .animation(.easeInOut(duration: 0.6), value: color)
     }
 }

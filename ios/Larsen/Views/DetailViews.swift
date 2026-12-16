@@ -1,4 +1,4 @@
-// Pages album, artiste et playlist, au fond teinté par la pochette.
+// Pages album, artiste et playlist : fond « Aura » et teinte radiale tirée de la pochette.
 
 import SwiftUI
 
@@ -9,7 +9,7 @@ struct AlbumView: View {
     @State private var tracks: [Track] = []
     @State private var loading = false
     @State private var errorText: String?
-    @State private var tint: Color?
+    @State private var tint: AuraPalette?
     @State private var showArtist = false
 
     private var artist: Artist? {
@@ -29,20 +29,22 @@ struct AlbumView: View {
                     Button {
                         player.play(tracks, startAt: i)
                     } label: {
-                        TrackRow(track: t, showArtwork: false, number: Int(t.trackNumber))
+                        TrackRow(track: t, showArtwork: false, number: Int(t.trackNumber), hideArtist: album.artist)
                     }
                     .trackActions(t)
                     .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
                 }
             } footer: {
                 if !tracks.isEmpty {
                     Text("\(tracks.count) titres · \(formatLong(ms: tracks.reduce(0) { $0 + $1.durationMs }))")
+                        .auraKicker(Color.auraFaint)
+                        .padding(.top, 10)
                 }
             }
         }
         .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .background(TintBackground(color: tint))
+        .auraScreen(player.palette, tint: tint)
         .overlay {
             if tracks.isEmpty && loading {
                 ProgressView()
@@ -75,54 +77,52 @@ struct AlbumView: View {
         }
         .refreshable { await load() }
         .task(id: album.uid) {
-            tint = await ArtworkLoader.shared.tint(album.artwork)
+            tint = await ArtworkLoader.shared.palette(album.artwork)
         }
         .task(id: album.uid) { await load() }
     }
 
     private var header: some View {
         let state = model.state(album)
-        return VStack(spacing: 14) {
-            ArtworkView(key: album.artwork, size: 800, cornerRadius: 14, placeholder: "square.stack")
-                .frame(maxWidth: 280)
-                .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
-            VStack(spacing: 4) {
+        let accent = (tint ?? player.palette).accent
+        return VStack(spacing: 18) {
+            ArtworkView(key: album.artwork, size: 800, cornerRadius: 16, placeholder: "square.stack")
+                .frame(maxWidth: 270)
+                .auraCoverShadow(tint ?? player.palette, strong: true)
+                .padding(.top, 6)
+            VStack(spacing: 6) {
+                Text(album.year > 0 ? "Album · \(String(album.year))" : "Album")
+                    .auraKicker(accent)
                 Text(album.title)
-                    .font(.title2.bold())
+                    .auraTitle(.title)
                     .multilineTextAlignment(.center)
                 Button {
                     showArtist = true
                 } label: {
                     Text(album.artist)
-                        .font(.title3)
-                        .foregroundStyle(Color.larsen)
+                        .font(.aura(.title3, .bold))
+                        .foregroundStyle(Color.auraMuted)
                 }
                 .buttonStyle(.borderless)
                 .disabled(artist == nil)
-                if album.year > 0 {
-                    Text(String(album.year))
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
             }
             HStack(spacing: 12) {
                 Button {
                     player.play(tracks)
                 } label: {
-                    Label("Lire", systemImage: "play.fill").frame(maxWidth: .infinity)
+                    Label("Lire", systemImage: "play.fill")
                 }
-                .glassButton(prominent: true)
+                .buttonStyle(AuraPrimaryButtonStyle(palette: tint ?? player.palette))
                 Button {
                     player.play(tracks, shuffled: true)
                 } label: {
-                    Label("Aléatoire", systemImage: "shuffle").frame(maxWidth: .infinity)
+                    Label("Aléatoire", systemImage: "shuffle")
                 }
-                .glassButton()
+                .buttonStyle(AuraSecondaryButtonStyle())
             }
-            .controlSize(.large)
             .disabled(tracks.isEmpty)
             HStack(spacing: 16) {
-                RatingStars(halves: Int(state.rating), allowHalves: album.isPlex, size: 18) { h in
+                RatingStars(halves: Int(state.rating), allowHalves: album.isPlex, size: 18, color: accent) { h in
                     Task { await model.rate(album, halves: h) }
                 }
                 Button {
@@ -130,14 +130,16 @@ struct AlbumView: View {
                 } label: {
                     Image(systemName: state.liked ? "heart.fill" : "heart")
                         .font(.title3)
-                        .foregroundStyle(state.liked ? Color.larsenPink : Color.secondary)
+                        .foregroundStyle(state.liked ? accent : Color.auraFaint)
+                        .contentTransition(.symbolEffect(.replace))
+                        .frame(width: 44, height: 44)
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(AuraPressStyle(scale: 0.8))
                 .accessibilityLabel(state.liked ? "Je n'aime plus l'album" : "J'aime l'album")
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
+        .padding(.bottom, 4)
     }
 
     private func load() async {
@@ -159,42 +161,43 @@ struct PlaylistView: View {
     @State private var tracks: [Track] = []
     @State private var loading = false
     @State private var errorText: String?
-    @State private var tint: Color?
+    @State private var tint: AuraPalette?
 
     var body: some View {
         List {
             Section {
                 VStack(spacing: 14) {
-                    ArtworkView(key: playlist.artwork, size: 800, cornerRadius: 14, placeholder: "music.note.list")
+                    ArtworkView(key: playlist.artwork, size: 800, cornerRadius: 16, placeholder: "music.note.list")
                         .frame(maxWidth: 260)
-                        .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
-                    Text(playlist.title)
-                        .font(.title2.bold())
-                        .multilineTextAlignment(.center)
-                    if !playlist.summary.isEmpty {
-                        Text(playlist.summary)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                        .auraCoverShadow(tint ?? player.palette, strong: true)
+                    VStack(spacing: 6) {
+                        Text("Playlist · \(playlist.trackCount) titres\(playlist.durationMs > 0 ? " · " + formatLong(ms: playlist.durationMs) : "")\(playlist.smart ? " · intelligente" : "")")
+                            .auraKicker((tint ?? player.palette).accent)
                             .multilineTextAlignment(.center)
+                        Text(playlist.title)
+                            .auraTitle(.title)
+                            .multilineTextAlignment(.center)
+                        if !playlist.summary.isEmpty {
+                            Text(playlist.summary)
+                                .font(.aura(.subheadline, .semibold))
+                                .foregroundStyle(Color.auraMuted)
+                                .multilineTextAlignment(.center)
+                        }
                     }
-                    Text("\(playlist.trackCount) titres\(playlist.durationMs > 0 ? " · " + formatLong(ms: playlist.durationMs) : "")\(playlist.smart ? " · intelligente" : "")")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
                     HStack(spacing: 12) {
                         Button {
                             player.play(tracks)
                         } label: {
-                            Label("Lire", systemImage: "play.fill").frame(maxWidth: .infinity)
+                            Label("Lire", systemImage: "play.fill")
                         }
-                        .glassButton(prominent: true)
+                        .buttonStyle(AuraPrimaryButtonStyle(palette: tint ?? player.palette))
                         Button {
                             player.play(tracks, shuffled: true)
                         } label: {
-                            Label("Aléatoire", systemImage: "shuffle").frame(maxWidth: .infinity)
+                            Label("Aléatoire", systemImage: "shuffle")
                         }
-                        .glassButton()
+                        .buttonStyle(AuraSecondaryButtonStyle())
                     }
-                    .controlSize(.large)
                     .disabled(tracks.isEmpty)
                 }
                 .frame(maxWidth: .infinity)
@@ -211,12 +214,12 @@ struct PlaylistView: View {
                     }
                     .trackActions(t)
                     .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
                 }
             }
         }
         .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .background(TintBackground(color: tint))
+        .auraScreen(player.palette, tint: tint)
         .overlay {
             if tracks.isEmpty && loading {
                 ProgressView()
@@ -228,7 +231,7 @@ struct PlaylistView: View {
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }
         .task(id: playlist.uid) {
-            tint = await ArtworkLoader.shared.tint(playlist.artwork)
+            tint = await ArtworkLoader.shared.palette(playlist.artwork)
         }
         .task(id: playlist.uid) { await load() }
     }
@@ -253,7 +256,7 @@ struct ArtistView: View {
     @State private var top: [Track] = []
     @State private var loading = false
     @State private var errorText: String?
-    @State private var tint: Color?
+    @State private var tint: AuraPalette?
     private let columns = [GridItem(.flexible(), spacing: 16), GridItem(.flexible(), spacing: 16)]
 
     private var artworkKey: String? { artist.artwork ?? albums.first?.artwork }
@@ -263,26 +266,29 @@ struct ArtistView: View {
             VStack(alignment: .leading, spacing: 24) {
                 VStack(spacing: 14) {
                     ArtworkView(key: artworkKey, size: 600, cornerRadius: 110, placeholder: "music.mic")
-                        .frame(width: 220, height: 220)
-                        .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
-                    Text(artist.name)
-                        .font(.largeTitle.bold())
-                        .multilineTextAlignment(.center)
+                        .frame(width: 210, height: 210)
+                        .auraCoverShadow(tint ?? player.palette, strong: true)
+                    VStack(spacing: 6) {
+                        Text(albums.isEmpty ? "Artiste" : "Artiste · \(albums.count) album\(albums.count > 1 ? "s" : "")")
+                            .auraKicker((tint ?? player.palette).accent)
+                        Text(artist.name)
+                            .auraTitle(.largeTitle)
+                            .multilineTextAlignment(.center)
+                    }
                     HStack(spacing: 12) {
                         Button {
                             player.play(top)
                         } label: {
-                            Label("Lire", systemImage: "play.fill").frame(maxWidth: .infinity)
+                            Label("Lire", systemImage: "play.fill")
                         }
-                        .glassButton(prominent: true)
+                        .buttonStyle(AuraPrimaryButtonStyle(palette: tint ?? player.palette))
                         Button {
                             Task { await shuffleAll() }
                         } label: {
-                            Label("Aléatoire", systemImage: "shuffle").frame(maxWidth: .infinity)
+                            Label("Aléatoire", systemImage: "shuffle")
                         }
-                        .glassButton()
+                        .buttonStyle(AuraSecondaryButtonStyle())
                     }
-                    .controlSize(.large)
                     .disabled(albums.isEmpty && top.isEmpty)
                 }
                 .frame(maxWidth: .infinity)
@@ -291,7 +297,7 @@ struct ArtistView: View {
                 if !top.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Titres populaires")
-                            .font(.title2.bold())
+                            .auraTitle()
                             .accessibilityAddTraits(.isHeader)
                         ForEach(Array(top.prefix(5).enumerated()), id: \.offset) { i, t in
                             Button {
@@ -299,9 +305,8 @@ struct ArtistView: View {
                             } label: {
                                 TrackRow(track: t)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(AuraPressStyle(scale: 0.98))
                             .contextMenu { TrackMenuItems(track: t) }
-                            if i < min(top.count, 5) - 1 { Divider() }
                         }
                     }
                     .padding(.horizontal)
@@ -310,14 +315,14 @@ struct ArtistView: View {
                 if !albums.isEmpty {
                     VStack(alignment: .leading, spacing: 12) {
                         Text("Albums")
-                            .font(.title2.bold())
+                            .auraTitle()
                             .accessibilityAddTraits(.isHeader)
                         LazyVGrid(columns: columns, spacing: 20) {
                             ForEach(albums, id: \.uid) { album in
                                 NavigationLink(value: album) {
                                     AlbumCard(album: album)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(AuraPressStyle())
                                 .contextMenu { AlbumMenuItems(album: album) }
                             }
                         }
@@ -327,7 +332,7 @@ struct ArtistView: View {
             }
             .padding(.vertical)
         }
-        .background(TintBackground(color: tint))
+        .auraScreen(player.palette, tint: tint)
         .overlay {
             if albums.isEmpty && top.isEmpty && loading {
                 ProgressView()
@@ -340,7 +345,7 @@ struct ArtistView: View {
         .refreshable { await load() }
         .task(id: artist.uid) { await load() }
         .task(id: artworkKey) {
-            tint = await ArtworkLoader.shared.tint(artworkKey)
+            tint = await ArtworkLoader.shared.palette(artworkKey)
         }
     }
 

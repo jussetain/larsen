@@ -5,6 +5,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
+    @Environment(Player.self) private var player
     @State private var addSheet: SourceSheet?
     @State private var pendingRemoval: SourceInfo?
 
@@ -14,7 +15,7 @@ struct SettingsView: View {
                 ForEach(model.sources, id: \.id) { s in
                     HStack(spacing: 12) {
                         Image(systemName: s.kind == .plex ? "play.square.stack" : "server.rack")
-                            .foregroundStyle(Color.larsen)
+                            .foregroundStyle(.tint)
                             .frame(width: 28)
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
@@ -128,6 +129,7 @@ struct SettingsView: View {
                 LabeledContent("Cœur", value: model.core.version())
             }
         }
+        .auraScreen(player.palette)
         .navigationTitle("Réglages")
         .sheet(item: $addSheet) { s in
             NavigationStack {

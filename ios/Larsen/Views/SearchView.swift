@@ -59,6 +59,7 @@ struct SearchView: View {
                 ContentUnavailableView.search(text: q)
             }
         }
+        .auraScreen(player.palette)
         .navigationTitle("Recherche")
         .searchable(text: $query, prompt: "Artistes, albums, titres")
         .autocorrectionDisabled()

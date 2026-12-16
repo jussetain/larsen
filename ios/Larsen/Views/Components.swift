@@ -1,13 +1,7 @@
-// Éléments d'interface partagés : couleurs, formats, cartes, lignes de titres, étoiles,
-// menus contextuels et actions de balayage.
+// Éléments d'interface partagés : formats, cartes, lignes de titres, étoiles, menus
+// contextuels et actions de balayage. Couleurs, police et signes « Aura » : App/Aura.swift.
 
 import SwiftUI
-
-extension Color {
-    /// Violet du logo Larsen.
-    static let larsen = Color(red: 0.56, green: 0.48, blue: 1.0)
-    static let larsenPink = Color(red: 1.0, green: 0.42, blue: 0.63)
-}
 
 extension Track {
     var isPlex: Bool { isPlexSource(sourceId) }
@@ -77,15 +71,32 @@ struct AlbumCard: View {
     let album: Album
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ArtworkView(key: album.artwork, size: 400, cornerRadius: 10, placeholder: "square.stack")
-            Text(album.title)
-                .font(.subheadline.weight(.semibold))
+        CoverCard(artwork: album.artwork, title: album.title, subtitle: album.artist, placeholder: "square.stack")
+    }
+}
+
+/// Carte de pochette (album, playlist) : pochette ombrée, titre en gras, sous-titre atténué.
+struct CoverCard: View {
+    @Environment(Player.self) private var player
+    let artwork: String?
+    let title: String
+    let subtitle: String
+    var placeholder = "square.stack"
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ArtworkView(key: artwork, size: 400, cornerRadius: 12, placeholder: placeholder)
+                .auraCoverShadow(player.palette)
+                .padding(.bottom, 10)
+            Text(title)
+                .font(.aura(.subheadline, .bold))
+                .foregroundStyle(Color.auraText)
                 .lineLimit(1)
-            Text(album.artist)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+            Text(subtitle)
+                .font(.aura(.footnote, .semibold))
+                .foregroundStyle(Color.auraMuted)
                 .lineLimit(1)
+                .padding(.top, 2)
         }
         .accessibilityElement(children: .combine)
     }
@@ -99,10 +110,10 @@ struct AlbumRow: View {
             ArtworkView(key: album.artwork, size: 120, cornerRadius: 6, placeholder: "square.stack")
                 .frame(width: 52, height: 52)
             VStack(alignment: .leading, spacing: 2) {
-                Text(album.title).lineLimit(1)
+                Text(album.title).font(.aura(.body, .bold)).lineLimit(1)
                 Text(album.year > 0 ? "\(album.artist) · \(String(album.year))" : album.artist)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .font(.aura(.subheadline, .semibold))
+                    .foregroundStyle(Color.auraMuted)
                     .lineLimit(1)
             }
         }
@@ -117,7 +128,7 @@ struct ArtistRow: View {
         HStack(spacing: 12) {
             ArtworkView(key: artist.artwork, size: 120, cornerRadius: 26, placeholder: "music.mic")
                 .frame(width: 52, height: 52)
-            Text(artist.name).lineLimit(1)
+            Text(artist.name).font(.aura(.body, .bold)).lineLimit(1)
         }
         .accessibilityElement(children: .combine)
     }
@@ -131,10 +142,10 @@ struct PlaylistRow: View {
             ArtworkView(key: playlist.artwork, size: 120, cornerRadius: 6, placeholder: "music.note.list")
                 .frame(width: 52, height: 52)
             VStack(alignment: .leading, spacing: 2) {
-                Text(playlist.title).lineLimit(1)
+                Text(playlist.title).font(.aura(.body, .bold)).lineLimit(1)
                 Text(playlist.summary.isEmpty ? "\(playlist.trackCount) titres" : playlist.summary)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .font(.aura(.subheadline, .semibold))
+                    .foregroundStyle(Color.auraMuted)
                     .lineLimit(1)
             }
         }
@@ -148,50 +159,62 @@ struct TrackRow: View {
     let track: Track
     var showArtwork = true
     var number: Int?
+    /// Artiste à ne pas répéter (celui de l'album affiché) : sous-titre masqué s'il est identique.
+    var hideArtist: String?
 
     private var isCurrent: Bool { player.current?.uid == track.uid }
 
     var body: some View {
         let state = model.state(track)
+        let accent = player.palette.accent
         HStack(spacing: 12) {
             if showArtwork {
-                ArtworkView(key: track.artwork, size: 120, cornerRadius: 6)
-                    .frame(width: 44, height: 44)
+                ArtworkView(key: track.artwork, size: 120, cornerRadius: 8)
+                    .frame(width: 46, height: 46)
             } else {
-                Text(number.map { String($0) } ?? "")
-                    .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .frame(minWidth: 22, alignment: .trailing)
+                ZStack {
+                    if isCurrent {
+                        EqualizerBars(color: accent, active: player.isPlaying)
+                    } else {
+                        Text(number.map { String($0) } ?? "")
+                            .font(.aura(.subheadline, .bold).monospacedDigit())
+                            .foregroundStyle(Color.auraFaint)
+                    }
+                }
+                .frame(minWidth: 24, alignment: .trailing)
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(track.title)
-                    .foregroundStyle(isCurrent ? Color.larsen : Color.primary)
+                    .font(.aura(.body, .bold))
+                    .foregroundStyle(isCurrent ? accent : Color.auraText)
                     .lineLimit(1)
-                Text(track.artist)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                if track.artist != hideArtist {
+                    Text(track.artist)
+                        .font(.aura(.subheadline, .semibold))
+                        .foregroundStyle(Color.auraMuted)
+                        .lineLimit(1)
+                }
             }
             Spacer(minLength: 6)
-            if isCurrent {
-                Image(systemName: "waveform")
-                    .symbolEffect(.variableColor.iterative, isActive: player.isPlaying)
-                    .foregroundStyle(Color.larsen)
-                    .accessibilityLabel("En lecture")
+            if isCurrent && showArtwork {
+                EqualizerBars(color: accent, active: player.isPlaying)
             }
             if state.liked {
                 Image(systemName: "heart.fill")
                     .font(.caption)
-                    .foregroundStyle(Color.larsenPink)
+                    .foregroundStyle(accent)
                     .accessibilityLabel("Aimé")
             } else if state.rating > 0 {
                 StarsBadge(halves: Int(state.rating))
             }
             Text(formatDuration(ms: track.durationMs))
-                .font(.footnote.monospacedDigit())
-                .foregroundStyle(.secondary)
+                .font(.aura(.footnote, .semibold).monospacedDigit())
+                .foregroundStyle(Color.auraFaint)
         }
+        .padding(.vertical, 2)
         .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(isCurrent ? "En lecture" : "")
     }
 }
 
@@ -204,8 +227,8 @@ struct StarsBadge: View {
             Image(systemName: halves % 2 == 1 && halves < 2 ? "star.leadinghalf.filled" : "star.fill")
             Text(halves % 2 == 0 ? "\(halves / 2)" : String(format: "%.1f", Double(halves) / 2).replacingOccurrences(of: ".", with: ","))
         }
-        .font(.caption2.weight(.semibold))
-        .foregroundStyle(.yellow.opacity(0.85))
+        .font(.aura(.caption2, .heavy))
+        .foregroundStyle(.tint)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Note : \(starsLabel(halves))")
     }
@@ -217,6 +240,7 @@ struct RatingStars: View {
     let halves: Int
     let allowHalves: Bool
     var size: CGFloat = 22
+    var color: Color = .accentColor
     let onSet: (Int) -> Void
 
     private func symbol(_ k: Int) -> String {
@@ -230,7 +254,9 @@ struct RatingStars: View {
             ForEach(1...5, id: \.self) { k in
                 Image(systemName: symbol(k))
                     .font(.system(size: size))
-                    .foregroundStyle(halves >= 2 * k - 1 ? Color.yellow : Color.white.opacity(0.35))
+                    .foregroundStyle(halves >= 2 * k - 1 ? color : Color.white.opacity(0.3))
+                    .shadow(color: halves >= 2 * k - 1 ? color.opacity(0.5) : .clear, radius: 6)
+                    .symbolEffect(.bounce, value: halves >= 2 * k - 1)
                     .frame(width: size + 8, height: size + 8)
                     .contentShape(Rectangle())
                     .onTapGesture(coordinateSpace: .local) { p in
@@ -419,7 +445,7 @@ struct ToastView: View {
 
     var body: some View {
         Text(text)
-            .font(.subheadline.weight(.medium))
+            .font(.aura(.subheadline, .bold))
             .multilineTextAlignment(.center)
             .padding(.horizontal, 16)
             .padding(.vertical, 10)

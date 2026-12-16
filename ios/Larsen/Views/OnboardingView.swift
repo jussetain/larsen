@@ -11,46 +11,47 @@ enum SourceSheet: String, Identifiable {
 
 struct OnboardingView: View {
     @State private var sheet: SourceSheet?
+    @State private var appeared = false
 
     var body: some View {
         VStack(spacing: 24) {
             Spacer()
-            Image(systemName: "waveform")
-                .font(.system(size: 72, weight: .semibold))
-                .foregroundStyle(LinearGradient(colors: [.larsen, .larsenPink], startPoint: .topLeading, endPoint: .bottomTrailing))
-                .accessibilityHidden(true)
-            Text("Larsen")
-                .font(.largeTitle.bold())
-            Text("Ta musique, depuis ton serveur Plex ou Subsonic.")
-                .font(.title3)
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
+            LarsenMark(size: 84)
+                .scaleEffect(appeared ? 1 : 0.6)
+                .rotationEffect(.degrees(appeared ? 0 : -25))
+                .animation(.spring(response: 0.7, dampingFraction: 0.55), value: appeared)
+            VStack(spacing: 10) {
+                Text("Larsen")
+                    .auraTitle(.largeTitle)
+                Text("Ta musique, depuis ton serveur Plex ou Subsonic.")
+                    .font(.aura(.title3, .semibold))
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(Color.auraMuted)
+            }
             Spacer()
             VStack(spacing: 12) {
                 Button {
                     sheet = .plex
                 } label: {
                     Label("Se connecter à Plex", systemImage: "play.square.stack")
-                        .frame(maxWidth: .infinity)
                 }
-                .glassButton(prominent: true)
-                .controlSize(.large)
+                .buttonStyle(AuraPrimaryButtonStyle(palette: .rest))
                 Button {
                     sheet = .subsonic
                 } label: {
                     Label("Ajouter un serveur Subsonic", systemImage: "server.rack")
-                        .frame(maxWidth: .infinity)
                 }
-                .glassButton()
-                .controlSize(.large)
+                .buttonStyle(AuraSecondaryButtonStyle())
                 Text("Plex et Subsonic sont facultatifs : tu peux en ajouter un, l'autre ou les deux.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .font(.aura(.footnote, .semibold))
+                    .foregroundStyle(Color.auraFaint)
+                    .padding(.top, 4)
                     .multilineTextAlignment(.center)
             }
         }
         .padding(24)
-        .background(TintBackground(color: Color.larsen.opacity(0.6)))
+        .background(AuraBackground(palette: .rest, intensity: 1.4))
+        .onAppear { appeared = true }
         .sheet(item: $sheet) { s in
             NavigationStack {
                 switch s {

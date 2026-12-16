@@ -39,7 +39,8 @@ final class Player {
     private(set) var repeatMode: RepeatMode = .off
     /// Pochette du titre en cours (lecteur, écran verrouillé) et couleur d'ambiance.
     private(set) var artwork: UIImage?
-    private(set) var tint: Color?
+    /// Palette « Aura » du titre en cours (repos : palette du bureau).
+    private(set) var palette: AuraPalette = .rest
 
     var current: Track? { queue.indices.contains(index) ? queue[index] : nil }
     var upcoming: [Track] { index + 1 < queue.count ? Array(queue[(index + 1)...]) : [] }
@@ -531,7 +532,7 @@ final class Player {
         updateNowPlaying()
         guard let t = current else {
             artwork = nil
-            tint = nil
+            palette = .rest
             return
         }
         let uid = t.uid
@@ -543,12 +544,12 @@ final class Player {
         Task {
             if let key = t.artwork {
                 let img = await ArtworkLoader.shared.image(key, size: 600)
-                let color = await ArtworkLoader.shared.tint(key)
+                let pal = await ArtworkLoader.shared.palette(key)
                 guard current?.uid == uid else { return }
                 artwork = img
-                tint = color
+                palette = pal ?? .rest
             } else {
-                tint = nil
+                palette = .rest
             }
             updateNowPlaying()
             // Note et « J'aime » actuels (un titre venu d'une liste ne les porte pas toujours).

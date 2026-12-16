@@ -32,6 +32,7 @@ struct LibraryView: View {
                 ContentUnavailableView("Aucune bibliothèque", systemImage: "music.note.house", description: Text("Ajoute une source dans les Réglages."))
             }
         }
+        .auraScreen(player.palette)
         .navigationTitle("Bibliothèque")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) { LibraryPicker() }

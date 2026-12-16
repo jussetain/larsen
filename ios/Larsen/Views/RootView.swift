@@ -102,17 +102,25 @@ struct MiniPlayer: View {
     let open: () -> Void
 
     var body: some View {
+        let pal = player.palette
         HStack(spacing: 12) {
-            ArtworkView(key: player.current?.artwork, size: 120, cornerRadius: 6)
-                .frame(width: 36, height: 36)
+            ArtworkView(key: player.current?.artwork, size: 120, cornerRadius: 8, placeholder: "waveform")
+                .frame(width: 38, height: 38)
+                .shadow(color: pal.soft, radius: 8)
             VStack(alignment: .leading, spacing: 1) {
                 Text(player.current?.title ?? "Rien en lecture")
-                    .font(.subheadline.weight(.semibold))
+                    .font(.aura(.subheadline, .heavy))
+                    .foregroundStyle(Color.auraText)
                     .lineLimit(1)
                 if let artist = player.current?.artist {
                     Text(artist)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.aura(.caption, .semibold))
+                        .foregroundStyle(Color.auraMuted)
+                        .lineLimit(1)
+                } else {
+                    Text("Mélange toute ta bibliothèque")
+                        .font(.aura(.caption, .semibold))
+                        .foregroundStyle(Color.auraFaint)
                         .lineLimit(1)
                 }
             }
@@ -151,13 +159,45 @@ struct MiniPlayer: View {
                 .accessibilityLabel("Titre suivant")
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AuraPressStyle(scale: 0.85))
+        .foregroundStyle(Color.auraText)
         .padding(.horizontal, 12)
+        .frame(maxHeight: .infinity)
+        .background {
+            // Verre teinté par la pochette, comme la barre de lecture du bureau.
+            LinearGradient(colors: [pal.c1.opacity(0.32), .clear, pal.c2.opacity(0.26)], startPoint: .leading, endPoint: .trailing)
+                .animation(.easeInOut(duration: 1.4), value: pal)
+        }
+        .overlay(alignment: .bottom) {
+            if player.current != nil {
+                MiniProgress(color: pal.accent)
+                    .padding(.horizontal, 22)
+                    .padding(.bottom, 3)
+            }
+        }
         .contentShape(Rectangle())
         .onTapGesture {
             if player.current != nil { open() }
         }
         .accessibilityElement(children: .contain)
         .accessibilityAction(named: "Ouvrir le lecteur") { open() }
+    }
+}
+
+/// Fine progression du mini-lecteur.
+private struct MiniProgress: View {
+    @Environment(Player.self) private var player
+    var color: Color
+
+    var body: some View {
+        GeometryReader { geo in
+            let k = player.duration > 0 ? min(1, max(0, player.position / player.duration)) : 0
+            Capsule()
+                .fill(color)
+                .frame(width: geo.size.width * k, height: 2)
+                .shadow(color: color, radius: 3)
+        }
+        .frame(height: 2)
+        .accessibilityHidden(true)
     }
 }

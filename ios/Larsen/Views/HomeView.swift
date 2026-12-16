@@ -13,25 +13,27 @@ struct HomeView: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 28) {
+            LazyVStack(alignment: .leading, spacing: 32) {
                 if let lib = model.selectedLibrary {
-                    HStack(spacing: 12) {
-                        Button {
-                            Task { await player.shuffleLibrary(lib) }
-                        } label: {
-                            Label("Aléatoire", systemImage: "shuffle")
-                                .frame(maxWidth: .infinity)
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text("\(greeting) · \(lib.title)")
+                            .auraKicker(player.palette.accent)
+                            .lineLimit(1)
+                        HStack(spacing: 12) {
+                            Button {
+                                Task { await player.shuffleLibrary(lib) }
+                            } label: {
+                                Label("Aléatoire", systemImage: "shuffle")
+                            }
+                            .buttonStyle(AuraPrimaryButtonStyle(palette: player.palette))
+                            NavigationLink {
+                                LikedTracksView()
+                            } label: {
+                                Label("Titres aimés", systemImage: "heart.fill")
+                            }
+                            .buttonStyle(AuraSecondaryButtonStyle())
                         }
-                        .glassButton(prominent: true)
-                        NavigationLink {
-                            LikedTracksView()
-                        } label: {
-                            Label("Titres aimés", systemImage: "heart.fill")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .glassButton()
                     }
-                    .controlSize(.large)
                     .padding(.horizontal)
                 }
                 ForEach(shelves, id: \.id) { shelf in
@@ -40,26 +42,17 @@ struct HomeView: View {
                 if !playlists.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Playlists")
-                            .font(.title2.bold())
+                            .auraTitle()
                             .padding(.horizontal)
                             .accessibilityAddTraits(.isHeader)
                         ScrollView(.horizontal, showsIndicators: false) {
                             LazyHStack(alignment: .top, spacing: 14) {
                                 ForEach(playlists, id: \.uid) { p in
                                     NavigationLink(value: p) {
-                                        VStack(alignment: .leading, spacing: 6) {
-                                            ArtworkView(key: p.artwork, size: 400, cornerRadius: 10, placeholder: "music.note.list")
-                                            Text(p.title)
-                                                .font(.subheadline.weight(.semibold))
-                                                .lineLimit(1)
-                                            Text("\(p.trackCount) titres")
-                                                .font(.footnote)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        .frame(width: 150)
-                                        .accessibilityElement(children: .combine)
+                                        CoverCard(artwork: p.artwork, title: p.title, subtitle: "\(p.trackCount) titres", placeholder: "music.note.list")
+                                            .frame(width: 150)
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(AuraPressStyle())
                                     .contextMenu {
                                         Button {
                                             Task { await player.playPlaylist(p) }
@@ -78,11 +71,14 @@ struct HomeView: View {
                         }
                         .contentMargins(.horizontal, 16, for: .scrollContent)
                         .scrollTargetBehavior(.viewAligned)
+            .scrollClipDisabled() // ombres des pochettes non rognées
                     }
                 }
             }
-            .padding(.vertical)
+            .padding(.top, 4)
+            .padding(.bottom, 24)
         }
+        .auraScreen(player.palette)
         .overlay {
             if model.selectedLibrary == nil {
                 ContentUnavailableView(
@@ -113,6 +109,16 @@ struct HomeView: View {
         .task(id: model.selectedLibrary?.id) { await load() }
     }
 
+    /// Salutation selon l'heure, en kicker.
+    private var greeting: String {
+        switch Calendar.current.component(.hour, from: .now) {
+        case 5..<12: "Bonjour"
+        case 12..<18: "Bon après-midi"
+        case 18..<23: "Bonsoir"
+        default: "Bonne nuit"
+        }
+    }
+
     private func load() async {
         guard let lib = model.selectedLibrary else {
             shelves = []
@@ -138,7 +144,7 @@ struct ShelfView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(shelf.title)
-                .font(.title2.bold())
+                .auraTitle()
                 .padding(.horizontal)
                 .accessibilityAddTraits(.isHeader)
             ScrollView(.horizontal, showsIndicators: false) {
@@ -147,7 +153,7 @@ struct ShelfView: View {
                         NavigationLink(value: album) {
                             AlbumCard(album: album).frame(width: 150)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(AuraPressStyle())
                         .contextMenu { AlbumMenuItems(album: album) }
                     }
                 }
@@ -155,6 +161,7 @@ struct ShelfView: View {
             }
             .contentMargins(.horizontal, 16, for: .scrollContent)
             .scrollTargetBehavior(.viewAligned)
+            .scrollClipDisabled() // ombres des pochettes non rognées
         }
     }
 }

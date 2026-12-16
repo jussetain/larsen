@@ -15,6 +15,7 @@ struct LarsenApp: App {
         let model = AppModel()
         _model = State(initialValue: model)
         _player = State(initialValue: Player(model: model))
+        AuraAppearance.install()
     }
 
     var body: some Scene {
@@ -22,7 +23,8 @@ struct LarsenApp: App {
             RootView()
                 .environment(model)
                 .environment(player)
-                .tint(.larsen)
+                .font(.aura(.body))
+                .tint(player.palette.accent)
                 .preferredColorScheme(.dark)
         }
     }
