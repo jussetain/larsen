@@ -9,7 +9,6 @@ struct NowPlayingView: View {
     @Environment(Player.self) private var player
     @Environment(AppModel.self) private var model
     @State private var pane: Pane = .artwork
-    @State private var scrub: Double?
 
     enum Pane { case artwork, lyrics, queue }
 
@@ -29,7 +28,7 @@ struct NowPlayingView: View {
                 if let t = player.current {
                     info(t)
                 }
-                progress
+                PlaybackProgress()
                 controls
                 bottomBar
             }
@@ -100,39 +99,6 @@ struct NowPlayingView: View {
     }
 
     // MARK: - Progression
-
-    private var progress: some View {
-        let shown = scrub ?? player.position
-        let total = max(player.duration, 1)
-        return VStack(spacing: 2) {
-            AuraSeekBar(
-                value: min(shown, total) / total,
-                total: player.duration,
-                color: player.palette.accent,
-                shape: player.waveform,
-                onScrub: { scrub = $0 * total },
-                onCommit: {
-                    if let s = scrub { player.seek(to: s) }
-                    scrub = nil
-                }
-            )
-            .accessibilityLabel("Position dans le titre")
-            .accessibilityValue("\(formatTime(shown)) sur \(formatTime(player.duration))")
-            HStack {
-                Text(formatTime(shown))
-                    .foregroundStyle(scrub == nil ? Color.auraText.opacity(0.85) : player.palette.accent)
-                Spacer()
-                if player.isBuffering {
-                    ProgressView().controlSize(.mini)
-                }
-                Spacer()
-                Text("-" + formatTime(max(0, player.duration - shown)))
-                    .foregroundStyle(Color.auraMuted)
-            }
-            .font(.aura(.footnote, .bold).monospacedDigit())
-            .accessibilityHidden(true)
-        }
-    }
 
     // MARK: - Commandes
 
@@ -345,6 +311,45 @@ struct AuraSeekBar: View {
     }
 }
 
+/// Barre d'avancement et temps : seule vue du lecteur qui suit la position (4 fois par seconde).
+struct PlaybackProgress: View {
+    @Environment(Player.self) private var player
+    @State private var scrub: Double?
+
+    var body: some View {
+        let shown = scrub ?? player.position
+        let total = max(player.duration, 1)
+        VStack(spacing: 2) {
+            AuraSeekBar(
+                value: min(shown, total) / total,
+                total: player.duration,
+                color: player.palette.accent,
+                shape: player.waveform,
+                onScrub: { scrub = $0 * total },
+                onCommit: {
+                    if let s = scrub { player.seek(to: s) }
+                    scrub = nil
+                }
+            )
+            .accessibilityLabel("Position dans le titre")
+            .accessibilityValue("\(formatTime(shown)) sur \(formatTime(player.duration))")
+            HStack {
+                Text(formatTime(shown))
+                    .foregroundStyle(scrub == nil ? Color.auraText.opacity(0.85) : player.palette.accent)
+                Spacer()
+                if player.isBuffering {
+                    ProgressView().controlSize(.mini)
+                }
+                Spacer()
+                Text("-" + formatTime(max(0, player.duration - shown)))
+                    .foregroundStyle(Color.auraMuted)
+            }
+            .font(.aura(.footnote, .bold).monospacedDigit())
+            .accessibilityHidden(true)
+        }
+    }
+}
+
 // MARK: - Paroles
 
 struct LyricsView: View {
@@ -352,6 +357,7 @@ struct LyricsView: View {
     @Environment(AppModel.self) private var model
     @State private var lyrics: Lyrics?
     @State private var loading = false
+    @State private var active: Int?
 
     var body: some View {
         Group {
@@ -372,15 +378,8 @@ struct LyricsView: View {
         .task(id: player.current?.uid) { await load() }
     }
 
-    private func currentLine(_ l: Lyrics) -> Int? {
-        guard l.synced else { return nil }
-        let p = player.position + 0.3
-        return l.lines.lastIndex { ($0.time ?? .infinity) <= p }
-    }
-
     private func lyricsList(_ l: Lyrics) -> some View {
-        let active = currentLine(l)
-        return ScrollViewReader { proxy in
+        ScrollViewReader { proxy in
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 18) {
                     ForEach(Array(l.lines.enumerated()), id: \.offset) { i, line in
@@ -412,6 +411,7 @@ struct LyricsView: View {
                 if let active { proxy.scrollTo(active, anchor: .center) }
             }
         }
+        .background { LyricsClock(lyrics: l, active: $active) }
     }
 
     private func load() async {
@@ -428,11 +428,31 @@ struct LyricsView: View {
     }
 }
 
+/// Suit la position de lecture et ne publie que les changements de ligne active.
+private struct LyricsClock: View {
+    @Environment(Player.self) private var player
+    let lyrics: Lyrics
+    @Binding var active: Int?
+
+    var body: some View {
+        let line = current
+        Color.clear
+            .onChange(of: line, initial: true) { _, new in if new != active { active = new } }
+    }
+
+    private var current: Int? {
+        guard lyrics.synced else { return nil }
+        let p = player.position + 0.3
+        return lyrics.lines.lastIndex { ($0.time ?? .infinity) <= p }
+    }
+}
+
 // MARK: - File d'attente
 
 struct QueueView: View {
     @Environment(Player.self) private var player
     @State private var editing = false
+    private var upcoming: [Track] { player.upcoming }
 
     /// « 12 titres · 48 min » : ce qu'il reste à écouter après le titre en cours.
     private var upcomingSummary: String {
@@ -452,11 +472,11 @@ struct QueueView: View {
                 }
             }
             Section {
-                ForEach(Array(player.upcoming.enumerated()), id: \.offset) { i, t in
+                ForEach(QueueEntry.list(upcoming)) { e in
                     Button {
-                        player.jump(to: player.index + 1 + i)
+                        player.jump(to: player.index + 1 + e.offset)
                     } label: {
-                        TrackRow(track: t)
+                        TrackRow(track: e.track)
                     }
                     .listRowBackground(Color.clear)
                 }
@@ -545,6 +565,22 @@ struct QueueMenuItems: View {
             player.clearUpcoming()
         } label: {
             Label("Vider la file", systemImage: "trash")
+        }
+    }
+}
+
+/// Ligne de file : identité stable même si un titre y figure plusieurs fois.
+struct QueueEntry: Identifiable {
+    let id: String
+    let offset: Int
+    let track: Track
+
+    static func list(_ tracks: [Track]) -> [QueueEntry] {
+        var seen: [String: Int] = [:]
+        return tracks.enumerated().map { i, t in
+            let n = seen[t.uid, default: 0]
+            seen[t.uid] = n + 1
+            return QueueEntry(id: "\(t.uid)#\(n)", offset: i, track: t)
         }
     }
 }

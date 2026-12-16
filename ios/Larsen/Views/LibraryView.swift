@@ -7,7 +7,7 @@ struct LibraryView: View {
     @Environment(AppModel.self) private var model
     @Environment(Player.self) private var player
     @State private var recent: [Album] = []
-    private let columns = [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
+    private let columns = [GridItem(.adaptive(minimum: 150), spacing: 14)]
 
     var body: some View {
         ScrollView {
@@ -111,7 +111,7 @@ struct AlbumsGridView: View {
     @State private var exhausted = false
     @State private var errorText: String?
     private let page: UInt32 = 120
-    private let columns = [GridItem(.flexible(), spacing: 16), GridItem(.flexible(), spacing: 16)]
+    private let columns = [GridItem(.adaptive(minimum: 150), spacing: 16)]
 
     var body: some View {
         ScrollView {

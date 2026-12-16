@@ -86,7 +86,7 @@ struct CoverCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ArtworkView(key: artwork, size: 400, cornerRadius: 12, placeholder: placeholder)
-                .auraCoverShadow(player.palette)
+                .auraCardShadow()
                 .padding(.bottom, 10)
             Text(title)
                 .font(.aura(.subheadline, .bold))
@@ -257,7 +257,7 @@ struct RatingStars: View {
                     .foregroundStyle(halves >= 2 * k - 1 ? color : Color.auraTrack)
                     .shadow(color: halves >= 2 * k - 1 ? color.opacity(0.5) : .clear, radius: 6)
                     .symbolEffect(.bounce, value: halves >= 2 * k - 1)
-                    .frame(width: size + 8, height: size + 8)
+                    .frame(width: size + 8, height: max(44, size + 8))
                     .contentShape(Rectangle())
                     .onTapGesture(coordinateSpace: .local) { p in
                         let half = allowHalves && p.x < (size + 8) / 2

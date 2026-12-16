@@ -70,7 +70,8 @@ struct OnboardingView: View {
 /// jamais d'autre app. Fermée par l'utilisateur, ou par le code dès que le PIN est validé.
 @MainActor
 final class WebAuth: NSObject, WKNavigationDelegate, WKUIDelegate, UIAdaptivePresentationControllerDelegate {
-    private static let desktopUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+    /// Identité Safari : sans elle, les connexions Google / Apple de plex.tv refusent la vue web.
+    private static let safariUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
     private weak var sheet: UIViewController?
     private var finish: (() -> Void)?
 
@@ -80,7 +81,7 @@ final class WebAuth: NSObject, WKNavigationDelegate, WKUIDelegate, UIAdaptivePre
             finish = { cont.resume() }
             guard let top = Self.topController() else { return done() }
             let web = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
-            web.customUserAgent = Self.desktopUA
+            web.customUserAgent = Self.safariUA
             web.navigationDelegate = self
             web.uiDelegate = self
             let page = UIViewController()

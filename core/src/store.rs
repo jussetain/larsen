@@ -84,6 +84,8 @@ pub struct Config {
     /// Débit maximal (kbit/s), 0 = original.
     pub max_bitrate: u32,
     pub listens: listens::Cfg,
+    /// Nom d'utilisateur Last.fm connecté (clé, secret et session : dans le trousseau).
+    pub lastfm_user: String,
 }
 
 pub fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {

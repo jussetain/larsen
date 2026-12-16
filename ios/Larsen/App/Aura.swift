@@ -21,7 +21,7 @@ extension Color {
     static let auraText = Color.dynamic(dark: UIColor(red: 245 / 255, green: 243 / 255, blue: 240 / 255, alpha: 1),
                                         light: UIColor(red: 23 / 255, green: 22 / 255, blue: 26 / 255, alpha: 1))
     static let auraMuted = Color.auraText.opacity(0.6)
-    static let auraFaint = Color.auraText.opacity(0.36)
+    static let auraFaint = Color.auraText.opacity(0.55)
     /// Surfaces discrètes (pas de cadres : un voile très léger, blanc en sombre, encre en clair).
     static let auraPanel = Color.dynamic(dark: UIColor.white.withAlphaComponent(0.06),
                                          light: UIColor.black.withAlphaComponent(0.05))
@@ -167,7 +167,9 @@ enum AuraWeight: String {
 extension Font {
     /// Manrope à la taille d'un style système : suit Dynamic Type.
     static func aura(_ style: Font.TextStyle, _ weight: AuraWeight = .medium) -> Font {
-        .custom(weight.rawValue, size: UIFont.preferredFont(forTextStyle: style.uiKit).pointSize, relativeTo: style)
+        // Taille de référence du style (taille de texte par défaut) : relativeTo l'agrandit selon
+        // le réglage de l'utilisateur. Partir de preferredFont l'agrandirait deux fois.
+        .custom(weight.rawValue, size: style.defaultSize, relativeTo: style)
     }
 
     /// Manrope à une taille fixe (commandes, chiffres), adaptée quand même à Dynamic Type.
@@ -176,20 +178,23 @@ extension Font {
     }
 }
 
-private extension Font.TextStyle {
-    var uiKit: UIFont.TextStyle {
+extension Font.TextStyle {
+    /// Tailles iOS des styles à la taille de texte par défaut (« Large »).
+    var defaultSize: CGFloat {
         switch self {
-        case .extraLargeTitle, .extraLargeTitle2, .largeTitle: .largeTitle
-        case .title: .title1
-        case .title2: .title2
-        case .title3: .title3
-        case .headline: .headline
-        case .subheadline: .subheadline
-        case .callout: .callout
-        case .footnote: .footnote
-        case .caption: .caption1
-        case .caption2: .caption2
-        default: .body
+        case .extraLargeTitle: 36
+        case .extraLargeTitle2: 28
+        case .largeTitle: 34
+        case .title: 28
+        case .title2: 22
+        case .title3: 20
+        case .headline, .body: 17
+        case .callout: 16
+        case .subheadline: 15
+        case .footnote: 13
+        case .caption: 12
+        case .caption2: 11
+        @unknown default: 17
         }
     }
 }
@@ -198,7 +203,7 @@ extension View {
     /// Titre de section ou de page : Manrope ExtraBold, interlettrage resserré (−0,03 em).
     func auraTitle(_ style: Font.TextStyle = .title2) -> some View {
         font(.aura(style, .heavy))
-            .tracking(-0.03 * UIFont.preferredFont(forTextStyle: style.uiKit).pointSize)
+            .tracking(-0.03 * style.defaultSize)
             .foregroundStyle(Color.auraText)
     }
 
@@ -211,9 +216,16 @@ extension View {
     }
 
     /// Ombre profonde et halo d'accent d'une pochette.
+    /// Ombre des grandes pochettes (en-têtes, lecteur), teintée par la palette.
     func auraCoverShadow(_ palette: AuraPalette, strong: Bool = false) -> some View {
         shadow(color: .black.opacity(strong ? 0.7 : 0.55), radius: strong ? 34 : 16, y: strong ? 26 : 12)
             .shadow(color: palette.soft, radius: strong ? 50 : 24)
+    }
+
+    /// Ombre des cartes de grilles : une seule, fixe (défilement fluide, pas d'invalidation à
+    /// chaque changement de titre).
+    func auraCardShadow() -> some View {
+        shadow(color: .black.opacity(0.4), radius: 10, y: 7)
     }
 }
 
@@ -246,6 +258,7 @@ struct AuraBackground: View {
     var palette: AuraPalette
     /// Intensité des halos : 1 dans les pages, plus dans le lecteur plein écran.
     var intensity: Double = 1
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         GeometryReader { geo in
@@ -254,7 +267,7 @@ struct AuraBackground: View {
                 // La taille arrive parfois nulle au premier passage : les halos (et leur dérive,
                 // une animation infinie figée sur ses valeurs de départ) n'apparaissent qu'avec
                 // une vraie taille, et repartent de zéro si elle change (rotation).
-                if geo.size.width > 0 && geo.size.height > 0 {
+                if geo.size.width > 0 && geo.size.height > 0 && !reduceTransparency {
                     AuraHalos(size: geo.size, palette: palette, intensity: intensity)
                         .id("\(Int(geo.size.width))x\(Int(geo.size.height))")
                 }
@@ -276,7 +289,12 @@ private struct AuraHalos: View {
     var intensity: Double
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.scenePhase) private var phase
     @State private var drift = false
+    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+
+    /// La dérive tourne seulement au premier plan, hors économie d'énergie et « Réduire les animations ».
+    private var moving: Bool { !reduceMotion && !lowPower && phase == .active }
 
     var body: some View {
         let w = size.width, h = size.height
@@ -298,7 +316,12 @@ private struct AuraHalos: View {
         }
         .frame(width: w, height: h)
         .animation(.easeInOut(duration: 1.4), value: palette)
-        .onAppear { if !reduceMotion { drift = true } }
+        .drawingGroup()
+        .onAppear { drift = moving }
+        .onChange(of: moving) { _, on in drift = on }
+        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
+            lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        }
     }
 
     private func halo(_ color: Color, opacity: Double, diameter: CGFloat) -> some View {
@@ -311,7 +334,7 @@ private struct AuraHalos: View {
     }
 
     private func motion(_ seconds: Double) -> Animation? {
-        reduceMotion ? nil : .easeInOut(duration: seconds).repeatForever(autoreverses: true)
+        moving ? .easeInOut(duration: seconds).repeatForever(autoreverses: true) : .easeInOut(duration: 1.2)
     }
 }
 

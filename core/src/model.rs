@@ -67,6 +67,25 @@ pub struct Track {
     /// Codec du fichier (« flac », « mp3 », « aac »…), vide si inconnu.
     pub codec: String,
     pub bitrate: u32,
+    /// GUID Plex (« plex://track/… »), identique d'un serveur à l'autre (dédoublonnage).
+    #[serde(default)]
+    #[uniffi(default)]
+    pub guid: Option<String>,
+    /// Identifiant MusicBrainz (Plex : Guid « mbid:// » ; OpenSubsonic : musicBrainzId).
+    #[serde(default)]
+    #[uniffi(default)]
+    pub mbid: Option<String>,
+    /// ReplayGain du titre et de l'album, en dB (Plex : analyse de volume ; OpenSubsonic : replayGain).
+    #[serde(default)]
+    #[uniffi(default)]
+    pub gain_db: Option<f32>,
+    #[serde(default)]
+    #[uniffi(default)]
+    pub album_gain_db: Option<f32>,
+    /// Position dans une playlist : playlistItemID Plex, index (base 0) Subsonic.
+    #[serde(default)]
+    #[uniffi(default)]
+    pub playlist_item_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
@@ -82,6 +101,10 @@ pub struct Album {
     pub artwork: Option<String>,
     pub rating: u8,
     pub liked: bool,
+    /// « album », « ep », « single », « compilation », « live », « appearance » ; vide si inconnu.
+    #[serde(default)]
+    #[uniffi(default)]
+    pub kind: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
@@ -125,12 +148,81 @@ pub struct SearchResults {
     pub tracks: Vec<Track>,
 }
 
+/// Tris des albums (ceux de la vue Albums du bureau, library.js).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum AlbumSort {
     Title,
     Artist,
     RecentlyAdded,
     Year,
+    RecentlyPlayed,
+    MostPlayed,
+    Rating,
+    Random,
+}
+
+/// Tris de la vue Titres.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum TrackSort {
+    Title,
+    Artist,
+    Album,
+    RecentlyAdded,
+    RecentlyPlayed,
+    MostPlayed,
+    /// Popularité (Plex : ratingCount, fourni par Last.fm).
+    Popularity,
+    Rating,
+    Random,
+}
+
+/// Filtres de la vue Albums (genre / décennie : `id` d'un [`Tag`]).
+#[derive(Debug, Clone, PartialEq, Default, uniffi::Record)]
+pub struct AlbumFilter {
+    #[uniffi(default)]
+    pub genre: Option<String>,
+    #[uniffi(default)]
+    pub decade: Option<String>,
+    #[uniffi(default)]
+    pub unplayed: bool,
+    #[uniffi(default)]
+    pub rated: bool,
+}
+
+/// Valeur de filtre (genre, décennie) : `id` à repasser au cœur, `title` à afficher.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Tag {
+    pub id: String,
+    pub title: String,
+}
+
+/// Infos techniques d'un titre (fenêtre « Informations »). Tout est facultatif.
+#[derive(Debug, Clone, PartialEq, Default, uniffi::Record)]
+pub struct TrackDetails {
+    pub codec: Option<String>,
+    pub container: Option<String>,
+    /// kbit/s
+    pub bitrate: Option<u32>,
+    /// Hz
+    pub sample_rate: Option<u32>,
+    pub bit_depth: Option<u32>,
+    pub channels: Option<u32>,
+    pub channel_layout: Option<String>,
+    pub size_bytes: Option<u64>,
+    pub gain_db: Option<f32>,
+    pub album_gain_db: Option<f32>,
+    pub peak: Option<f32>,
+    pub loudness_lufs: Option<f32>,
+    pub play_count: Option<u32>,
+    /// Format des paroles du serveur (« LRC », « TXT »…).
+    pub lyrics: Option<String>,
+}
+
+/// Autorisation Last.fm en cours : ouvrir `url`, puis appeler `lastfm_finish(token)`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LastfmAuth {
+    pub token: String,
+    pub url: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]

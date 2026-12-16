@@ -4,11 +4,12 @@
 //! arrive du stockage sécurisé (Keychain iOS) par `LarsenCore`, et ne quitte jamais le Rust
 //! autrement que dans les URL de flux et de pochettes.
 //!
-//! Authentification : jeton salé (t = md5(mot de passe + sel), s = sel). Repli `p=enc:…`
-//! (hexadécimal) seulement si le serveur refuse le jeton (erreur 41, comptes LDAP).
+//! Authentification : jeton salé (t = md5(mot de passe + sel), s = sel), ou clé d'API
+//! OpenSubsonic (`apiKey`, extension apiKeyAuthentication). Repli `p=enc:…` (hexadécimal)
+//! seulement si le serveur refuse le jeton (erreur 41, comptes LDAP).
 
 use crate::model::*;
-use crate::util::{arr, n, opt, s, u32_of};
+use crate::util::{arr, fopt, n, opt, pos, s, truthy, u32_of};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -28,6 +29,8 @@ pub struct SubCfg {
     pub name: String,
     pub url: String,
     pub username: String,
+    /// « apikey » : clé d'API OpenSubsonic (dans le trousseau) ; vide : mot de passe.
+    pub auth: String,
 }
 
 /// Connexion prête à l'emploi (identifiants compris).
@@ -42,6 +45,8 @@ pub struct Conn {
     pub legacy: bool,
     /// Sel stable de la session : les URL de pochettes restent identiques (cache d'images).
     pub salt: String,
+    /// `secret` est une clé d'API OpenSubsonic (apiKey=…, sans u/t/s).
+    pub apikey: bool,
 }
 
 /// t = md5(mot de passe + sel), en hexadécimal minuscule (API Subsonic ≥ 1.13).
@@ -56,6 +61,11 @@ pub fn new_salt() -> String {
 impl Conn {
     pub fn auth_params(&self, salt: &str) -> Vec<(String, String)> {
         let mut p: Vec<(String, String)> = vec![("v".into(), API_VERSION.into()), ("c".into(), CLIENT.into()), ("f".into(), "json".into())];
+        if self.apikey {
+            // OpenSubsonic : la clé seule (envoyer aussi « u » est une erreur 43).
+            p.push(("apiKey".into(), self.secret.clone()));
+            return p;
+        }
         p.push(("u".into(), self.user.clone()));
         if self.legacy {
             let hex: String = self.secret.bytes().map(|b| format!("{b:02x}")).collect();
@@ -240,8 +250,98 @@ pub fn track(v: &Value, src: &str) -> Track {
         part_key: None,
         codec: codec(&suffix, &ct),
         bitrate: u32_of(v, "bitRate"),
+        guid: None,
+        mbid: opt(v, "musicBrainzId"),
+        gain_db: fopt(&v["replayGain"], "trackGain").or_else(|| fopt(&v["replayGain"], "fallbackGain")).map(|g| g as f32),
+        album_gain_db: fopt(&v["replayGain"], "albumGain").map(|g| g as f32),
+        playlist_item_id: None,
         id,
     }
+}
+
+/// Genre d'album OpenSubsonic (releaseTypes, isCompilation) ; vide si le serveur n'en dit rien.
+pub fn album_kind(v: &Value) -> String {
+    let types: Vec<String> = arr(v, "releaseTypes").iter().filter_map(|t| t.as_str()).map(str::to_ascii_lowercase).collect();
+    let has = |k: &str| types.iter().any(|t| t.contains(k));
+    let k = if has("live") {
+        "live"
+    } else if has("compilation") || truthy(v, "isCompilation") {
+        "compilation"
+    } else if has("single") {
+        "single"
+    } else if has("ep") {
+        "ep"
+    } else if has("album") {
+        "album"
+    } else {
+        ""
+    };
+    k.to_string()
+}
+
+/// Infos techniques d'un titre (getSong).
+pub fn details(v: &Value) -> TrackDetails {
+    let rg = &v["replayGain"];
+    let f32o = |x: Option<f64>| x.map(|g| g as f32);
+    let c = codec(&s(v, "suffix"), &s(v, "contentType"));
+    TrackDetails {
+        codec: Some(c.to_ascii_uppercase()).filter(|x| !x.is_empty()),
+        container: opt(v, "suffix").map(|x| x.to_ascii_uppercase()),
+        bitrate: pos(v, "bitRate"),
+        sample_rate: pos(v, "samplingRate"),
+        bit_depth: pos(v, "bitDepth"),
+        channels: pos(v, "channelCount"),
+        channel_layout: None,
+        size_bytes: Some(n(v, "size")).filter(|x| *x > 0).map(|x| x as u64),
+        gain_db: f32o(fopt(rg, "trackGain").or_else(|| fopt(rg, "fallbackGain"))),
+        album_gain_db: f32o(fopt(rg, "albumGain")),
+        peak: f32o(fopt(rg, "trackPeak")),
+        loudness_lufs: None,
+        play_count: v.get("playCount").map(|_| u32_of(v, "playCount")),
+        lyrics: None,
+    }
+}
+
+/// getGenres → genres non vides (id = nom : c'est le paramètre de byGenre).
+pub fn genres(r: &Value) -> Vec<Tag> {
+    let mut out: Vec<Tag> = arr(&r["genres"], "genre")
+        .iter()
+        .filter(|g| n(g, "albumCount") > 0 || n(g, "songCount") > 0)
+        .filter_map(|g| opt(g, "value"))
+        .map(|v| Tag { id: v.clone(), title: v })
+        .collect();
+    out.sort_by_key(|t| t.title.to_lowercase());
+    out
+}
+
+/// getArtistInfo2 → artistes similaires présents dans la bibliothèque (ceux qui ont un id).
+pub fn similar_artists(r: &Value, src: &str) -> Vec<Artist> {
+    arr(&r["artistInfo2"], "similarArtist").iter().filter(|a| !s(a, "id").is_empty()).map(|a| artist(a, src)).collect()
+}
+
+/// Titres d'une playlist avec leur position (songIndexToRemove).
+pub fn playlist_entries(r: &Value, src: &str) -> Vec<Track> {
+    let mut out = songs(arr(&r["playlist"], "entry"), src);
+    for (i, t) in out.iter_mut().enumerate() {
+        t.playlist_item_id = Some(i.to_string());
+    }
+    out
+}
+
+/// Nouvel ordre d'une playlist : l'élément `from` déplacé juste après `after` (None : en tête).
+pub fn reorder(ids: &[String], from: usize, after: Option<usize>) -> Option<Vec<String>> {
+    if from >= ids.len() || after.is_some_and(|a| a >= ids.len() || a == from) {
+        return None;
+    }
+    let mut v = ids.to_vec();
+    let x = v.remove(from);
+    let at = match after {
+        None => 0,
+        Some(a) if a < from => a + 1,
+        Some(a) => a,
+    };
+    v.insert(at, x);
+    Some(v)
 }
 
 pub fn album(v: &Value, src: &str) -> Album {
@@ -257,6 +357,7 @@ pub fn album(v: &Value, src: &str) -> Album {
         artwork: art(src, v),
         rating: rating_of(v),
         liked: starred(v),
+        kind: album_kind(v),
         id,
     }
 }
@@ -348,7 +449,7 @@ mod tests {
     }
 
     fn conn(legacy: bool) -> Conn {
-        Conn { id: SRC.into(), base: "https://music.example.org".into(), user: "alice".into(), secret: "sesame".into(), legacy, salt: "c19b2d".into() }
+        Conn { id: SRC.into(), base: "https://music.example.org".into(), user: "alice".into(), secret: "sesame".into(), legacy, salt: "c19b2d".into(), apikey: false }
     }
 
     #[test]
@@ -366,6 +467,10 @@ mod tests {
         let u = conn(false).url("ping", &[]).unwrap();
         assert!(u.as_str().starts_with("https://music.example.org/rest/ping.view?"));
         assert!(!u.as_str().contains("sesame"));
+        // Clé d'API OpenSubsonic : apiKey seule, ni u, ni t/s.
+        let k = Conn { apikey: true, secret: "cle".into(), ..conn(false) }.auth_params("x");
+        assert!(k.iter().any(|(n, v)| n == "apiKey" && v == "cle"));
+        assert!(!k.iter().any(|(n, _)| n == "u" || n == "t" || n == "s"));
         // Pochettes : sel stable de la session.
         assert_eq!(cover_url(&conn(false), "al-3", 600).unwrap(), cover_url(&conn(false), "al-3", 600).unwrap());
     }

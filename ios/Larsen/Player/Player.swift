@@ -278,7 +278,7 @@ final class Player {
         case .all: repeatMode = .one
         case .one: repeatMode = .off
         }
-        preloadNext()
+        refreshPreload()
         persist()
     }
 
@@ -388,6 +388,14 @@ final class Player {
     }
 
     /// Précharge le titre suivant juste après le titre en cours (enchaînement sans blanc).
+    /// Le suivant prévu a-t-il changé (répétition, arrêt après le titre) ? Sinon on garde le
+    /// préchargement : chaque nouveau flux peut lancer une conversion côté Plex.
+    private func refreshPreload() {
+        let wanted = stopAfterTrack ? nil : nextIndex(auto: true)
+        let have = preloaded == nil ? nil : preloadedIndex
+        if wanted != have { preloadNext() }
+    }
+
     private func preloadNext() {
         preloadToken += 1
         let token = preloadToken
@@ -422,7 +430,7 @@ final class Player {
     func setSleep(_ timer: SleepTimer?) {
         sleep = timer
         stopAfterTrack = timer == .endOfTrack || (timer == .endOfAlbum && isLastOfAlbum)
-        preloadNext()
+        refreshPreload()
         applyVolume()
     }
 
@@ -430,7 +438,7 @@ final class Player {
     func toggleStopAfterTrack() {
         stopAfterTrack.toggle()
         if !stopAfterTrack, sleep == .endOfTrack || sleep == .endOfAlbum { sleep = nil }
-        preloadNext()
+        refreshPreload()
     }
 
     /// Le titre en cours est-il le dernier de son album dans la file ?
@@ -456,6 +464,7 @@ final class Player {
     private func reachedEnd() {
         engine.pause()
         isPlaying = false
+        deactivateSession()
         finishListen()
         report(.stopped)
         pendingSeek = 0
@@ -483,6 +492,7 @@ final class Player {
             // Minuteur écoulé : pause (le volume est déjà descendu à zéro).
             sleep = nil
             pause()
+            deactivateSession()
         }
         applyVolume()
         guard let t = current, isPlaying else { return }
@@ -589,6 +599,11 @@ final class Player {
     private func configureSession() {
         let s = AVAudioSession.sharedInstance()
         try? s.setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
+    }
+
+    /// Fin de lecture : on rend la main aux autres apps (Podcasts, etc. peuvent reprendre).
+    private func deactivateSession() {
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
     private func activateSession() {

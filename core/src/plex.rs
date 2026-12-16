@@ -6,7 +6,7 @@
 //! compte plex.tv ne part jamais vers un serveur, et le jeton d'un serveur ne part que vers lui.
 
 use crate::model::*;
-use crate::util::{arr, enc, f, n, opt, s, truthy, u32_of};
+use crate::util::{arr, enc, f, fopt, n, norm, opt, pos, s, truthy, u32_of};
 use futures::future::join_all;
 use reqwest::{Client, Method, RequestBuilder};
 use serde::{Deserialize, Serialize};
@@ -288,10 +288,25 @@ fn rating_of(v: &Value) -> u8 {
     crate::util::f(v, "userRating").round().clamp(0.0, 10.0) as u8
 }
 
+/// Flux audio (streamType 2) du premier fichier d'un titre.
+fn audio_stream(v: &Value) -> Option<&Value> {
+    arr(v, "Media")
+        .iter()
+        .flat_map(|m| arr(m, "Part"))
+        .flat_map(|p| arr(p, "Stream"))
+        .find(|st| n(st, "streamType") == 2)
+}
+
+/// Identifiant MusicBrainz parmi les Guid (réponses demandées avec includeGuids=1).
+fn mbid_of(v: &Value) -> Option<String> {
+    arr(v, "Guid").iter().find_map(|g| s(g, "id").strip_prefix("mbid://").map(str::to_string)).filter(|x| !x.is_empty())
+}
+
 pub fn track(v: &Value, src: &str) -> Track {
     let id = s(v, "ratingKey");
     let media = v["Media"].get(0).cloned().unwrap_or(Value::Null);
     let part = media["Part"].get(0).cloned().unwrap_or(Value::Null);
+    let audio = audio_stream(v);
     let rating = rating_of(v);
     // « originalTitle » : artiste du titre (featurings, compilations) ; sinon artiste de l'album.
     let artist = opt(v, "originalTitle").unwrap_or_else(|| s(v, "grandparentTitle"));
@@ -313,8 +328,53 @@ pub fn track(v: &Value, src: &str) -> Track {
         part_key: opt(&part, "key").filter(|k| k.starts_with("/library/parts/")),
         codec: s(&media, "audioCodec").to_ascii_lowercase(),
         bitrate: u32_of(&media, "bitrate"),
+        guid: opt(v, "guid").filter(|g| g.starts_with("plex://")),
+        mbid: mbid_of(v),
+        gain_db: audio.and_then(|a| fopt(a, "gain")).map(|x| x as f32),
+        album_gain_db: audio.and_then(|a| fopt(a, "albumGain")).map(|x| x as f32),
+        playlist_item_id: opt(v, "playlistItemID"),
         id,
     }
+}
+
+/// Genre d'album comme library.js `albumKind` : Format / Subformat de PMS, sinon le titre.
+pub fn album_kind(v: &Value) -> String {
+    let mut tags: Vec<String> = ["Format", "Subformat"].iter().flat_map(|k| arr(v, k)).map(|t| norm(&s(t, "tag"))).collect();
+    if let Some(st) = opt(v, "subtype") {
+        tags.push(norm(&st));
+    }
+    let has = |f: &dyn Fn(&str) -> bool| tags.iter().any(|t| f(t));
+    let kind = if has(&|t| t.contains("live") || t.contains("concert")) {
+        "live"
+    } else if has(&|t| ["compil", "soundtrack", "bande originale", "best of"].iter().any(|k| t.contains(k))) {
+        "compilation"
+    } else if has(&|t| t.starts_with("single")) {
+        "single"
+    } else if has(&|t| t.starts_with("ep") || t.starts_with("remix")) {
+        "ep"
+    } else if has(&|t| ["album", "demo", "mixtape"].iter().any(|k| t.contains(k))) {
+        "album"
+    } else {
+        let words: Vec<String> = norm(&s(v, "title")).split(|c: char| !c.is_alphanumeric() && c != '\'').map(str::to_string).collect();
+        let w = |x: &str| words.iter().any(|y| y == x);
+        let title = words.join(" ");
+        let leaves = n(v, "leafCount");
+        if w("live") || w("unplugged") || title.contains("en concert") || title.contains("in concert") || title.contains("en public") {
+            "live"
+        } else if ["best of", "greatest hits", "the very best", "anthology", "anthologie", "integrale", "compilation", "collection", "essentials"]
+            .iter()
+            .any(|k| title.contains(k))
+        {
+            "compilation"
+        } else if w("single") || (leaves > 0 && leaves <= 3) {
+            "single"
+        } else if w("ep") || w("remixes") || (leaves > 0 && leaves <= 5) {
+            "ep"
+        } else {
+            "album"
+        }
+    };
+    kind.to_string()
 }
 
 pub fn album(v: &Value, src: &str) -> Album {
@@ -331,6 +391,7 @@ pub fn album(v: &Value, src: &str) -> Album {
         artwork: art(src, opt(v, "thumb")),
         rating,
         liked: rating >= 10,
+        kind: album_kind(v),
         id,
     }
 }
@@ -398,6 +459,117 @@ pub fn search_results(v: &Value, src: &str) -> SearchResults {
         }
     }
     out
+}
+
+/// Albums d'un artiste : ceux d'un autre artiste principal sont des « apparitions ».
+pub fn artist_albums(v: &Value, src: &str, artist_id: &str) -> Vec<Album> {
+    let mut out = albums_of(v, src);
+    for a in &mut out {
+        if a.artist_id.as_deref().is_some_and(|x| x != artist_id) {
+            a.kind = "appearance".into();
+        }
+    }
+    out
+}
+
+/// Valeurs d'un filtre (/library/sections/{id}/genre, /decade) : MediaContainer.Directory.
+pub fn tags_of(v: &Value) -> Vec<Tag> {
+    arr(&v["MediaContainer"], "Directory")
+        .iter()
+        .map(|d| Tag { id: s(d, "key"), title: s(d, "title") })
+        .filter(|t| !t.id.is_empty() && !t.title.is_empty())
+        .collect()
+}
+
+/// Nombre total d'éléments d'une requête paginée (X-Plex-Container-Size=0).
+pub fn total_size(v: &Value) -> u64 {
+    let mc = &v["MediaContainer"];
+    n(mc, "totalSize").max(n(mc, "size")).max(0) as u64
+}
+
+/// Artistes de /library/metadata/{id}/related (hubs non soniques, ceux-là viennent de /nearest).
+pub fn related_artists(v: &Value, src: &str) -> Vec<Artist> {
+    arr(&v["MediaContainer"], "Hub")
+        .iter()
+        .filter(|h| !format!("{} {}", s(h, "hubIdentifier"), s(h, "context")).to_ascii_lowercase().contains("sonic"))
+        .flat_map(|h| arr(h, "Metadata"))
+        .filter(|m| m["type"].as_str() == Some("artist"))
+        .map(|m| artist(m, src))
+        .collect()
+}
+
+/// Infos techniques (/library/metadata/{id}) comme nowplaying.js `techRows`.
+pub fn details(v: &Value) -> TrackDetails {
+    let Some(m) = items(v).first() else { return TrackDetails::default() };
+    let media = m["Media"].get(0).unwrap_or(&Value::Null);
+    let part = media["Part"].get(0).unwrap_or(&Value::Null);
+    let a = audio_stream(m).unwrap_or(&Value::Null);
+    let lyr = arr(part, "Stream").iter().find(|x| n(x, "streamType") == 4);
+    let up = |x: Option<String>| x.map(|c| c.to_ascii_uppercase());
+    let f32o = |x: Option<f64>| x.map(|g| g as f32);
+    TrackDetails {
+        codec: up(opt(a, "codec").or_else(|| opt(media, "audioCodec"))),
+        container: up(opt(media, "container").or_else(|| opt(part, "container"))),
+        bitrate: pos(a, "bitrate").or_else(|| pos(media, "bitrate")),
+        sample_rate: pos(a, "samplingRate"),
+        bit_depth: pos(a, "bitDepth"),
+        channels: pos(a, "channels").or_else(|| pos(media, "audioChannels")),
+        channel_layout: opt(a, "audioChannelLayout"),
+        size_bytes: Some(n(part, "size")).filter(|x| *x > 0).map(|x| x as u64),
+        gain_db: f32o(fopt(a, "gain")),
+        album_gain_db: f32o(fopt(a, "albumGain")),
+        peak: f32o(fopt(a, "peak")),
+        loudness_lufs: f32o(fopt(a, "loudness")),
+        play_count: Some(u32_of(m, "viewCount")),
+        lyrics: lyr.map(|l| opt(l, "codec").or_else(|| opt(l, "format")).unwrap_or_else(|| "txt".into()).to_ascii_uppercase()),
+    }
+}
+
+/// URI d'éléments du serveur pour les playlists (server://{machine}/…/library/metadata/{ids}).
+pub fn items_uri(machine: &str, ids: &[String]) -> String {
+    format!("server://{machine}/{LIBRARY_ID}/library/metadata/{}", ids.join(","))
+}
+
+/// Connexion manuelle (adresse + jeton) : identité du serveur (machineIdentifier, nom).
+pub async fn identify(http: &Client, cid: &str, uri: &str, token: &str) -> Result<Server, String> {
+    let r = req(http, Method::GET, &format!("{uri}/"), cid, Some(token))
+        .timeout(PROBE_TIMEOUT * 2)
+        .send()
+        .await
+        .map_err(|e| format!("Serveur Plex injoignable : {e}"))?;
+    if r.status().as_u16() == 401 {
+        return Err("Jeton refusé par le serveur Plex.".into());
+    }
+    if !r.status().is_success() {
+        return Err(format!("Le serveur a répondu {}", r.status()));
+    }
+    let v: Value = r.json().await.map_err(|_| "Réponse inattendue : ce n'est pas un serveur Plex.".to_string())?;
+    parse_identity(&v, uri)
+}
+
+pub fn parse_identity(v: &Value, uri: &str) -> Result<Server, String> {
+    let mc = &v["MediaContainer"];
+    let machine_id = s(mc, "machineIdentifier");
+    if machine_id.is_empty() || machine_id.contains('/') {
+        return Err("Réponse inattendue : ce n'est pas un serveur Plex.".into());
+    }
+    Ok(Server { name: opt(mc, "friendlyName").unwrap_or_else(|| "Plex".into()), machine_id, uri: uri.to_string(), owned: true, kind: "manual".into() })
+}
+
+/// Adresse saisie → base (http:// par défaut pour une adresse locale sans schéma, sans « / » final).
+pub fn normalize_url(u: &str) -> Result<String, String> {
+    let mut x = u.trim().trim_end_matches('/').to_string();
+    if x.is_empty() {
+        return Err("Indique l'adresse du serveur Plex.".into());
+    }
+    if !x.contains("://") {
+        x = format!("http://{x}");
+    }
+    let p = reqwest::Url::parse(&x).map_err(|e| format!("Adresse invalide : {e}"))?;
+    if !matches!(p.scheme(), "http" | "https") || p.host_str().is_none() {
+        return Err("L'adresse doit commencer par http:// ou https://".into());
+    }
+    Ok(x)
 }
 
 /// Clé du flux de paroles (streamType 4) d'un titre (/library/metadata/{id}) : synchronisées d'abord.
@@ -643,6 +815,11 @@ mod tests {
         assert!(auth_url("cid", "CODE").contains("forwardUrl=larsen%3A%2F%2Fplex-auth"));
         assert_eq!(pin_token(&serde_json::json!({ "authToken": "x" })).as_deref(), Some("x"));
         assert_eq!(pin_token(&serde_json::json!({ "authToken": null })), None);
+        let srv = parse_identity(&serde_json::json!({ "MediaContainer": { "machineIdentifier": "m1", "friendlyName": "Salon" } }), "http://nas:32400").unwrap();
+        assert_eq!((srv.machine_id.as_str(), srv.name.as_str(), srv.kind.as_str()), ("m1", "Salon", "manual"));
+        assert!(parse_identity(&serde_json::json!({}), "x").is_err());
+        assert_eq!(normalize_url("192.168.1.2:32400/").unwrap(), "http://192.168.1.2:32400");
+        assert!(normalize_url("ftp://x").is_err());
     }
 
     #[test]

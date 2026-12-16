@@ -36,6 +36,20 @@ pub fn f(v: &Value, k: &str) -> f64 {
     }
 }
 
+/// Nombre flottant présent (ou chaîne numérique), sinon None.
+pub fn fopt(v: &Value, k: &str) -> Option<f64> {
+    match &v[k] {
+        Value::Number(x) => x.as_f64(),
+        Value::String(x) => x.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+/// Entier strictement positif, sinon None.
+pub fn pos(v: &Value, k: &str) -> Option<u32> {
+    Some(u32_of(v, k)).filter(|x| *x > 0)
+}
+
 pub fn u32_of(v: &Value, k: &str) -> u32 {
     n(v, k).clamp(0, u32::MAX as i64) as u32
 }
@@ -66,6 +80,43 @@ pub fn enc(x: &str) -> String {
     out
 }
 
+/// Texte normalisé pour comparer (multi.js `norm`) : sans accents, minuscules, espaces réduits.
+pub fn norm(x: &str) -> String {
+    let mut out = String::with_capacity(x.len());
+    for c in x.chars().flat_map(char::to_lowercase) {
+        out.push(match c {
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => 'a',
+            'ç' | 'ć' | 'č' => 'c',
+            'ď' => 'd',
+            'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ė' | 'ę' | 'ě' => 'e',
+            'ì' | 'í' | 'î' | 'ï' | 'ī' | 'į' => 'i',
+            'ñ' | 'ń' | 'ň' => 'n',
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ő' => 'o',
+            'ř' => 'r',
+            'ś' | 'š' | 'ş' => 's',
+            'ť' | 'ţ' => 't',
+            'ù' | 'ú' | 'û' | 'ü' | 'ū' | 'ů' | 'ű' => 'u',
+            'ý' | 'ÿ' => 'y',
+            'ź' | 'ż' | 'ž' => 'z',
+            '\u{300}'..='\u{36f}' => continue,
+            c if c.is_whitespace() => ' ',
+            c => c,
+        });
+    }
+    out.split(' ').filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// Mélange de Fisher-Yates (xorshift amorcé par un UUID aléatoire : pas de dépendance `rand`).
+pub fn shuffle<T>(v: &mut [T]) {
+    let mut x = (uuid::Uuid::new_v4().as_u128() as u64) | 1;
+    for i in (1..v.len()).rev() {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        v.swap(i, (x % (i as u64 + 1)) as usize);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -83,5 +134,19 @@ mod tests {
         assert_eq!(arr(&v, "e").len(), 2);
         assert_eq!(arr(&v, "c").len(), 0);
         assert_eq!(enc("/library/metadata/12/thumb?x=1"), "%2Flibrary%2Fmetadata%2F12%2Fthumb%3Fx%3D1");
+        assert_eq!(fopt(&json!({ "g": "-7.5" }), "g"), Some(-7.5));
+        assert_eq!(fopt(&v, "zz"), None);
+    }
+
+    #[test]
+    fn normalize_and_shuffle() {
+        assert_eq!(norm("  Beyoncé   Knowles "), "beyonce knowles");
+        assert_eq!(norm("Ça\tÉTÉ"), "ca ete");
+        assert_eq!(norm("Cafe\u{301}"), "cafe");
+        let mut v: Vec<u32> = (0..50).collect();
+        shuffle(&mut v);
+        let mut back = v.clone();
+        back.sort();
+        assert_eq!(back, (0..50).collect::<Vec<_>>());
     }
 }
