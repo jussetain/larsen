@@ -22,7 +22,7 @@ use tauri::{
 };
 
 const MAIN: &str = "main";
-const MIN_SIZE: (f64, f64) = (960.0, 620.0);
+const MIN_SIZE: (f64, f64) = (520.0, 420.0);
 const MINI_SIZE: (f64, f64) = (440.0, 132.0);
 
 struct Geometry {

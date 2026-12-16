@@ -1,0 +1,173 @@
+/* ─────────────────────────────────────────────────────────────────────────────
+   Fenêtre redimensionnable (bureau) : la mise en page suit la taille de la fenêtre,
+   jusqu'à la taille minimale (520 × 420), et le mini-lecteur suit la sienne
+   (de la bande 320 × 90 au carré). Rien ne se chevauche ni ne déborde : on masque
+   d'abord les commandes secondaires, puis on passe le lecteur sur deux lignes.
+   html.ios (téléphone) a sa propre mise en page (mobile.css) : non concerné ici.
+   ───────────────────────────────────────────────────────────────────────────── */
+
+/* ── Fenêtre principale ── */
+
+/* Titre d'accueil et grands titres : taille liée à la largeur de la zone de contenu. */
+html:not(.ios):not(.compact) .hero-title { font-size: clamp(34px, 6.4vw, var(--hero-max, 72px)); }
+html:not(.ios) .page-title { font-size: clamp(28px, 4.4vw, 44px); }
+
+@media (max-width: 1180px) {
+  html:not(.ios) body:not(.mini) .player { grid-template-columns: minmax(0, 1fr) minmax(250px, 1.1fr) auto; gap: 14px; }
+  html:not(.ios) body:not(.mini) .pb-right .vol { width: 64px; margin: 0 4px; }
+  /* Minuteur et Jam restent dans le lecteur plein écran et la file d'attente. */
+  html:not(.ios) body:not(.mini) .pb-right .sleep-btn:not(.on),
+  html:not(.ios) body:not(.mini) .pb-right .btn-jam { display: none; }
+}
+
+@media (max-width: 980px) {
+  html:not(.ios) body { --rail: 64px; }
+  html:not(.ios) .nav-item.active::before { left: -9px; }
+  html:not(.ios) body:not(.mini) .player { width: calc(100vw - var(--rail) - var(--queue) - 24px); bottom: 12px; padding: 0 12px 0 11px; border-radius: 26px; }
+  html:not(.ios) body:not(.mini) .pb-left { grid-template-columns: 52px minmax(0, 1fr) auto; column-gap: 11px; }
+  html:not(.ios) body:not(.mini) .pb-disc { width: 52px; height: 52px; }
+  html:not(.ios) body:not(.mini) .pb-right .vol { display: none; }
+  html:not(.ios) .page { padding-left: 16px; padding-right: 24px; }
+  html:not(.ios) .search { width: auto; flex: 1 1 auto; max-width: 420px; min-width: 120px; }
+  /* La file d'attente ouverte recouvre le contenu au lieu de l'écraser. */
+  html:not(.ios) body.queue-open { --queue: 0px; }
+  html:not(.ios) body.queue-open .queue { position: fixed; right: 0; top: 0; bottom: 0; width: min(360px, 86vw); z-index: 40; }
+}
+
+/* Lecteur sur deux lignes : titre et commandes en haut, onde de lecture pleine largeur en bas. */
+@media (max-width: 780px) {
+  html:not(.ios) body:not(.mini) .player {
+    height: auto; padding: 10px 12px 8px 10px; row-gap: 4px; column-gap: 10px; border-radius: 22px;
+    grid-template-columns: minmax(0, 1fr) auto auto; grid-template-areas: "left ctrl tools" "seek seek seek";
+  }
+  html:not(.ios) body:not(.mini) .pb-left { grid-area: left; grid-template-columns: 46px minmax(0, 1fr) auto; }
+  html:not(.ios) body:not(.mini) .pb-disc { width: 46px; height: 46px; border-radius: 11px; }
+  html:not(.ios) body:not(.mini) .pb-cover { border-radius: 11px; }
+  html:not(.ios) body:not(.mini) .pb-center { display: contents; }
+  html:not(.ios) body:not(.mini) .player .controls { grid-area: ctrl; gap: 0; }
+  html:not(.ios) body:not(.mini) .player .seekrow { grid-area: seek; }
+  html:not(.ios) body:not(.mini) .pb-right { grid-area: tools; }
+  html:not(.ios) body:not(.mini) .pb-meta .rt-line { display: none; }
+  html:not(.ios) .page { padding-bottom: 170px; }
+}
+
+@media (max-width: 640px) {
+  html:not(.ios) body { --rail: 56px; }
+  html:not(.ios) .nav-item { width: 42px; height: 42px; }
+  html:not(.ios) .hist { display: none; }
+  html:not(.ios) .topbar { gap: 8px; padding-left: 10px; }
+  html:not(.ios) .search kbd { display: none; }
+  html:not(.ios) body:not(.mini) .player .btn-shuffle, html:not(.ios) body:not(.mini) .player .btn-repeat,
+  html:not(.ios) body:not(.mini) .pb-right .btn-mute, html:not(.ios) body:not(.mini) .pb-right .sleep-btn,
+  html:not(.ios) body:not(.mini) .pb-right .jam-chip { display: none; }
+  html:not(.ios) body:not(.mini) .pb-left .rt-like { display: none; }
+  html:not(.ios) .page { padding-left: 12px; padding-right: 14px; }
+}
+
+/* Fenêtre basse : en-têtes plus serrés pour garder du contenu visible. */
+@media (max-height: 640px) {
+  html:not(.ios) body { --top: 52px; }
+  html:not(.ios) .hero-title { --hero-max: 54px; }
+}
+
+/* ── Mini-lecteur : suit la taille de sa fenêtre ── */
+
+/* Pochette carrée qui occupe toute la hauteur disponible (bande) ; tout le reste se cale à côté. */
+html:not(.ios) body.mini .player { grid-template-columns: auto minmax(0, 1fr) auto auto; padding: 10px 12px 8px 10px; }
+html:not(.ios) body.mini .pb-disc { width: auto; height: calc(100vh - 18px); max-height: 150px; min-height: 48px; aspect-ratio: 1; }
+html:not(.ios) body.mini .pb-cover { border-radius: 10px; }
+
+/* Étroit : seulement l'essentiel (précédent, lecture, suivant ; volume masqué). */
+@media (max-width: 430px) {
+  html:not(.ios) body.mini .player .btn-shuffle, html:not(.ios) body.mini .player .btn-repeat,
+  html:not(.ios) body.mini .pb-right .vol, html:not(.ios) body.mini .pb-right .btn-mute,
+  html:not(.ios) body.mini .pb-meta .rt-line { display: none; }
+  html:not(.ios) body.mini .player { column-gap: 10px; }
+}
+
+/* Bande basse : une ligne de texte, commandes compactes, onde fine sans les temps. */
+@media (max-height: 116px) {
+  html:not(.ios) body.mini .player { row-gap: 0; padding: 8px 10px 6px 8px; grid-template-rows: auto auto auto; align-content: center; }
+  html:not(.ios) body.mini .pb-disc { height: calc(100vh - 14px); }
+  html:not(.ios) body.mini .pb-meta .rt-line, html:not(.ios) body.mini .pb-artist { display: none; }
+  html:not(.ios) body.mini .player .ctl { width: 28px; height: 28px; }
+  html:not(.ios) body.mini .player .play-btn { width: 30px; height: 30px; margin: 0 4px; }
+  html:not(.ios) body.mini .player .seekrow span { display: none; }
+  html:not(.ios) body.mini .seek.wave { height: 10px; }
+}
+
+/* Fenêtre haute (carré ou portrait) : pochette en grand au-dessus, tout centré dessous. */
+@media (min-height: 230px) and (max-aspect-ratio: 5/3) {
+  html:not(.ios) body.mini .player {
+    grid-template-columns: minmax(0, 1fr) auto auto; grid-template-rows: minmax(0, 1fr) auto auto auto;
+    grid-template-areas: "cover cover cover" "meta rate tools" "ctrl ctrl ctrl" "seek seek seek";
+    padding: 16px 16px 12px; row-gap: 8px; column-gap: 8px; align-items: center;
+  }
+  html:not(.ios) body.mini .pb-disc {
+    justify-self: center; align-self: center; height: auto; max-height: none;
+    width: min(calc(100vw - 32px), calc(100vh - 190px)); box-shadow: 0 20px 44px -14px rgba(0,0,0,.95);
+  }
+  html:not(.ios) body.mini .pb-cover { border-radius: 14px; }
+  html:not(.ios) body.mini .pb-title { font-size: 15px; }
+  html:not(.ios) body.mini .player .play-btn { width: 44px; height: 44px; }
+  html:not(.ios) body.mini .player .controls { gap: 8px; }
+  html:not(.ios) body.mini .seek.wave { height: 22px; }
+}
+
+/* Mini-lecteur en bande moyenne : le titre passe avant le curseur de volume. */
+@media (max-width: 500px) {
+  html:not(.ios) body.mini .pb-right .vol { display: none; }
+}
+
+/* Fenêtre basse : le rail de navigation se resserre (rien ne passe sous le bord). */
+@media (max-height: 600px) {
+  html:not(.ios) .rail { gap: 0; padding-bottom: 10px; }
+  html:not(.ios) .rail-logo { margin-bottom: 0; }
+  html:not(.ios) .nav-item { height: 38px; }
+}
+@media (max-height: 500px) {
+  html:not(.ios) .nav-item { height: 34px; }
+  html:not(.ios) .server { width: 32px; height: 32px; }
+}
+
+/* ── Page d'album : pochette au-dessus des titres quand la fenêtre est étroite ── */
+@media (max-width: 1040px) {
+  html:not(.ios) .page:has(> .album-head) { grid-template-columns: 220px minmax(0, 1fr); column-gap: 32px; }
+  html:not(.ios) .album-head .album-cover { width: 220px; height: 220px; }
+}
+@media (max-width: 820px) {
+  html:not(.ios) .page:has(> .album-head) { display: block; }
+  html:not(.ios) .album-head { position: static; flex-direction: row; align-items: flex-start; gap: 22px; margin-bottom: 18px; flex-wrap: wrap; }
+  html:not(.ios) .album-head .album-cover { width: clamp(120px, 30vw, 200px); height: auto; aspect-ratio: 1; }
+  html:not(.ios) .album-head .album-meta { flex: 1 1 220px; min-width: 0; }
+  html:not(.ios) .album-head .actions { margin-top: 14px; }
+}
+
+/* ── Lecteur plein écran : tout tient dans la fenêtre, quelle que soit sa taille ── */
+@media (max-height: 940px) {
+  html:not(.ios) .np-body { padding: 58px 6vw 26px; }
+  html:not(.ios) .np-cover { width: min(34vw, 520px, max(160px, calc(100vh - 380px))); }
+  html:not(.ios) .np-info .seekrow, html:not(.ios) .np .controls, html:not(.ios) .np-volrow { width: min(36vw, 460px); }
+  html:not(.ios) .np-title { margin-top: 18px; font-size: clamp(24px, 3vw, 40px); -webkit-line-clamp: 1; }
+  html:not(.ios) .np-info .seekrow { margin-top: 14px; }
+  html:not(.ios) .np-info .seek.wave { height: 30px; }
+  html:not(.ios) .np .controls { margin-top: 8px; }
+  html:not(.ios) .np .play-btn { width: 56px; height: 56px; }
+  html:not(.ios) .np-volrow { margin-top: 4px; }
+}
+/* Très basse : la pochette laisse la place aux commandes (le fond garde ses couleurs). */
+@media (max-height: 540px) {
+  html:not(.ios) .np-art { display: none; }
+  html:not(.ios) .np-title { margin-top: 0; }
+  html:not(.ios) .np-info .seekrow, html:not(.ios) .np .controls, html:not(.ios) .np-volrow { width: min(46vw, 520px); }
+}
+/* Étroite : une seule colonne, centrée ; « À suivre », paroles et infos dessous (on fait défiler). */
+@media (max-width: 860px) {
+  html:not(.ios) .np-body { grid-template-columns: minmax(0, 1fr); gap: 34px; overflow-y: auto; align-items: start; scrollbar-width: none; }
+  html:not(.ios) .np-info { align-items: center; text-align: center; }
+  html:not(.ios) .np-by { justify-content: center; }
+  html:not(.ios) .np-cover, html:not(.ios) .np-info .seekrow, html:not(.ios) .np .controls, html:not(.ios) .np-volrow { width: min(78vw, 440px, max(150px, calc(100vh - 380px))); }
+  html:not(.ios) .np-info .seekrow, html:not(.ios) .np .controls, html:not(.ios) .np-volrow { width: min(78vw, 440px); }
+  html:not(.ios) .np-next { min-height: 60vh; }
+  html:not(.ios) .np-viz { left: 0; width: 100%; }
+}
