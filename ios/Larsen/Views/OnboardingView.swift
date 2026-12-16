@@ -1,7 +1,7 @@
-// Première connexion et ajout de sources : Plex (page plex.tv dans ASWebAuthenticationSession,
+// Première connexion et ajout de sources : Plex (page plex.tv dans une vue web intégrée,
 // ou code à saisir sur plex.tv/link) et Subsonic / OpenSubsonic (adresse, utilisateur, mot de passe).
 
-import AuthenticationServices
+import WebKit
 import SwiftUI
 
 enum SourceSheet: String, Identifiable {
@@ -63,34 +63,108 @@ struct OnboardingView: View {
     }
 }
 
-/// Feuille d'authentification web (ASWebAuthenticationSession), fermée au retour sur
-/// larsen://plex-auth, par l'utilisateur, ou par le code dès que le PIN est validé.
+/// Feuille de connexion plex.tv/link dans une vue web intégrée (WKWebView), code PIN affiché en haut.
+/// La page d'autorisation app.plex.tv/auth redirige désormais vers watch.plex.tv (même sur ordinateur),
+/// que l'app Plex intercepte sur iPhone (lien universel) : on n'arrivait jamais à se connecter.
+/// plex.tv/link, lui, sert toujours le formulaire de connexion, et une vue web intégrée n'ouvre
+/// jamais d'autre app. Fermée par l'utilisateur, ou par le code dès que le PIN est validé.
 @MainActor
-final class WebAuth: NSObject, ASWebAuthenticationPresentationContextProviding {
-    private var session: ASWebAuthenticationSession?
+final class WebAuth: NSObject, WKNavigationDelegate, WKUIDelegate, UIAdaptivePresentationControllerDelegate {
+    private static let desktopUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+    private weak var sheet: UIViewController?
+    private var finish: (() -> Void)?
 
-    func run(_ url: URL) async {
+    func run(_ url: URL, code: String? = nil) async {
+        cancel()
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-            let s = ASWebAuthenticationSession(url: url, callbackURLScheme: "larsen") { _, _ in
-                cont.resume()
-            }
-            s.presentationContextProvider = self
-            s.prefersEphemeralWebBrowserSession = false
-            session = s
-            if !s.start() { cont.resume() }
+            finish = { cont.resume() }
+            guard let top = Self.topController() else { return done() }
+            let web = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+            web.customUserAgent = Self.desktopUA
+            web.navigationDelegate = self
+            web.uiDelegate = self
+            let page = UIViewController()
+            page.view = code.map { Self.withCodeBanner(web, code: $0) } ?? web
+            page.title = "plex.tv"
+            page.navigationItem.leftBarButtonItem = UIBarButtonItem(
+                systemItem: .cancel,
+                primaryAction: UIAction { [weak self] _ in self?.cancel() }
+            )
+            let nav = UINavigationController(rootViewController: page)
+            nav.presentationController?.delegate = self
+            sheet = nav
+            top.present(nav, animated: true)
+            web.load(URLRequest(url: url))
         }
-        session = nil
     }
 
+    /// Ferme la feuille (validation du PIN, Annuler, retour larsen://).
     func cancel() {
-        session?.cancel()
+        sheet?.dismiss(animated: true)
+        sheet = nil
+        done()
     }
 
-    nonisolated func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        MainActor.assumeIsolated {
-            let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
-            return windows.first(where: \.isKeyWindow) ?? windows.first ?? ASPresentationAnchor()
+    private func done() {
+        let f = finish
+        finish = nil
+        f?()
+    }
+
+    /// Bandeau « Ton code : ABCD » au-dessus de la page, à saisir une fois connecté.
+    private static func withCodeBanner(_ web: WKWebView, code: String) -> UIView {
+        let hint = UILabel()
+        hint.text = "Connecte-toi, puis saisis ce code :"
+        hint.font = .preferredFont(forTextStyle: .subheadline)
+        hint.textColor = .secondaryLabel
+        hint.adjustsFontForContentSizeCategory = true
+        hint.numberOfLines = 0
+        hint.textAlignment = .center
+        let value = UILabel()
+        value.text = code
+        value.font = UIFontMetrics(forTextStyle: .largeTitle)
+            .scaledFont(for: .monospacedSystemFont(ofSize: 34, weight: .heavy))
+        value.adjustsFontForContentSizeCategory = true
+        value.textAlignment = .center
+        value.accessibilityLabel = "Code " + code.map(String.init).joined(separator: " ")
+        let banner = UIStackView(arrangedSubviews: [hint, value])
+        banner.axis = .vertical
+        banner.spacing = 2
+        banner.isLayoutMarginsRelativeArrangement = true
+        banner.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16)
+        let stack = UIStackView(arrangedSubviews: [banner, web])
+        stack.axis = .vertical
+        stack.backgroundColor = .systemBackground
+        return stack
+    }
+
+    private static func topController() -> UIViewController? {
+        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+        var top = (windows.first(where: \.isKeyWindow) ?? windows.first)?.rootViewController
+        while let next = top?.presentedViewController { top = next }
+        return top
+    }
+
+    // Retour larsen://plex-auth : la connexion est faite, on ferme.
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        if let scheme = action.request.url?.scheme, scheme != "https", scheme != "http", scheme != "about" {
+            cancel()
+            return .cancel
         }
+        return .allow
+    }
+
+    // Fenêtres surgissantes (connexion Google / Apple) : ouvertes dans la même vue.
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if action.targetFrame == nil { webView.load(action.request) }
+        return nil
+    }
+
+    // Feuille balayée vers le bas.
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        sheet = nil
+        done()
     }
 }
 
@@ -111,14 +185,14 @@ struct AddPlexView: View {
             }
             Section {
                 Button {
-                    start(strong: true)
+                    start(openPage: true)
                 } label: {
                     Label("Se connecter avec plex.tv", systemImage: "person.badge.key")
                 }
                 Button {
-                    start(strong: false)
+                    start(openPage: false)
                 } label: {
-                    Label("Utiliser un code sur plex.tv/link", systemImage: "number")
+                    Label("Saisir un code sur un autre appareil", systemImage: "number")
                 }
             }
             .disabled(busy)
@@ -130,7 +204,9 @@ struct AddPlexView: View {
                         .textSelection(.enabled)
                         .accessibilityLabel("Code \(code.map(String.init).joined(separator: " "))")
                     if let url = URL(string: "https://plex.tv/link") {
-                        Link(destination: url) {
+                        Button {
+                            Task { await auth.run(url, code: code) }
+                        } label: {
                             Label("Ouvrir plex.tv/link", systemImage: "safari")
                         }
                     }
@@ -167,7 +243,7 @@ struct AddPlexView: View {
         .onDisappear { task?.cancel() }
     }
 
-    private func start(strong: Bool) {
+    private func start(openPage: Bool) {
         task?.cancel()
         errorText = nil
         code = nil
@@ -175,20 +251,22 @@ struct AddPlexView: View {
         task = Task {
             defer { busy = false }
             do {
-                let pin = try await model.core.plexStartLogin(strong: strong)
+                // Code court (4 caractères) à saisir sur plex.tv/link.
+                let pin = try await model.core.plexStartLogin(strong: false)
+                code = pin.code
                 var ok = false
-                if strong, let url = URL(string: pin.authUrl) {
+                if openPage, let url = URL(string: "https://plex.tv/link") {
                     // Vérification en parallèle : la feuille se ferme dès que le PIN est validé.
                     let poller = Task { () -> Bool in
-                        let done = (try? await poll(pin.id, tries: 150, every: 2)) ?? false
+                        let done = (try? await poll(pin.id, tries: 300, every: 2)) ?? false
                         if done { auth.cancel() }
                         return done
                     }
-                    await auth.run(url)
-                    poller.cancel()
-                    ok = (try? await poll(pin.id, tries: 6, every: 1)) ?? false
+                    await auth.run(url, code: pin.code)
+                    // Feuille fermée par la validation, ou à la main : on continue d'attendre le code
+                    // (il reste affiché, et « Ouvrir plex.tv/link » rouvre la page).
+                    ok = await poller.value
                 } else {
-                    code = pin.code
                     ok = try await poll(pin.id, tries: 300, every: 2)
                 }
                 guard !Task.isCancelled else { return }
