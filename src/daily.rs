@@ -310,6 +310,26 @@ mod tests {
         {"position":3,"title":"Trois","artist":"C","album":"","duration":180,"cover":"","because":"","kept":false,"source":null}
       ]}"#;
 
+    /// Format réel de gregoarr (v0.52.0) : positions avec des trous (titres non téléchargés ou retirés),
+    /// moins de titres que la cible, pochette publique sans jeton.
+    #[test]
+    fn parse_format_reel_avec_trous() {
+        let body = r#"{"id":5,"title":"Découvertes du jour","availableAt":"2026-12-17T09:00:00+01:00","seeds":["Gotye – Hearts A Mess"],
+          "tracks":[
+            {"position":7,"title":"Sept","artist":"G","album":"","duration":200,"cover":"","because":"Gotye – Hearts A Mess","kept":false,
+             "source":{"server":"0123456789abcdef0123456789abcdef01234567","serverName":"Ami","ratingKey":"20001","owned":false}},
+            {"position":4,"title":"Daydream in Blue","artist":"I Monster","album":"Neveroddoreven","duration":220,
+             "cover":"https://images.example/cover=w226-h226","because":"Gotye – Hearts A Mess","kept":false,
+             "source":{"server":"fedcba9876543210fedcba9876543210fedcba98","serverName":"Ami","ratingKey":"18910","owned":false}}
+          ]}"#;
+        let p = parse(200, body.as_bytes()).unwrap().unwrap();
+        assert_eq!(p.id, 5);
+        assert_eq!(p.tracks.iter().map(|t| t.position).collect::<Vec<_>>(), vec![4, 7]);
+        assert_eq!(p.tracks[0].cover, "https://images.example/cover=w226-h226");
+        assert_eq!(p.tracks[0].source.as_ref().unwrap().rating_key, "18910");
+        assert_eq!(keep_url("https://gregoarr.example/", 5, 7), "https://gregoarr.example/api/music/playlists/5/tracks/7");
+    }
+
     #[test]
     fn parse_204_et_vide() {
         assert!(parse(204, b"").unwrap().is_none());
