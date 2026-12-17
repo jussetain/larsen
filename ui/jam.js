@@ -1125,7 +1125,7 @@
   window.OndeJam = {
     start, join, leave, parseCode, askJoin, supported: rtcOk,
     // Recherche d'un titre { title, artist, album?, durationMs? } dans toutes les sources (Plex maison,
-    // amis cochés, Subsonic), hors jam : utilisée par les Découvertes du jour (daily.js). → titre | null
+    // amis cochés, Subsonic), hors jam : utilisée par les recommandations (reco.js). → titre | null
     findTrack: (d) => limited(() => resolveNow({ kind: 'plex', srv: '', rk: '', guid: '', mbid: '', album: '', durationMs: 0, ...d })).catch(() => null),
     // diagnostic / tests
     state: () => (J ? { role: J.role, code: J.code, me: J.me, settings: { ...J.settings }, people: people(), items: (isHost() ? J.items : J.items).map((x) => x?.d?.title),

@@ -1,6 +1,7 @@
-/* ───────────── Larsen · Découvertes du jour (ui/daily.js) ─────────────
-   Carte mise en avant en tête de l'accueil, et page de la playlist (même gabarit qu'une page
-   album / playlist : pochette à gauche, titres à droite). Pochette = mosaïque de 4 pochettes. */
+/* ───────────── Larsen · Recommandations (ui/reco.js) ─────────────
+   Accueil : grande carte (une playlist) ou rangée « Pour toi » (plusieurs) ; page d'une playlist
+   (même gabarit qu'une page album : pochette à gauche, titres à droite ; pochette = mosaïque de
+   4 pochettes) ; section des Réglages. Les classes daily-* viennent des Découvertes du jour. */
 
 /* ── Mosaïque ── */
 .daily-mosaic { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 2px; width: 100%; height: 100%; aspect-ratio: 1; border-radius: inherit; overflow: hidden; background: rgba(255,255,255,.04); }
@@ -32,6 +33,8 @@
 .daily-note svg { width: 14px; height: 14px; flex: none; margin-top: 1px; }
 
 .tracks.daily-tracks { --cols: 44px minmax(0,1.7fr) minmax(0,.6fr) 32px 52px; }
+.tracks.daily-tracks.no-keep { --cols: 44px minmax(0,1.7fr) minmax(0,.6fr) 52px; }
+.reco-annot { max-width: 520px; }
 .daily-why { color: var(--faint); }
 .daily-src { color: var(--faint); font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Garder : épingle discrète (visible au survol de la ligne, ou toujours quand le titre est gardé) ; pas de fond au survol */
@@ -51,6 +54,38 @@
 .daily-row.wait .daily-src { animation: daily-pulse 1.4s ease-in-out infinite; }
 @keyframes daily-pulse { 50% { opacity: .35; } }
 
+/* ── Rangée « Pour toi » (plusieurs playlists) ── */
+.reco-row { margin-bottom: 46px; }
+.reco-card .cover { border-radius: 14px; }
+.reco-card .daily-mosaic { border-radius: 14px; }
+
+/* ── Réglages › Recommandations ── */
+.reco-intro { font-size: 12.5px; line-height: 1.6; max-width: 620px; margin: 6px 0 14px; }
+.reco-intro a { color: var(--muted); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.reco-intro a:hover { color: #fff; }
+.reco-srcs { display: grid; }
+.reco-src { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 10px 24px; padding: 15px 0; border-bottom: 1px solid var(--line); transition: opacity .25s; }
+.reco-src.off .reco-src-main { opacity: .5; }
+.reco-src-main { min-width: 0; }
+.reco-kind { margin-left: 10px; padding: 2px 8px; border-radius: 99px; background: rgba(255,255,255,.06); color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .02em; vertical-align: 2px; }
+.reco-src-desc { margin-top: 4px; color: var(--faint); font-size: 12.5px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.reco-src-desc b { color: #ff8a95; font-weight: 700; }
+.reco-src .lst-state { font-size: 12.5px; color: var(--muted); }
+.reco-src .lst-state span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reco-src-act { display: flex; align-items: center; gap: 4px; }
+.reco-src-act .set-btn.ghost:hover { background: none; color: #fff; }
+.reco-src-act .sw { margin-left: 10px; }
+.reco-add { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.reco-add .set-btn.ghost:hover { background: none; color: #fff; }
+.reco-form { display: grid; gap: 12px; margin-top: 16px; padding: 18px 20px; border-radius: 16px; background: rgba(255,255,255,.03); box-shadow: inset 0 0 0 1px rgba(255,255,255,.05); max-width: 620px; }
+.reco-form .set-faint { font-size: 12.5px; line-height: 1.55; }
+.reco-seg { justify-self: start; }
+.reco-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.reco-fields > :first-child { grid-column: 1 / -1; }
+.reco-form[data-kind=url] .reco-fields > #recoUrl { grid-column: 1 / -1; }
+.reco-form .lf-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.reco-form .set-btn.ghost:hover { background: none; color: #fff; }
+
 /* ── Mode téléphone ── */
 html.ios .daily-feature { grid-template-columns: 92px minmax(0,1fr) auto; gap: 14px; padding: 10px 14px 10px 10px; margin-bottom: 28px; border-radius: 18px; }
 html.ios .daily-feature > .daily-mosaic { width: 92px; height: 92px; border-radius: 10px; }
@@ -65,3 +100,12 @@ html.ios .daily-page .daily-seeds, html.ios .daily-note { justify-content: cente
 html.ios .tracks .trow.daily-row > .daily-keep { display: grid; flex: none; opacity: 1; width: 36px; height: 44px; margin-right: -6px; }
 html.ios .tracks .trow.daily-row > .daily-keep:not(.on) { color: rgba(245,243,240,.28); }
 html.ios .daily-row.na::after, html.ios .daily-row.wait::after { display: none; }
+html.ios .reco-row { margin-bottom: 28px; }
+html.ios .tracks .trow.daily-row > span:empty { display: none; }
+html.ios .reco-src { grid-template-columns: 1fr; }
+html.ios .reco-src-act { flex-wrap: wrap; }
+html.ios .reco-src-act .sw { margin-left: auto; }
+html.ios .reco-src-desc { white-space: normal; }
+html.ios .reco-form { padding: 14px; }
+html.ios .reco-fields { grid-template-columns: 1fr; }
+html.ios .reco-seg { max-width: 100%; }

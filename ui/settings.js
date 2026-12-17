@@ -623,7 +623,7 @@
   const SECTIONS = [
     ['lecture', 'Lecture', 'play'], ['apparence', 'Apparence', 'palette'], ['bibliotheque', 'Bibliothèque', 'disc'],
     ...(window.OndeMulti ? [['commune', 'Bibliothèque commune', 'users']] : []),
-    ['systeme', 'Système', 'monitor'], ['integrations', 'Intégrations', 'plug'], ['sources', 'Sources', 'server'],
+    ['systeme', 'Système', 'monitor'], ['integrations', 'Intégrations', 'plug'], ['recommandations', 'Recommandations', 'sparkle'], ['sources', 'Sources', 'server'],
     ['raccourcis', 'Raccourcis', 'keyboard'], ['apropos', 'À propos', 'info'],
   ];
   const fmtHz = (f) => (f >= 1000 ? `${f / 1000}k` : String(f));
@@ -727,6 +727,11 @@
         ${group('Last.fm')}
         ${row('lastfm', 'Scrobbler sur Last.fm', 'Chaque titre écouté à moitié (ou 4 minutes) est ajouté à ton profil Last.fm. Inactif quand l’historique d’écoute (gregoarr) est activé : c’est lui qui scrobble.', sw('lastfm', 'Scrobbler sur Last.fm'))}
         <div class="lf" data-live="lastfm"></div>
+      </section>
+
+      <section class="set-sec" id="set-recommandations" aria-labelledby="h-recommandations">
+        <h2 id="h-recommandations">Recommandations</h2>
+        ${window.OndeReco?.settingsSection() || ''}
       </section>
 
       <section class="set-sec" id="set-sources" aria-labelledby="h-sources">
