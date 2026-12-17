@@ -436,7 +436,9 @@ const VIEWS = {
     const plex = isSubSrv(S.home) ? [] : remember(items(await api('/playlists?playlistType=audio', { ttl: MIN, srv: S.home })).filter((p) => !p.smart || p.leafCount));
     // Sources Subsonic : leurs playlists (chacune reste propre à son serveur).
     const subs = window.OndeSub ? await OndeSub.allPlaylists() : [];
-    const list = [...plex, ...remember(subs)];
+    // Les plus récemment modifiées d'abord (Plex : updatedAt ; Subsonic : changed), puis ajout.
+    const when = (p) => Number(p.updatedAt) || Number(p.addedAt) || 0;
+    const list = [...plex, ...remember(subs)].sort((a, b) => when(b) - when(a));
     return {
       html: `<div class="page"><div class="page-head"><h1 class="page-title">Playlists<span class="count">${list.length}</span></h1></div>
         ${list.length ? `<div class="grid">${list.map(playlistCard).join('')}</div>` : emptyState('Aucune playlist', 'Crée des playlists sur ton serveur, elles apparaîtront ici.')}</div>`,

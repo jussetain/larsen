@@ -98,7 +98,10 @@
   const dropCache = () => { for (const k of [...cache.keys()]) if (k.startsWith('/playlists')) cache.delete(k); };
   // Playlists : celles du serveur maison Plex, ou celles d'une source Subsonic pour ses propres titres.
   // Une playlist ne mélange jamais deux serveurs (Plex comme Subsonic).
-  const listPlaylists = async (srv = S.home) => (isSubSrv(srv) ? OndeSub.playlists(srv) : items(await api('/playlists?playlistType=audio', { ttl: MIN, srv: S.home })));
+  // Les plus récemment modifiées d'abord : la playlist qu'on vient d'enrichir est en tête du choix.
+  const recent = (p) => Number(p.updatedAt) || Number(p.addedAt) || 0;
+  const listPlaylists = async (srv = S.home) => [...(isSubSrv(srv) ? await OndeSub.playlists(srv) : items(await api('/playlists?playlistType=audio', { ttl: MIN, srv: S.home })))]
+    .sort((a, b) => recent(b) - recent(a));
   const FAR_TIP = 'Une playlist ne peut pas mélanger plusieurs serveurs : ce titre vient de la bibliothèque d’un ami.';
   const MIX_TIP = 'Une playlist ne peut pas mélanger plusieurs serveurs : la sélection vient de plusieurs sources.';
   const keysOf = (tracks) => tracks.map((t) => String(t.ratingKey)).filter(Boolean);

@@ -134,7 +134,8 @@
   function playlist(p, srv) {
     const mine = !p.owner || !username(srv) || p.owner === username(srv);
     return { ratingKey: sid(p.id), type: 'playlist', title: p.name || '', leafCount: p.songCount || 0, duration: secs(p.duration) * 1000,
-      composite: p.coverArt, thumb: p.coverArt, smart: !!p.readonly || !mine, readonly: !!p.readonly || !mine, owner: p.owner, summary: p.comment, _srv: srv };
+      composite: p.coverArt, thumb: p.coverArt, smart: !!p.readonly || !mine, readonly: !!p.readonly || !mine, owner: p.owner, summary: p.comment,
+      updatedAt: ts(p.changed), addedAt: ts(p.created), _srv: srv };
   }
   const songs = (list, srv) => (list || []).map((t) => song(t, srv));
 
