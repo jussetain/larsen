@@ -253,6 +253,24 @@
     };
   }
 
+  // Même voyage sur toutes les bibliothèques Plex cochées : à chaque décennie, quelques albums de
+  // chaque bibliothèque qui en a (les sources Subsonic n'ont pas de filtre par décennie : ignorées).
+  async function timeTravelAllFill() {
+    const libs = (OndeMulti.selected() || []).filter((l) => !isSubSrv(l.srv));
+    const per = await Promise.all(libs.map((l) => api(`/library/sections/${enc(l.key)}/decade?type=9`, { ttl: 10 * MIN, srv: l.srv })
+      .then((r) => ({ ...l, decades: new Set(items(r).map((d) => String(d.key))) })).catch(() => ({ ...l, decades: new Set() }))));
+    const decades = [...new Set(per.flatMap((l) => [...l.decades]))].sort();
+    let i = 0;
+    return async () => {
+      if (!decades.length) return OndeMulti.mix(20);
+      const dec = decades[i++ % decades.length];
+      const having = per.filter((l) => l.decades.has(dec));
+      const albums = (await Promise.all(having.map((l) => api(`/library/sections/${enc(l.key)}/all?type=9&decade=${enc(dec)}&sort=random&${sizeQ(Math.max(2, Math.ceil(6 / having.length)))}`, { srv: l.srv })
+        .then((r) => items(r).map((a) => (l.srv !== S.home ? { ...a, _srv: l.srv } : a))).catch(() => [])))).flat();
+      return shuffled(await tracksFromAlbums(albums, 2));
+    };
+  }
+
   /* ── Lanceurs de radio ── */
   async function radioFor(kind, item) {
     item = pickSource(item);
@@ -282,9 +300,12 @@
     stationsCache = { k, t: Date.now(), v: hub ? items(hub).filter((m) => m.key) : [] };
     return stationsCache.v;
   }
+  // Les deux radios suivent la bibliothèque choisie dans le sélecteur : « Toutes les bibliothèques »
+  // → toutes les bibliothèques cochées ; sinon la bibliothèque affichée, et elle seule.
+  const allLibs = () => !!window.OndeMulti?.merged();
   async function libraryRadio() {
-    // Bibliothèque commune : chaque bibliothèque choisie fournit des titres au prorata de sa taille.
-    if (window.OndeMulti?.active()) return startRadio('Bibliothèque commune', () => OndeMulti.mix(30));
+    // Toutes les bibliothèques : chacune fournit des titres au prorata de sa taille.
+    if (allLibs()) return startRadio('Toutes les bibliothèques', () => OndeMulti.mix(30));
     if (browsingSub()) { const srv = S.browse || S.home, folder = S.section?.key; return startRadio(S.section.title, () => OndeSub.random(srv, 30, { folder })); }
     const st = (await sectionStations()).find((s) => /library|biblioth/i.test(`${s.title} ${s.key}`));
     if (st) return startRadio(st.title, stationFill(st.key, S.browse));
@@ -293,6 +314,8 @@
     return startRadio(S.section.title, () => randomTracks(30, '', srv, sec));
   }
   async function timeTravelRadio() {
+    if (allLibs()) return startRadio('Voyage dans le temps', await timeTravelAllFill());
+    if (browsingSub()) return toast('Voyage dans le temps : propre aux bibliothèques Plex');
     const st = (await sectionStations()).find((s) => /time|voyage|temps/i.test(`${s.title} ${s.key}`));
     if (st) return startRadio(st.title, stationFill(st.key, S.browse));
     return startRadio('Voyage dans le temps', await timeTravelFill());

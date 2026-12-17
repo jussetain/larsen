@@ -970,7 +970,8 @@ const ACTIONS = {
   'play-playlist': (el) => withTracks(playlistTracks(el.dataset.id), (t) => playTracks(t, 0, !!el.dataset.shuffle)),
   'enqueue-album': (el) => withTracks(albumTracks(el.dataset.id), enqueue),
   'play-track': (el) => playTracks(LISTS.get(el.dataset.list) || [], +el.dataset.i),
-  'mix': () => withTracks(window.OndeMulti?.active() ? OndeMulti.mix(150)
+  // Suit la bibliothèque choisie dans le sélecteur : « Toutes les bibliothèques » → toutes, sinon celle-là seule.
+  'mix': () => withTracks(window.OndeMulti?.merged() ? OndeMulti.mix(150)
     : browsingSub() ? OndeSub.random(S.browse || S.home, 150, { folder: S.section?.key })
       : api(`/library/sections/${S.section.key}/all?type=10&sort=random&X-Plex-Container-Start=0&X-Plex-Container-Size=150`).then(items), (t) => playTracks(t, 0)),
   'album-sort': (el) => { localStorage.setItem('onde.albumSort', el.dataset.sort); render(); },
