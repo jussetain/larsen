@@ -303,7 +303,9 @@
       S.view = null;
       renderSections();
       H.stack = []; H.i = -1;
-      go(['albums', 'artists', 'tracks'].includes(here) ? here : 'albums');
+      // Albums / Artistes / Titres : même page, fusionnée. Ailleurs : l'accueil (boutons, « Pour toi »),
+      // plutôt qu'un saut vers Albums qui faisait croire que l'accueil avait perdu son contenu.
+      go(['albums', 'artists', 'tracks'].includes(here) ? here : 'home');
       return;
     }
     if (srv === S.home || srv == null) {
