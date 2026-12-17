@@ -133,10 +133,15 @@ struct SettingsView: View {
                         Text("Aucun").tag(0.0)
                         ForEach([2.0, 4.0, 6.0, 8.0, 10.0, 12.0], id: \.self) { Text("\(Int($0)) s").tag($0) }
                     }
+                    Picker("Précharger", selection: Binding(get: { player.prefetch.count }, set: { player.prefetch.count = $0 })) {
+                        ForEach(Prefetcher.choices, id: \.self) { n in
+                            Text(n == 0 ? "Désactivé" : "\(n) titres").tag(n)
+                        }
+                    }
                 } header: {
                     Text("Lecture")
                 } footer: {
-                    Text("« Originale » lit le fichier tel quel (FLAC, ALAC…) ; les formats que l'iPhone ne lit pas sont convertis par le serveur.")
+                    Text("« Originale » lit le fichier tel quel (FLAC, ALAC…) ; les formats que l'iPhone ne lit pas sont convertis par le serveur. « Précharger » télécharge à l'avance les prochains titres de la file : ils se lisent même sans réseau.")
                 }
 
                 Section {

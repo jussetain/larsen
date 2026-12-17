@@ -27,6 +27,7 @@ mod listens;
 mod lyrics;
 pub mod model;
 mod multi;
+mod opus;
 mod playlists;
 mod plex;
 mod store;
@@ -558,6 +559,31 @@ impl LarsenCore {
                 Ok(plex::stream(&c, &i.cfg().client_id, &track, br, &session)?)
             } else {
                 Ok(subsonic::stream(&i.ss_conn(&track.source_id)?, &track, br)?)
+            }
+        })
+        .await
+    }
+
+    /// Fichier à précharger pour lire sans réseau : URL, en-têtes, et `transcoded` si le serveur
+    /// le convertit (MP3). Fichier d'origine si possible : l'Opus (Ogg) arrive tel quel et l'app le
+    /// recopie sans perte dans un CAF (`ogg_opus_to_caf`). Plex : jamais du HLS.
+    pub async fn download_source(&self, track: Track) -> Res<StreamInfo> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            let br = i.cfg().max_bitrate;
+            if let Some(m) = plex::machine_of(&track.source_id) {
+                let c = i.plex_conn(m)?;
+                let cid = i.cfg().client_id;
+                let session = uuid::Uuid::new_v4().to_string();
+                let d = plex::download(&c, &cid, &track, br, &session)?;
+                // Conversion : Plex veut la décision de la même session juste avant (une session
+                // par fichier, jamais réutilisée).
+                if let Some(path) = plex::decision_path(&d.url) {
+                    plex::send(&i.http, &cid, &c, Method::GET, &path).await?;
+                }
+                Ok(d)
+            } else {
+                Ok(subsonic::download(&i.ss_conn(&track.source_id)?, &track, br)?)
             }
         })
         .await
