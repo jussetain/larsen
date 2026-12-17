@@ -639,10 +639,31 @@ pub fn native_codec(codec: &str) -> bool {
     matches!(codec.to_ascii_lowercase().as_str(), "" | "mp3" | "aac" | "alac" | "flac" | "wav" | "pcm" | "aiff" | "aif" | "m4a" | "mp4")
 }
 
+/// Cible de transcodage pour le préchargement : un fichier MP3 entier, en HTTP simple.
+pub const FILE_PROFILE_EXTRA: &str =
+    "add-transcode-target(type=musicProfile&context=streaming&protocol=http&container=mp3&audioCodec=mp3)";
+
 /// Flux Plex. Lecture directe : le fichier. Transcodage : HLS (start.m3u8), le format que lit le
 /// mieux AVPlayer. Le jeton est dans l'URL ET dans les en-têtes : AVFoundation ne transmet pas
 /// toujours les en-têtes personnalisés aux segments HLS.
 pub fn stream(c: &Conn, cid: &str, t: &Track, max_bitrate: u32, session: &str) -> Result<StreamInfo, String> {
+    media(c, cid, t, max_bitrate, session, false)
+}
+
+/// Fichier à précharger : le fichier d'origine s'il est lisible tel quel, sinon un MP3 entier
+/// converti par le serveur (le HLS, découpé en segments, ne s'enregistre pas en un fichier).
+pub fn download(c: &Conn, cid: &str, t: &Track, max_bitrate: u32, session: &str) -> Result<StreamInfo, String> {
+    media(c, cid, t, max_bitrate, session, true)
+}
+
+/// Chemin de la décision de conversion qui doit précéder un MP3 entier (`download`) : sans elle,
+/// Plex refuse le start.mp3 (« session lacking decision for transcode ») sauf au tout premier appel.
+pub fn decision_path(start_url: &str) -> Option<String> {
+    let u = reqwest::Url::parse(start_url).ok()?;
+    u.path().ends_with("/start.mp3").then(|| format!("/music/:/transcode/universal/decision?{}", u.query().unwrap_or_default()))
+}
+
+fn media(c: &Conn, cid: &str, t: &Track, max_bitrate: u32, session: &str, file: bool) -> Result<StreamInfo, String> {
     let direct = t.part_key.as_deref().filter(|_| max_bitrate == 0 && native_codec(&t.codec));
     let mut url = match direct {
         Some(key) => reqwest::Url::parse(&format!("{}{}", c.uri, key)).map_err(|e| e.to_string())?,
@@ -651,19 +672,20 @@ pub fn stream(c: &Conn, cid: &str, t: &Track, max_bitrate: u32, session: &str) -
                 return Err("Titre Plex invalide.".into());
             }
             let br = if max_bitrate == 0 { 320 } else { max_bitrate.clamp(64, 320) };
-            let mut u = reqwest::Url::parse(&format!("{}/music/:/transcode/universal/start.m3u8", c.uri)).map_err(|e| e.to_string())?;
+            let (ext, protocol, extra) = if file { ("mp3", "http", FILE_PROFILE_EXTRA) } else { ("m3u8", "hls", HLS_PROFILE_EXTRA) };
+            let mut u = reqwest::Url::parse(&format!("{}/music/:/transcode/universal/start.{ext}", c.uri)).map_err(|e| e.to_string())?;
             u.query_pairs_mut()
                 .append_pair("path", &format!("/library/metadata/{}", t.id))
                 .append_pair("mediaIndex", "0")
                 .append_pair("partIndex", "0")
-                .append_pair("protocol", "hls")
+                .append_pair("protocol", protocol)
                 .append_pair("directPlay", "0")
                 .append_pair("directStream", "0")
                 .append_pair("musicBitrate", &br.to_string())
                 .append_pair("hasMDE", "1")
                 // Sans profil client connu (« Larsen » n'en a pas chez Plex), le serveur refuse toute
                 // conversion (start.m3u8 → HTTP 400) : on déclare la cible HLS / MPEG-TS / AAC.
-                .append_pair("X-Plex-Client-Profile-Extra", HLS_PROFILE_EXTRA)
+                .append_pair("X-Plex-Client-Profile-Extra", extra)
                 .append_pair("session", session)
                 .append_pair("X-Plex-Session-Identifier", session);
             u
@@ -853,6 +875,17 @@ mod tests {
         // Sans cette cible, un serveur Plex sans profil « Larsen » répond 400 au start.m3u8.
         let q: HashMap<String, String> = reqwest::Url::parse(&o.url).unwrap().query_pairs().into_owned().collect();
         assert_eq!(q.get("X-Plex-Client-Profile-Extra").map(String::as_str), Some(HLS_PROFILE_EXTRA));
+        // Préchargement : un MP3 entier en HTTP, pas du HLS.
+        let f = download(&c, "cid", &t, 0, "s2").unwrap();
+        let q: HashMap<String, String> = reqwest::Url::parse(&f.url).unwrap().query_pairs().into_owned().collect();
+        assert!(f.transcoded && f.url.contains("/start.mp3?"));
+        assert_eq!(q.get("protocol").map(String::as_str), Some("http"));
+        assert_eq!(q.get("X-Plex-Client-Profile-Extra").map(String::as_str), Some(FILE_PROFILE_EXTRA));
+        let dp = decision_path(&f.url).unwrap();
+        assert!(dp.starts_with("/music/:/transcode/universal/decision?") && dp.contains("session=s2"));
+        assert_eq!(decision_path(&o.url), None, "HLS : pas de décision à demander ici");
+        t.codec = "flac".into();
+        assert!(!download(&c, "cid", &t, 0, "s2").unwrap().transcoded, "FLAC : fichier d'origine");
         let p = timeline_path(&t, PlaybackState::Paused, 1500);
         assert!(p.contains("state=paused") && p.contains("time=1500") && p.contains("key=%2Flibrary%2Fmetadata%2F5000"));
     }

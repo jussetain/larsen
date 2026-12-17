@@ -562,6 +562,30 @@ impl LarsenCore {
         .await
     }
 
+    /// Fichier à précharger pour lire sans réseau : URL, en-têtes, et `transcoded` si le serveur
+    /// le convertit (MP3). Plex : fichier d'origine ou MP3 entier, jamais du HLS.
+    pub async fn download_source(&self, track: Track) -> Res<StreamInfo> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            let br = i.cfg().max_bitrate;
+            if let Some(m) = plex::machine_of(&track.source_id) {
+                let c = i.plex_conn(m)?;
+                let cid = i.cfg().client_id;
+                let session = uuid::Uuid::new_v4().to_string();
+                let d = plex::download(&c, &cid, &track, br, &session)?;
+                // Conversion : Plex veut la décision de la même session juste avant (une session
+                // par fichier, jamais réutilisée).
+                if let Some(path) = plex::decision_path(&d.url) {
+                    plex::send(&i.http, &cid, &c, Method::GET, &path).await?;
+                }
+                Ok(d)
+            } else {
+                Ok(subsonic::stream(&i.ss_conn(&track.source_id)?, &track, br)?)
+            }
+        })
+        .await
+    }
+
     /// Pochette (octets JPEG/PNG) d'une clé `artwork`, carrée, `size` pixels de côté.
     pub async fn artwork(&self, key: String, size: u32) -> Res<Vec<u8>> {
         let i = self.inner.clone();

@@ -16,6 +16,8 @@ import UIKit
 /// Élément du lecteur, marqué de l'uid de son titre.
 final class TrackItem: AVPlayerItem {
     var uid = ""
+    /// Lu depuis un fichier préchargé (pas de réseau).
+    var local = false
     var statusObservation: NSKeyValueObservation?
 }
 
@@ -29,14 +31,14 @@ private func seconds(_ t: CMTime) -> Double {
 @Observable
 final class Player {
     /// Ordre de lecture effectif (mélangé si l'aléatoire est actif).
-    private(set) var queue: [Track] = []
-    private(set) var index = 0
+    private(set) var queue: [Track] = [] { didSet { schedulePrefetch() } }
+    private(set) var index = 0 { didSet { schedulePrefetch() } }
     private(set) var isPlaying = false
     private(set) var isBuffering = false
     private(set) var position: Double = 0
     private(set) var duration: Double = 0
     private(set) var shuffle = false
-    private(set) var repeatMode: RepeatMode = .off
+    private(set) var repeatMode: RepeatMode = .off { didSet { schedulePrefetch() } }
     /// Pochette du titre en cours (lecteur, écran verrouillé) et couleur d'ambiance.
     private(set) var artwork: UIImage?
     /// Palette « Aura » du titre en cours (repos : palette du bureau).
@@ -65,6 +67,9 @@ final class Player {
     private unowned let model: AppModel
     private var core: LarsenCore { model.core }
     private let engine = AVQueuePlayer()
+    /// Préchargement des titres à suivre (Réglages › Lecture).
+    let prefetch: Prefetcher
+    @ObservationIgnored private var prefetchPending = false
     /// Ordre d'origine (pour couper l'aléatoire).
     @ObservationIgnored private var original: [Track] = []
     @ObservationIgnored private var preloaded: TrackItem?
@@ -88,6 +93,7 @@ final class Player {
 
     init(model: AppModel) {
         self.model = model
+        prefetch = Prefetcher(core: model.core)
         configureSession()
         engine.actionAtItemEnd = .advance
         engine.automaticallyWaitsToMinimizeStalling = true
@@ -120,6 +126,7 @@ final class Player {
             MainActor.assumeIsolated { self?.configureSession() }
         })
         setupRemoteCommands()
+        prefetch.onReady = { [weak self] uid in self?.prefetched(uid) }
         // La file enregistrée est relue après le premier affichage (RootView → restoreQueue).
     }
 
@@ -162,6 +169,7 @@ final class Player {
         palette = .rest
         savedMark = ""
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        prefetch.purge()
         let core = self.core
         Task { await core.saveQueue(queue: SavedQueue(tracks: [], index: 0, position: 0, shuffle: false, repeatMode: repeatMode)) }
     }
@@ -402,6 +410,17 @@ final class Player {
     }
 
     private func makeItem(_ t: Track) async throws -> TrackItem {
+        if let file = prefetch.localURL(t) {
+            // MP3 converti par Plex : sans en-tête Xing, la durée estimée est fausse (~20 %) et
+            // le positionnement aussi ; le mode précis analyse le fichier (local, donc rapide).
+            let item = TrackItem(asset: AVURLAsset(url: file, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]))
+            item.uid = t.uid
+            item.local = true
+            item.statusObservation = item.observe(\.status, options: [.new]) { [weak self] it, _ in
+                Task { @MainActor in self?.itemStatus(it) }
+            }
+            return item
+        }
         let s = try await core.stream(track: t)
         guard let url = URL(string: s.url) else { throw CoreError.Failure(message: "Adresse de flux invalide.") }
         var options: [String: Any] = [:]
@@ -411,7 +430,9 @@ final class Player {
         }
         let item = TrackItem(asset: AVURLAsset(url: url, options: options))
         item.uid = t.uid
-        item.preferredForwardBufferDuration = 30
+        // Réserve large : le titre continue pendant un trou de réseau (0 laisserait le système
+        // choisir, souvent bien moins).
+        item.preferredForwardBufferDuration = 300
         item.statusObservation = item.observe(\.status, options: [.new]) { [weak self] it, _ in
             Task { @MainActor in self?.itemStatus(it) }
         }
@@ -451,7 +472,34 @@ final class Player {
         }
     }
 
+    /// Fenêtre de préchargement : titres à suivre dans l'ordre de lecture (avec la répétition
+    /// de la file, on reboucle au début). Regroupé : plusieurs changements d'affilée = un seul calcul.
+    private func schedulePrefetch() {
+        guard !prefetchPending else { return }
+        prefetchPending = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.prefetchPending = false
+            var next = self.upcoming
+            if self.repeatMode == .all, self.index > 0 { next += self.queue[..<self.index] }
+            self.prefetch.update(current: self.current, upcoming: self.repeatMode == .one ? [] : next)
+        }
+    }
+
+    /// Un titre vient d'être préchargé : s'il est le suivant prévu et lu en flux, on le remplace
+    /// par le fichier (l'enchaînement ne dépendra plus du réseau).
+    private func prefetched(_ uid: String) {
+        if let p = preloaded, p.uid == uid, !p.local {
+            preloadNext()
+        }
+    }
+
     private func failed(_ message: String) {
+        // Réseau perdu mais titre préchargé entre-temps : on reprend depuis l'iPhone, au même endroit.
+        if let t = current, prefetch.localURL(t) != nil, (engine.currentItem as? TrackItem)?.local != true {
+            load(index, autoplay: true, at: position)
+            return
+        }
         // Serveur injoignable : une autre copie connue du même titre prend le relais.
         if let t = current, !triedAlternates.contains(t.uid),
            let alt = core.trackAlternates(track: t).first(where: { $0.uid != t.uid }) {
@@ -533,7 +581,8 @@ final class Player {
         position = now
         if let item = engine.currentItem {
             let d = seconds(item.duration)
-            if d > 0 { duration = d }
+            // Fichier préchargé : la durée du serveur fait foi (voir makeItem).
+            if d > 0, !((item as? TrackItem)?.local == true && (current?.durationMs ?? 0) > 0) { duration = d }
         }
         if case .at(let end) = sleep, isPlaying, end.timeIntervalSinceNow <= 0 {
             // Minuteur écoulé : pause (le volume est déjà descendu à zéro).
@@ -593,7 +642,8 @@ final class Player {
         case .readyToPlay:
             guard item === engine.currentItem else { return }
             let d = seconds(item.duration)
-            if d > 0 { duration = d }
+            // Fichier préchargé : la durée du serveur fait foi (voir makeItem).
+            if d > 0, !((item as? TrackItem)?.local == true && (current?.durationMs ?? 0) > 0) { duration = d }
             if pendingSeek > 0 {
                 let s = pendingSeek
                 pendingSeek = 0
