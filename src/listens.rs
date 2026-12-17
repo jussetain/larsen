@@ -56,7 +56,7 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-fn norm_url(u: &str) -> String {
+pub(crate) fn norm_url(u: &str) -> String {
     let u = u.trim().trim_end_matches('/');
     let u = u.strip_suffix("/api/music/plays").unwrap_or(u);
     if u.is_empty() || u.contains("://") { u.to_string() } else { format!("http://{u}") }
@@ -77,6 +77,22 @@ impl Listens {
         let data = serde_json::to_vec(&*self.queue.lock().unwrap()).unwrap_or_default();
         let _ = std::fs::create_dir_all(&self.dir);
         let _ = std::fs::write(self.dir.join("listens-queue.json"), data);
+    }
+    /// Adresse (normalisée) et clé du service, seulement si l'intégration est activée et complète :
+    /// sans cela, les autres fonctions de gregoarr (playlist du jour, daily.rs) n'appellent rien.
+    pub(crate) async fn endpoint(&self) -> Option<(String, String)> {
+        let (enabled, url) = {
+            let c = self.cfg.lock().unwrap();
+            (c.enabled, norm_url(&c.url))
+        };
+        if !enabled || url.is_empty() {
+            return None;
+        }
+        let key = self.key().await?;
+        Some((url, key))
+    }
+    pub(crate) fn http(&self) -> reqwest::Client {
+        self.http.clone()
     }
     async fn key(&self) -> Option<String> {
         if let Some(k) = self.key.lock().unwrap().clone() {

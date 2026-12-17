@@ -13,6 +13,7 @@ mod desktop;
 #[cfg(mobile)]
 #[path = "mobile.rs"]
 mod desktop;
+mod daily;
 mod index;
 mod jam;
 mod listens;
@@ -284,6 +285,7 @@ pub fn run() {
             app.manage(index::Index::default());
             app.manage(update::Pending::default());
             app.manage(listens::Listens::new(app.path().app_config_dir()?, http_l));
+            app.manage(daily::Daily::default());
             listens::spawn_flusher(app.handle());
             live::spawn(app.handle());
             system::setup(app)?;
@@ -348,6 +350,8 @@ pub fn run() {
             listens::listens_configure,
             listens::listens_test,
             listens::listens_add,
+            daily::daily_get,
+            daily::daily_keep,
             update::update_check,
             update::update_install,
             jam::jam_take_link,

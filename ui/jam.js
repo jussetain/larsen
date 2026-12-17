@@ -229,14 +229,21 @@
     if (d.guid) { const m = pick((c) => c.guid === d.guid); if (m) return m; }
     if (d.mbid) { const m = pick((c) => mbOf(c) === d.mbid); if (m) return m; }
     const t = norm(d.title), a = norm(d.artist);
-    return pick((c) => norm(c.title) === t && (norm(trackArtist(c)) === a || norm(c.grandparentTitle) === a)
-      && (!d.durationMs || !c.duration || Math.abs(c.duration - d.durationMs) <= 2000));
+    const near = (c, ms) => !d.durationMs || !c.duration || Math.abs(c.duration - d.durationMs) <= ms;
+    const strict = pick((c) => norm(c.title) === t && (norm(trackArtist(c)) === a || norm(c.grandparentTitle) === a) && near(c, 2000));
+    if (strict) return strict;
+    // (d) Repli souple : sans « feat. … », parenthèses, crochets ni ponctuation ; premier artiste cité.
+    const lt = loose(d.title), la = looseArtist(d.artist);
+    return lt && la ? pick((c) => loose(c.title) === lt && [trackArtist(c), c.grandparentTitle].some((x) => looseArtist(x) === la) && near(c, 4000)) : null;
   }
+  const noFeat = (s) => String(s ?? '').replace(/\s*[([]\s*(?:feat|ft|featuring)\b.*?[)\]]/gi, ' ').replace(/\s+(?:feat|ft|featuring)\b\.?\s.*$/i, '');
+  const loose = (s) => norm(noFeat(s)).replace(/\s*[([][^)\]]*[)\]]/g, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const looseArtist = (s) => loose(norm(noFeat(s)).split(/\s*(?:,|;|\/|&|\s(?:x|et|and|with|avec)\s)\s*/)[0]);
   async function searchMatch(d) {
     const ls = libs();
     if (!ls.length) return null;
     const qs = [d.title];
-    const short = d.title.replace(/\s*[([].*?[)\]]\s*/g, ' ').trim();
+    const short = noFeat(d.title).replace(/\s*[([].*?[)\]]\s*/g, ' ').trim();
     if (short && short !== d.title) qs.push(short);
     for (const q of qs) {
       const found = (await Promise.all(ls.map((l) => within(searchLib(l, q), 8000).catch(() => [])))).flat();
@@ -1117,6 +1124,9 @@
   paint();
   window.OndeJam = {
     start, join, leave, parseCode, askJoin, supported: rtcOk,
+    // Recherche d'un titre { title, artist, album?, durationMs? } dans toutes les sources (Plex maison,
+    // amis cochés, Subsonic), hors jam : utilisée par les Découvertes du jour (daily.js). → titre | null
+    findTrack: (d) => limited(() => resolveNow({ kind: 'plex', srv: '', rk: '', guid: '', mbid: '', album: '', durationMs: 0, ...d })).catch(() => null),
     // diagnostic / tests
     state: () => (J ? { role: J.role, code: J.code, me: J.me, settings: { ...J.settings }, people: people(), items: (isHost() ? J.items : J.items).map((x) => x?.d?.title),
       cur: isHost() ? P.cur?._jam : J.cur, playing: isHost() ? !audio.paused : J.playing, offset: J.offset, rtt: J.rtt, connected: isHost() || !!J.host, known: [...KNOWN] } : null),

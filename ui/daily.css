@@ -1,0 +1,67 @@
+/* ───────────── Larsen · Découvertes du jour (ui/daily.js) ─────────────
+   Carte mise en avant en tête de l'accueil, et page de la playlist (même gabarit qu'une page
+   album / playlist : pochette à gauche, titres à droite). Pochette = mosaïque de 4 pochettes. */
+
+/* ── Mosaïque ── */
+.daily-mosaic { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 2px; width: 100%; height: 100%; aspect-ratio: 1; border-radius: inherit; overflow: hidden; background: rgba(255,255,255,.04); }
+.daily-mosaic > span { position: relative; min-width: 0; min-height: 0; background: rgba(255,255,255,.05); overflow: hidden; }
+.daily-mosaic img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+
+/* ── Carte d'accueil ── */
+.daily-feature {
+  position: relative; display: grid; grid-template-columns: 168px minmax(0,1fr) auto; align-items: center; gap: 26px;
+  padding: 16px 26px 16px 16px; margin: 0 0 46px; border-radius: 22px; cursor: pointer; overflow: hidden;
+  background: linear-gradient(115deg, color-mix(in srgb, var(--accent) 16%, transparent), rgba(255,255,255,.035) 55%, rgba(255,255,255,.02));
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.05), 0 30px 60px -40px rgba(0,0,0,.9);
+  transition: transform .5s var(--spring), box-shadow .5s var(--ease);
+}
+.daily-feature:hover { transform: translateY(-2px); box-shadow: inset 0 0 0 1px rgba(255,255,255,.08), 0 36px 70px -40px rgba(0,0,0,.95), 0 0 90px -50px var(--accent-soft); }
+.daily-feature > .daily-mosaic { width: 168px; height: 168px; border-radius: 14px; box-shadow: 0 24px 44px -22px rgba(0,0,0,.95); }
+.daily-info { min-width: 0; }
+.daily-title { font-size: 32px; font-weight: 800; letter-spacing: -.04em; line-height: 1.05; margin: 8px 0 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.daily-meta { color: var(--muted); font-size: 13.5px; font-weight: 600; }
+.daily-seeds { color: var(--faint); font-size: 12.5px; font-weight: 600; margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.daily-seeds b { color: var(--muted); font-weight: 700; }
+.daily-feature .btn-play-big { flex: none; }
+
+/* ── Page ── */
+.daily-cover { display: block; }
+.daily-cover:hover { transform: none; }
+.daily-page .daily-seeds { white-space: normal; margin-top: 10px; line-height: 1.55; }
+.daily-note { display: flex; align-items: flex-start; gap: 7px; margin-top: 20px; color: var(--faint); font-size: 12px; font-weight: 600; line-height: 1.5; max-width: 300px; }
+.daily-note svg { width: 14px; height: 14px; flex: none; margin-top: 1px; }
+
+.tracks.daily-tracks { --cols: 44px minmax(0,1.7fr) minmax(0,.6fr) 32px 52px; }
+.daily-why { color: var(--faint); }
+.daily-src { color: var(--faint); font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Garder : épingle discrète (visible au survol de la ligne, ou toujours quand le titre est gardé) ; pas de fond au survol */
+.daily-keep { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 50%; color: var(--faint); opacity: 0; transition: opacity .2s, color .2s, transform .3s var(--spring); }
+.daily-keep svg { width: 16px; height: 16px; }
+.trow:hover .daily-keep, .daily-keep:focus-visible, .daily-keep.on { opacity: 1; }
+.daily-keep:hover { color: #fff; }
+.daily-keep:active { transform: scale(.85); }
+.daily-keep.on { color: var(--accent); }
+.daily-keep.on svg { fill: currentColor; }
+/* Titres introuvables (grisés, ignorés à la lecture) et en cours de recherche */
+.daily-row.na, .daily-row.wait { cursor: default; }
+.daily-row.na:hover, .daily-row.wait:hover, .daily-row.na:active, .daily-row.wait:active { background: none; }
+.daily-row.na .tnum, .daily-row.na .tmain, .daily-row.na .tdur { opacity: .38; }
+.daily-row.na .tcover img { filter: grayscale(1); }
+.daily-row.wait .tmain, .daily-row.wait .tnum { opacity: .55; }
+.daily-row.wait .daily-src { animation: daily-pulse 1.4s ease-in-out infinite; }
+@keyframes daily-pulse { 50% { opacity: .35; } }
+
+/* ── Mode téléphone ── */
+html.ios .daily-feature { grid-template-columns: 92px minmax(0,1fr) auto; gap: 14px; padding: 10px 14px 10px 10px; margin-bottom: 28px; border-radius: 18px; }
+html.ios .daily-feature > .daily-mosaic { width: 92px; height: 92px; border-radius: 10px; }
+html.ios .daily-feature:hover { transform: none; }
+html.ios .daily-feature .kicker { font-size: 10px; letter-spacing: .12em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html.ios .daily-title { font-size: 19px; line-height: 1.12; margin: 4px 0 5px; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+html.ios .daily-meta { font-size: 12.5px; }
+html.ios .daily-feature .daily-seeds { display: none; }
+html.ios .daily-feature .btn-play-big { width: 46px; height: 46px; }
+html.ios .daily-feature .btn-play-big svg { width: 19px; height: 19px; }
+html.ios .daily-page .daily-seeds, html.ios .daily-note { justify-content: center; text-align: center; margin-left: auto; margin-right: auto; }
+html.ios .tracks .trow.daily-row > .daily-keep { display: grid; flex: none; opacity: 1; width: 36px; height: 44px; margin-right: -6px; }
+html.ios .tracks .trow.daily-row > .daily-keep:not(.on) { color: rgba(245,243,240,.28); }
+html.ios .daily-row.na::after, html.ios .daily-row.wait::after { display: none; }

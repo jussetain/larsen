@@ -299,6 +299,22 @@ pub(crate) async fn send_on(app: &App, id: &str, method: Method, path: &str) -> 
     }
 }
 
+/// Tests (daily.rs) : inscrit un serveur d'ami « en ligne » dans le registre, sans plex.tv.
+#[cfg(test)]
+pub(crate) fn test_insert(app: &App, machine_id: &str, name: &str, uri: &str, token: &str) {
+    let r = Remote {
+        machine_id: machine_id.into(),
+        name: name.into(),
+        status: "online".into(),
+        kind: "remote".into(),
+        uri: uri.into(),
+        token: token.into(),
+        checked: Some(Instant::now()),
+        ..Default::default()
+    };
+    app.reg.map.lock().unwrap().insert(machine_id.into(), r);
+}
+
 fn method(m: &str) -> Result<Method, String> {
     Ok(match m.to_ascii_uppercase().as_str() {
         "PUT" => Method::PUT,
