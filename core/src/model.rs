@@ -331,6 +331,41 @@ pub struct ListensStatus {
     pub sent_total: u64,
 }
 
+/// « Découvertes du jour » : playlist quotidienne préparée par un service compatible gregoarr.
+/// Ses titres peuvent venir de plusieurs serveurs (les siens et ceux partagés avec le compte).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct DailyPlaylist {
+    pub id: i64,
+    pub title: String,
+    /// Mise à disposition, ISO 8601.
+    pub available_at: String,
+    /// Morceaux de départ (« Artiste – Titre »).
+    pub seeds: Vec<String>,
+    pub tracks: Vec<DailyTrack>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct DailyTrack {
+    /// Position dans la playlist du service (peut avoir des trous).
+    pub position: u32,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    /// Secondes.
+    pub duration: u32,
+    /// Pochette publique (URL), si le service en a une.
+    pub cover: Option<String>,
+    /// Morceau de départ qui a amené ce titre.
+    pub because: String,
+    pub kept: bool,
+    /// Serveur qui a le titre (vide si inconnu).
+    pub server_name: String,
+    /// Titre sur un serveur de l'utilisateur (téléchargé pour la playlist).
+    pub owned: bool,
+    /// Titre jouable trouvé dans les sources de Larsen ; absent s'il n'est nulle part.
+    pub track: Option<Track>,
+}
+
 pub(crate) fn uid(source: &str, id: &str) -> String {
     format!("{source}|{id}")
 }

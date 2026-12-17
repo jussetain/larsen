@@ -251,7 +251,7 @@ struct ListensSection: View {
         } header: {
             Text("Historique d'écoute")
         } footer: {
-            Text("Envoie chaque écoute (artiste, titre, album, durée écoutée) à un service compatible gregoarr. La clé d'API est gardée dans le trousseau de l'iPhone.")
+            Text("Envoie chaque écoute (artiste, titre, album, durée écoutée) à un service compatible gregoarr. Si le service propose des « Découvertes du jour », elles apparaissent sur l'Accueil. La clé d'API est gardée dans le trousseau de l'iPhone.")
         }
         .onAppear { refresh(fill: true) }
     }
@@ -288,6 +288,7 @@ struct ListensSection: View {
                 try await model.core.listensConfigure(enabled: enabled, url: url, apiKey: key.isEmpty ? nil : key)
                 key = ""
                 message = "Enregistré."
+                await model.loadDaily(force: true)
             } catch {
                 message = describe(error)
             }

@@ -18,6 +18,7 @@
 uniffi::setup_scaffolding!();
 
 mod browse;
+mod daily;
 mod discover;
 pub mod error;
 mod index;

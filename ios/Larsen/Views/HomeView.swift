@@ -34,6 +34,9 @@ struct HomeView: View {
                     }
                     .padding(.horizontal)
                 }
+                if let daily = model.daily, !daily.tracks.isEmpty {
+                    DailyCard(daily: daily)
+                }
                 ForEach(shelves, id: \.id) { shelf in
                     ShelfView(shelf: shelf)
                 }
@@ -102,7 +105,9 @@ struct HomeView: View {
         }
         .refreshable {
             if model.selectedLibrary == nil { await model.refreshLibraries() }
+            async let d: Void = model.loadDaily(force: true)
             await load()
+            await d
         }
         .task(id: model.libraryTaskID) { await load() }
     }

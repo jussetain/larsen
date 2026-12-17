@@ -500,7 +500,7 @@ struct ToastView: View {
 /// Écrans de liste ouverts depuis la Bibliothèque, l'Accueil ou Explorer.
 enum LibraryRoute: Hashable {
     case albums(title: String = "Albums", filter: AlbumFilter = AlbumFilter())
-    case artists, playlists, liked, tracks, explore
+    case artists, playlists, liked, tracks, explore, daily
     case allAlbums, allArtists, allTracks
 
     @ViewBuilder var view: some View {
@@ -511,6 +511,7 @@ enum LibraryRoute: Hashable {
         case .liked: LikedTracksView()
         case .tracks: TracksListView()
         case .explore: ExploreView()
+        case .daily: DailyView()
         case .allAlbums: AllAlbumsView()
         case .allArtists: AllArtistsView()
         case .allTracks: AllTracksView()
