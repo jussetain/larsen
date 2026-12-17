@@ -78,21 +78,16 @@ impl Listens {
         let _ = std::fs::create_dir_all(&self.dir);
         let _ = std::fs::write(self.dir.join("listens-queue.json"), data);
     }
-    /// Adresse (normalisée) et clé du service, seulement si l'intégration est activée et complète :
-    /// sans cela, les autres fonctions de gregoarr (playlist du jour, daily.rs) n'appellent rien.
-    pub(crate) async fn endpoint(&self) -> Option<(String, String)> {
-        let (enabled, url) = {
-            let c = self.cfg.lock().unwrap();
-            (c.enabled, norm_url(&c.url))
-        };
-        if !enabled || url.is_empty() {
-            return None;
-        }
-        let key = self.key().await?;
-        Some((url, key))
+    /// État et adresse (normalisée) de l'intégration : repris une fois par les recommandations
+    /// (reco/mod.rs, migration de la v0.4.5) pour créer la source gregoarr.
+    pub(crate) fn stored_url(&self) -> (bool, String) {
+        let c = self.cfg.lock().unwrap();
+        (c.enabled, norm_url(&c.url))
     }
-    pub(crate) fn http(&self) -> reqwest::Client {
-        self.http.clone()
+    /// Clé d'API enregistrée, même si l'envoi des écoutes est coupé : clé par défaut de la source
+    /// de recommandations gregoarr qui n'a pas la sienne.
+    pub(crate) async fn stored_key(&self) -> Option<String> {
+        self.key().await
     }
     async fn key(&self) -> Option<String> {
         if let Some(k) = self.key.lock().unwrap().clone() {

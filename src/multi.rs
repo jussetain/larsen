@@ -299,7 +299,7 @@ pub(crate) async fn send_on(app: &App, id: &str, method: Method, path: &str) -> 
     }
 }
 
-/// Tests (daily.rs) : inscrit un serveur d'ami « en ligne » dans le registre, sans plex.tv.
+/// Tests (reco/resolve.rs) : inscrit un serveur d'ami « en ligne » dans le registre, sans plex.tv.
 #[cfg(test)]
 pub(crate) fn test_insert(app: &App, machine_id: &str, name: &str, uri: &str, token: &str) {
     let r = Remote {
