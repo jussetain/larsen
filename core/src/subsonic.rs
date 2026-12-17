@@ -192,7 +192,17 @@ pub fn display_name(name: &str, base: &str, server_type: &str) -> String {
 
 /// Flux : fichier original (`format=raw`), ou MP3 au débit plafonné.
 pub fn stream(c: &Conn, t: &Track, max_bitrate: u32) -> Result<StreamInfo, String> {
-    let transcode = max_bitrate > 0 || !crate::plex::native_codec(&t.codec);
+    media(c, t, max_bitrate, false)
+}
+
+/// Fichier à précharger : comme `stream`, mais l'Opus reste d'origine (recopié dans un CAF).
+pub fn download(c: &Conn, t: &Track, max_bitrate: u32) -> Result<StreamInfo, String> {
+    media(c, t, max_bitrate, true)
+}
+
+fn media(c: &Conn, t: &Track, max_bitrate: u32, file: bool) -> Result<StreamInfo, String> {
+    let keep = crate::plex::native_codec(&t.codec) || (file && crate::plex::remux_codec(&t.codec));
+    let transcode = max_bitrate > 0 || !keep;
     let mut p = vec![("id", t.id.clone())];
     if transcode {
         let br = if max_bitrate == 0 { 320 } else { max_bitrate.clamp(64, 320) };

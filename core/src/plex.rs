@@ -639,6 +639,12 @@ pub fn native_codec(codec: &str) -> bool {
     matches!(codec.to_ascii_lowercase().as_str(), "" | "mp3" | "aac" | "alac" | "flac" | "wav" | "pcm" | "aiff" | "aif" | "m4a" | "mp4")
 }
 
+/// Codecs que le préchargement prend tels quels même si AVPlayer ne les lit pas : l'Opus, recopié
+/// sans perte dans un fichier CAF sur l'appareil (opus.rs).
+pub fn remux_codec(codec: &str) -> bool {
+    codec.eq_ignore_ascii_case("opus")
+}
+
 /// Cible de transcodage pour le préchargement : un fichier MP3 entier, en HTTP simple.
 pub const FILE_PROFILE_EXTRA: &str =
     "add-transcode-target(type=musicProfile&context=streaming&protocol=http&container=mp3&audioCodec=mp3)";
@@ -650,8 +656,8 @@ pub fn stream(c: &Conn, cid: &str, t: &Track, max_bitrate: u32, session: &str) -
     media(c, cid, t, max_bitrate, session, false)
 }
 
-/// Fichier à précharger : le fichier d'origine s'il est lisible tel quel, sinon un MP3 entier
-/// converti par le serveur (le HLS, découpé en segments, ne s'enregistre pas en un fichier).
+/// Fichier à précharger : le fichier d'origine s'il est lisible tel quel ou s'il est en Opus
+/// (recopié ensuite dans un CAF, sans perte), sinon un MP3 entier converti par le serveur (le HLS, découpé en segments, ne s'enregistre pas en un fichier).
 pub fn download(c: &Conn, cid: &str, t: &Track, max_bitrate: u32, session: &str) -> Result<StreamInfo, String> {
     media(c, cid, t, max_bitrate, session, true)
 }
@@ -664,7 +670,7 @@ pub fn decision_path(start_url: &str) -> Option<String> {
 }
 
 fn media(c: &Conn, cid: &str, t: &Track, max_bitrate: u32, session: &str, file: bool) -> Result<StreamInfo, String> {
-    let direct = t.part_key.as_deref().filter(|_| max_bitrate == 0 && native_codec(&t.codec));
+    let direct = t.part_key.as_deref().filter(|_| max_bitrate == 0 && (native_codec(&t.codec) || (file && remux_codec(&t.codec))));
     let mut url = match direct {
         Some(key) => reqwest::Url::parse(&format!("{}{}", c.uri, key)).map_err(|e| e.to_string())?,
         None => {
@@ -875,7 +881,12 @@ mod tests {
         // Sans cette cible, un serveur Plex sans profil « Larsen » répond 400 au start.m3u8.
         let q: HashMap<String, String> = reqwest::Url::parse(&o.url).unwrap().query_pairs().into_owned().collect();
         assert_eq!(q.get("X-Plex-Client-Profile-Extra").map(String::as_str), Some(HLS_PROFILE_EXTRA));
-        // Préchargement : un MP3 entier en HTTP, pas du HLS.
+        // Préchargement de l'Opus : le fichier d'origine, recopié sans perte côté app.
+        let od = download(&c, "cid", &t, 0, "s2").unwrap();
+        assert!(!od.transcoded && od.url.contains("/library/parts/5001/"));
+        // Débit plafonné, ou codec illisible (Vorbis) : un MP3 entier en HTTP, pas du HLS.
+        assert!(download(&c, "cid", &t, 192, "s2").unwrap().transcoded);
+        t.codec = "vorbis".into();
         let f = download(&c, "cid", &t, 0, "s2").unwrap();
         let q: HashMap<String, String> = reqwest::Url::parse(&f.url).unwrap().query_pairs().into_owned().collect();
         assert!(f.transcoded && f.url.contains("/start.mp3?"));

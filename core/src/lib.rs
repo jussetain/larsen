@@ -26,6 +26,7 @@ mod listens;
 mod lyrics;
 pub mod model;
 mod multi;
+mod opus;
 mod playlists;
 mod plex;
 mod store;
@@ -563,7 +564,8 @@ impl LarsenCore {
     }
 
     /// Fichier à précharger pour lire sans réseau : URL, en-têtes, et `transcoded` si le serveur
-    /// le convertit (MP3). Plex : fichier d'origine ou MP3 entier, jamais du HLS.
+    /// le convertit (MP3). Fichier d'origine si possible : l'Opus (Ogg) arrive tel quel et l'app le
+    /// recopie sans perte dans un CAF (`ogg_opus_to_caf`). Plex : jamais du HLS.
     pub async fn download_source(&self, track: Track) -> Res<StreamInfo> {
         let i = self.inner.clone();
         on_rt(async move {
@@ -580,7 +582,7 @@ impl LarsenCore {
                 }
                 Ok(d)
             } else {
-                Ok(subsonic::stream(&i.ss_conn(&track.source_id)?, &track, br)?)
+                Ok(subsonic::download(&i.ss_conn(&track.source_id)?, &track, br)?)
             }
         })
         .await

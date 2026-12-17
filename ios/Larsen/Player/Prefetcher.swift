@@ -3,8 +3,9 @@
 // métro) tant que les titres préchargés durent.
 //
 // Seuls les titres « à suivre » sont gardés (plus les derniers joués, pour « précédent ») :
-// les autres fichiers sont supprimés au fil de la lecture. Plex : le fichier d'origine s'il est
-// lisible tel quel, sinon un MP3 entier converti par le serveur (voir `downloadSource`).
+// les autres fichiers sont supprimés au fil de la lecture. Le fichier d'origine si possible :
+// l'Opus (Ogg), qu'AVPlayer ne lit pas, est recopié sans perte dans un CAF qu'il lit
+// (`oggOpusToCaf`, mêmes paquets, aucun réencodage). Sinon un MP3 entier converti par le serveur.
 
 import CryptoKit
 import Foundation
@@ -141,6 +142,13 @@ final class Prefetcher {
         }
     }
 
+    /// Fichier Ogg (Opus d'origine) ? Reconnu à sa signature « OggS ».
+    private nonisolated static func isOgg(_ url: URL) -> Bool {
+        guard let h = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? h.close() }
+        return (try? h.read(upToCount: 4)) == Data("OggS".utf8)
+    }
+
     private func download(_ t: Track) async throws {
         let s = try await core.downloadSource(track: t)
         guard let url = URL(string: s.url) else { throw URLError(.badURL) }
@@ -158,9 +166,24 @@ final class Prefetcher {
             ?? (url.pathExtension.isEmpty || url.pathExtension == "view" ? nil : url.pathExtension)
             ?? "mp3"
         let k = key(t)
-        let dest = dir.appendingPathComponent("\(k).\(ext)")
+        var dest = dir.appendingPathComponent("\(k).\(ext)")
         try? FileManager.default.removeItem(at: dest)
-        try FileManager.default.moveItem(at: tmp, to: dest)
+        if Self.isOgg(tmp) {
+            // Opus d'origine : recopié dans un CAF, hors du fil principal (quelques Mo à lire).
+            let ogg = dir.appendingPathComponent("\(k).ogg.part")
+            try? FileManager.default.removeItem(at: ogg)
+            try FileManager.default.moveItem(at: tmp, to: ogg)
+            dest = dir.appendingPathComponent("\(k).caf")
+            let (src, dst) = (ogg.path, dest.path)
+            defer { try? FileManager.default.removeItem(at: ogg) }
+            try await Task.detached(priority: .utility) { try oggOpusToCaf(src: src, dst: dst) }.value
+            if Task.isCancelled {
+                try? FileManager.default.removeItem(at: dest)
+                throw CancellationError()
+            }
+        } else {
+            try FileManager.default.moveItem(at: tmp, to: dest)
+        }
         // Encore voulu ? (la file a pu changer pendant le téléchargement)
         guard wanted.contains(where: { key($0) == k }) || recent.contains(k) else {
             try? FileManager.default.removeItem(at: dest)
