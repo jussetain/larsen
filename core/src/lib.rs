@@ -729,7 +729,10 @@ impl LarsenCore {
     pub fn listens_status(&self) -> ListensStatus {
         let c = self.inner.cfg().listens;
         ListensStatus {
+            kind: c.kind,
             enabled: c.enabled,
+            daily: c.daily,
+            acquire: c.acquire,
             has_key: self.inner.secrets.get(KEY_LISTENS).is_some(),
             pending: self.inner.listen_queue.lock().unwrap().len() as u32,
             url: c.url,
@@ -739,8 +742,18 @@ impl LarsenCore {
         }
     }
 
-    /// Enregistre l'adresse et l'état ; `api_key` : nouvelle clé (vide : supprimée, absente : inchangée).
-    pub async fn listens_configure(&self, enabled: bool, url: String, api_key: Option<String>) -> Res<()> {
+    /// Logiciels de service musical proposés (« gregoarr »…).
+    pub fn service_kinds(&self) -> Vec<String> {
+        listens::KINDS.iter().map(|k| k.to_string()).collect()
+    }
+
+    /// Service musical : logiciel, adresse, options ; `api_key` : nouvelle clé (vide : supprimée,
+    /// absente : inchangée). `enabled` : envoyer les écoutes.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn listens_configure(&self, kind: String, enabled: bool, daily: bool, acquire: bool, url: String, api_key: Option<String>) -> Res<()> {
+        if !listens::KINDS.contains(&kind.as_str()) {
+            return Err(CoreError::msg("Logiciel de service inconnu."));
+        }
         let i = self.inner.clone();
         on_rt(async move {
             if let Some(k) = api_key {
@@ -752,7 +765,10 @@ impl LarsenCore {
                 }
             }
             i.update(|c| {
+                c.listens.kind = kind;
                 c.listens.enabled = enabled;
+                c.listens.daily = daily;
+                c.listens.acquire = acquire;
                 c.listens.url = listens::norm_url(&url);
                 if !enabled {
                     c.listens.last_error.clear();
@@ -1244,7 +1260,7 @@ mod tests {
         runtime().block_on(core.listen_add(l.clone())).unwrap();
         assert_eq!(core.listens_status().pending, 0, "option coupée : rien n'est gardé");
         // Option active mais adresse injoignable (port fermé) : l'écoute reste en file.
-        runtime().block_on(core.listens_configure(true, "http://127.0.0.1:9".into(), Some("cle".into()))).unwrap();
+        runtime().block_on(core.listens_configure("gregoarr".into(), true, true, true, "http://127.0.0.1:9".into(), Some("cle".into()))).unwrap();
         runtime().block_on(core.listen_add(l)).unwrap();
         let st = core.listens_status();
         assert!(st.enabled && st.has_key);

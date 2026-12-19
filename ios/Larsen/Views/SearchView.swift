@@ -84,6 +84,12 @@ struct SearchView: View {
                     SearchHeader(title: "Albums à télécharger")
                 }
             }
+            if !downloads.enabled, !query.trimmingCharacters(in: .whitespaces).isEmpty, !searching {
+                Label("Pour chercher aussi hors de ta bibliothèque : Réglages › Service musical › Recherche et téléchargements.", systemImage: "arrow.down.circle")
+                    .font(.aura(.caption, .semibold))
+                    .foregroundStyle(Color.auraFaint)
+                    .auraRow()
+            }
             if let remoteError, !query.trimmingCharacters(in: .whitespaces).isEmpty {
                 Text("Hors bibliothèque : \(remoteError)")
                     .font(.aura(.caption, .semibold))

@@ -105,7 +105,7 @@ const SEARCH_TIMEOUT: Duration = Duration::from_secs(5);
 impl LarsenCore {
     /// Service configuré ? (historique d'écoute actif, avec adresse et clé)
     pub fn daily_enabled(&self) -> bool {
-        self.inner.daily_service().is_some()
+        self.inner.cfg().listens.daily && self.inner.daily_service().is_some()
     }
 
     /// Playlist du jour, titres résolus dans les sources de Larsen ; `None` s'il n'y en a pas
@@ -113,6 +113,9 @@ impl LarsenCore {
     pub async fn daily_playlist(&self) -> Res<Option<DailyPlaylist>> {
         let i = self.inner.clone();
         on_rt(async move {
+            if !i.cfg().listens.daily {
+                return Ok(None);
+            }
             let Some((url, key)) = i.daily_service() else { return Ok(None) };
             let Some(v) = fetch(&i.http, &url, &key).await? else { return Ok(None) };
             let (mut p, hints) = parse(&v).ok_or("Playlist du jour illisible.")?;
@@ -137,7 +140,7 @@ impl LarsenCore {
     pub async fn daily_keep(&self, playlist_id: i64, position: u32, kept: bool) -> Res<()> {
         let i = self.inner.clone();
         on_rt(async move {
-            let (url, key) = i.daily_service().ok_or("Service de découvertes non configuré.")?;
+            let (url, key) = i.daily_service().ok_or("Aucun service musical branché.")?;
             keep(&i.http, &url, &key, playlist_id, position, kept).await.map_err(CoreError::from)
         })
         .await
@@ -146,8 +149,9 @@ impl LarsenCore {
 
 impl Inner {
     pub(crate) fn daily_service(&self) -> Option<(String, String)> {
+        // Service branché : une adresse et une clé (les options se règlent à part).
         let c = self.cfg().listens;
-        if !c.enabled || c.url.is_empty() {
+        if c.url.is_empty() {
             return None;
         }
         Some((c.url, self.secrets.get(KEY_LISTENS)?))

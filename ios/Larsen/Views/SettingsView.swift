@@ -1,5 +1,5 @@
 // Réglages : sources (Plex, Subsonic), bibliothèque, qualité du flux, paroles LRCLIB,
-// historique d'écoute (gregoarr), à propos.
+// service musical (gregoarr : recherche et téléchargements, Découvertes, écoutes), à propos.
 
 import SwiftUI
 
@@ -213,10 +213,14 @@ struct SettingsView: View {
     }
 }
 
-/// Historique d'écoute vers un service compatible gregoarr (désactivé par défaut).
+/// Service musical branché (gregoarr ou équivalent) : une adresse et une clé, puis des options
+/// indépendantes (écoutes, Découvertes du jour, recherche et téléchargements).
 struct ListensSection: View {
     @Environment(AppModel.self) private var model
+    @State private var kind = "gregoarr"
     @State private var enabled = false
+    @State private var daily = true
+    @State private var acquire = true
     @State private var url = ""
     @State private var key = ""
     @State private var status: ListensStatus?
@@ -225,12 +229,19 @@ struct ListensSection: View {
 
     var body: some View {
         Section {
-            Toggle("Envoyer mes écoutes", isOn: $enabled)
+            Picker("Logiciel", selection: $kind) {
+                ForEach(model.core.serviceKinds(), id: \.self) { k in
+                    Text(k.prefix(1).uppercased() + k.dropFirst()).tag(k)
+                }
+            }
             TextField("Adresse du service", text: $url)
                 .keyboardType(.URL)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
             SecureField(status?.hasKey == true ? "Clé d'API (enregistrée)" : "Clé d'API", text: $key)
+            Toggle("Recherche et téléchargements", isOn: $acquire)
+            Toggle("Découvertes du jour", isOn: $daily)
+            Toggle("Envoyer mes écoutes", isOn: $enabled)
             HStack {
                 Button("Tester") { test() }
                 Spacer()
@@ -247,8 +258,8 @@ struct ListensSection: View {
                     .foregroundStyle(.secondary)
             }
             if let s = status, s.enabled {
-                LabeledContent("En attente d'envoi", value: "\(s.pending)")
-                LabeledContent("Envoyées", value: "\(s.sentTotal)")
+                LabeledContent("Écoutes en attente d'envoi", value: "\(s.pending)")
+                LabeledContent("Écoutes envoyées", value: "\(s.sentTotal)")
                 if !s.lastError.isEmpty {
                     Text(s.lastError)
                         .font(.footnote)
@@ -256,9 +267,9 @@ struct ListensSection: View {
                 }
             }
         } header: {
-            Text("Historique d'écoute")
+            Text("Service musical")
         } footer: {
-            Text("Envoie chaque écoute (artiste, titre, album, durée écoutée) à un service compatible gregoarr. Si le service propose des « Découvertes du jour », elles apparaissent sur l'Accueil. La clé d'API est gardée dans le trousseau de l'iPhone.")
+            Text("Branche Larsen à un logiciel qui trouve et télécharge de la musique (Gregoarr). Recherche et téléchargements : la recherche propose aussi ce qui manque à ta bibliothèque, à télécharger puis écouter. Découvertes du jour : une playlist quotidienne sur l'Accueil. Envoyer mes écoutes : chaque écoute (artiste, titre, album, durée écoutée) est transmise au service. La clé d'API est gardée dans le trousseau de l'iPhone.")
         }
         .onAppear { refresh(fill: true) }
     }
@@ -267,7 +278,10 @@ struct ListensSection: View {
         let s = model.core.listensStatus()
         status = s
         if fill {
+            kind = s.kind
             enabled = s.enabled
+            daily = s.daily
+            acquire = s.acquire
             url = s.url
         }
     }
@@ -292,7 +306,7 @@ struct ListensSection: View {
         Task {
             defer { busy = false }
             do {
-                try await model.core.listensConfigure(enabled: enabled, url: url, apiKey: key.isEmpty ? nil : key)
+                try await model.core.listensConfigure(kind: kind, enabled: enabled, daily: daily, acquire: acquire, url: url, apiKey: key.isEmpty ? nil : key)
                 key = ""
                 message = "Enregistré."
                 await model.loadDaily(force: true)

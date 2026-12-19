@@ -322,7 +322,14 @@ pub struct Listen {
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ListensStatus {
+    /// Logiciel du service (« gregoarr »).
+    pub kind: String,
+    /// Envoyer les écoutes.
     pub enabled: bool,
+    /// Découvertes du jour.
+    pub daily: bool,
+    /// Recherche hors bibliothèque et téléchargements.
+    pub acquire: bool,
     pub url: String,
     pub has_key: bool,
     pub pending: u32,

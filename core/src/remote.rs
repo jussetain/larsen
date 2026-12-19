@@ -154,9 +154,9 @@ const FIND_TIMEOUT: Duration = Duration::from_secs(6);
 
 #[uniffi::export]
 impl LarsenCore {
-    /// Vrai si un fournisseur de musique est configuré (gregoarr : URL et clé du journal d'écoute).
+    /// Vrai si un service musical est branché (adresse et clé) avec la recherche activée.
     pub fn remote_enabled(&self) -> bool {
-        self.inner.daily_service().is_some()
+        self.inner.cfg().listens.acquire && self.inner.daily_service().is_some()
     }
 
     /// Recherche chez le fournisseur ; `local` (résultats de la bibliothèque pour la même requête)
@@ -169,7 +169,7 @@ impl LarsenCore {
             if q.chars().count() < 2 {
                 return Ok(RemoteResults::default());
             }
-            let (url, key) = i.daily_service().ok_or("Fournisseur de musique non configuré.")?;
+            let (url, key) = i.daily_service().ok_or("Aucun service musical branché.")?;
             let path = format!("/api/music/search?q={}", util::enc(&q));
             let v = call(&i.http, &url, &key, Method::GET, &path, None, 20).await?.unwrap_or(Value::Null);
             Ok(parse_search(&v, &local))
@@ -184,7 +184,7 @@ impl LarsenCore {
             if !safe_id(&browse_id) || !video_ids.iter().all(|v| safe_id(v)) {
                 return Err(CoreError::msg("Identifiant invalide."));
             }
-            let (url, key) = i.daily_service().ok_or("Fournisseur de musique non configuré.")?;
+            let (url, key) = i.daily_service().ok_or("Aucun service musical branché.")?;
             let mut body = json!({ "browseId": browse_id });
             if !video_ids.is_empty() {
                 body["videoIds"] = json!(video_ids);
@@ -199,7 +199,7 @@ impl LarsenCore {
     pub async fn remote_status(&self, id: i64) -> Res<RemoteRequest> {
         let i = self.inner.clone();
         on_rt(async move {
-            let (url, key) = i.daily_service().ok_or("Fournisseur de musique non configuré.")?;
+            let (url, key) = i.daily_service().ok_or("Aucun service musical branché.")?;
             let v = call(&i.http, &url, &key, Method::GET, &format!("/api/music/albums/{id}"), None, 20).await?.unwrap_or(Value::Null);
             parse_request(&v).ok_or_else(|| CoreError::msg("Réponse du service illisible."))
         })
@@ -210,7 +210,7 @@ impl LarsenCore {
     pub async fn remote_retry(&self, id: i64) -> Res<()> {
         let i = self.inner.clone();
         on_rt(async move {
-            let (url, key) = i.daily_service().ok_or("Fournisseur de musique non configuré.")?;
+            let (url, key) = i.daily_service().ok_or("Aucun service musical branché.")?;
             call(&i.http, &url, &key, Method::POST, &format!("/api/music/albums/{id}/retry"), None, 20).await?;
             Ok(())
         })
