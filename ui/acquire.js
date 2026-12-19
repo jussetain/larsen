@@ -327,6 +327,8 @@
       return `<span class="acq-state run" style="--p:${pct}%">${started ? `En cours · ${r.done}/${r.wanted}` : 'En attente'}</span>${btn('cancel-req', 'Annuler', '', ids, 'ghost')}`;
     }
     if (r.status === 'failed') return `<span class="acq-state fail" title="${esc(r.tracks?.find((t) => t.error)?.error || '')}">Échec · ${r.failed}/${r.wanted}</span>${btn('retry', 'Réessayer', 'retry', ids)}${btn('cancel-req', 'Annuler', '', ids, 'ghost')}`;
+    // Seuls quelques titres ont été demandés : l'album n'est pas « prêt », on propose de le compléter.
+    if (r.status === 'ready' && r.total > r.wanted) return btn('req-album', 'Télécharger', 'download', `data-id="${esc(r.albumId)}" data-label="${esc(r.title)}" title="${r.done} titre${r.done > 1 ? 's' : ''} sur ${r.total} déjà téléchargé${r.done > 1 ? 's' : ''} : télécharger le reste"`);
     if (r.status === 'ready') return `<span class="acq-state ok">${I.tick}Prêt</span>`;
     return '';
   }
