@@ -1,19 +1,35 @@
-// Recherche dans la bibliothèque choisie : artistes, albums, titres.
+// Recherche dans la bibliothèque choisie : artistes, albums, titres. Avec un fournisseur de
+// musique (gregoarr), aussi ce qui manque à la bibliothèque, à télécharger.
 
 import SwiftUI
 
 struct SearchView: View {
     @Environment(AppModel.self) private var model
     @Environment(Player.self) private var player
+    @Environment(Downloads.self) private var downloads
     @State private var query = ""
+    @State private var remote = RemoteResults(albums: [], songs: [])
+    @State private var remoteError: String?
     @State private var results = SearchResults(artists: [], albums: [], tracks: [])
     @State private var searching = false
     @State private var errorText: String?
 
-    private var isEmpty: Bool { results.artists.isEmpty && results.albums.isEmpty && results.tracks.isEmpty }
+    private var isEmpty: Bool {
+        results.artists.isEmpty && results.albums.isEmpty && results.tracks.isEmpty && remote.albums.isEmpty && remote.songs.isEmpty
+    }
+    private var showDownloads: Bool {
+        query.trimmingCharacters(in: .whitespaces).isEmpty && !downloads.requests.isEmpty
+    }
 
     var body: some View {
         List {
+            if showDownloads {
+                Section {
+                    DownloadsSection()
+                } header: {
+                    SearchHeader(title: "Téléchargements")
+                }
+            }
             if !results.artists.isEmpty {
                 Section {
                     ForEach(results.artists, id: \.uid) { a in
@@ -50,11 +66,37 @@ struct SearchView: View {
                     SearchHeader(title: "Titres")
                 }
             }
+            if !remote.songs.isEmpty {
+                Section {
+                    ForEach(remote.songs, id: \.videoId) { s in
+                        RemoteSongRow(song: s).auraRow()
+                    }
+                } header: {
+                    SearchHeader(title: "Titres à télécharger")
+                }
+            }
+            if !remote.albums.isEmpty {
+                Section {
+                    ForEach(remote.albums, id: \.browseId) { a in
+                        RemoteAlbumRow(album: a).auraRow()
+                    }
+                } header: {
+                    SearchHeader(title: "Albums à télécharger")
+                }
+            }
+            if let remoteError, !query.trimmingCharacters(in: .whitespaces).isEmpty {
+                Text("Hors bibliothèque : \(remoteError)")
+                    .font(.aura(.caption, .semibold))
+                    .foregroundStyle(Color.auraFaint)
+                    .auraRow()
+            }
         }
         .listStyle(.plain)
         .overlay {
             let q = query.trimmingCharacters(in: .whitespaces)
-            if q.isEmpty {
+            if q.isEmpty && showDownloads {
+                EmptyView()
+            } else if q.isEmpty {
                 ContentUnavailableView(
                     "Rechercher",
                     systemImage: "magnifyingglass",
@@ -73,13 +115,16 @@ struct SearchView: View {
         .searchable(text: $query, prompt: "Artistes, albums, titres")
         .autocorrectionDisabled()
         .task(id: "\(model.selectedLibrary?.id ?? "")|\(query)") { await search() }
+        .onAppear { downloads.resume() }
     }
 
     private func search() async {
         let q = query.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty, let lib = model.selectedLibrary else {
             results = SearchResults(artists: [], albums: [], tracks: [])
+            remote = RemoteResults(albums: [], songs: [])
             errorText = nil
+            remoteError = nil
             return
         }
         // Petite pause : on ne cherche pas à chaque lettre tapée.
@@ -101,6 +146,30 @@ struct SearchView: View {
             guard !Task.isCancelled else { return }
             results = SearchResults(artists: [], albums: [], tracks: [])
             errorText = describe(error)
+        }
+        await searchRemote(q)
+    }
+
+    /// Ce qui manque à la bibliothèque, chez le fournisseur. Après la recherche locale (dont les
+    /// résultats retirent les doublons), et seulement une fois la frappe arrêtée : chaque requête
+    /// interroge YouTube Music, à ménager.
+    private func searchRemote(_ q: String) async {
+        guard downloads.enabled, q.count >= 2 else {
+            remote = RemoteResults(albums: [], songs: [])
+            remoteError = nil
+            return
+        }
+        try? await Task.sleep(for: .milliseconds(100))
+        guard !Task.isCancelled else { return }
+        do {
+            let r = try await model.core.remoteSearch(query: q, local: results)
+            guard !Task.isCancelled else { return }
+            remote = r
+            remoteError = nil
+        } catch {
+            guard !Task.isCancelled else { return }
+            remote = RemoteResults(albums: [], songs: [])
+            remoteError = describe(error)
         }
     }
 }

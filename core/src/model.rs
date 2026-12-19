@@ -369,3 +369,74 @@ pub struct DailyTrack {
 pub(crate) fn uid(source: &str, id: &str) -> String {
     format!("{source}|{id}")
 }
+
+/// Résultats d'un fournisseur de musique (gregoarr) pour une recherche : ce qui n'est pas encore
+/// dans la bibliothèque et peut être téléchargé.
+#[derive(Debug, Clone, PartialEq, Default, uniffi::Record)]
+pub struct RemoteResults {
+    pub albums: Vec<RemoteAlbum>,
+    pub songs: Vec<RemoteSong>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct RemoteAlbum {
+    pub provider: String,
+    /// Identifiant chez le fournisseur (YouTube Music : « MPREb_… »).
+    pub browse_id: String,
+    pub title: String,
+    pub artist: String,
+    /// « Album », « Single » ou « EP ».
+    pub kind: String,
+    pub year: u32,
+    /// Pochette publique (https).
+    pub cover: Option<String>,
+    /// Déjà demandé ou téléchargé chez le fournisseur.
+    pub requested: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct RemoteSong {
+    pub provider: String,
+    /// Identifiant chez le fournisseur (YouTube Music : videoId).
+    pub video_id: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    /// Album à demander pour avoir ce titre.
+    pub album_browse_id: String,
+    /// Secondes.
+    pub duration: u32,
+    pub cover: Option<String>,
+    pub requested: bool,
+}
+
+/// Demande de téléchargement (un album, entier ou en partie) et son avancement.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct RemoteRequest {
+    pub provider: String,
+    pub id: i64,
+    /// Album demandé chez le fournisseur (« MPREb_… »).
+    pub browse_id: String,
+    pub title: String,
+    pub artist: String,
+    pub cover: Option<String>,
+    /// Titres demandés, importés, en échec, en attente ou en cours.
+    pub wanted: u32,
+    pub done: u32,
+    pub failed: u32,
+    pub pending: u32,
+    pub tracks: Vec<RemoteTrack>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct RemoteTrack {
+    pub id: i64,
+    pub video_id: String,
+    pub position: u32,
+    pub title: String,
+    pub artist: String,
+    pub duration: u32,
+    /// « wanted », « downloading », « done » (importé) ou « failed ».
+    pub state: String,
+    pub error: Option<String>,
+}

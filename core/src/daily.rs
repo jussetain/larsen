@@ -145,7 +145,7 @@ impl LarsenCore {
 }
 
 impl Inner {
-    fn daily_service(&self) -> Option<(String, String)> {
+    pub(crate) fn daily_service(&self) -> Option<(String, String)> {
         let c = self.cfg().listens;
         if !c.enabled || c.url.is_empty() {
             return None;

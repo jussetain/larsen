@@ -5,6 +5,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
+    @Environment(Downloads.self) private var downloads
     @Environment(Player.self) private var player
     @State private var addSheet: SourceSheet?
     @State private var pendingRemoval: SourceInfo?
@@ -182,6 +183,7 @@ struct SettingsView: View {
         .confirmationDialog("Se déconnecter de tous les serveurs ?", isPresented: $confirmSignOut, titleVisibility: .visible) {
             Button("Se déconnecter", role: .destructive) {
                 player.stopAndClear()
+                downloads.clear()
                 model.signOutAll()
             }
         } message: {

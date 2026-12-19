@@ -10,11 +10,13 @@ import SwiftUI
 struct LarsenApp: App {
     @State private var model: AppModel
     @State private var player: Player
+    @State private var downloads: Downloads
 
     init() {
         let model = AppModel()
         _model = State(initialValue: model)
         _player = State(initialValue: Player(model: model))
+        _downloads = State(initialValue: Downloads(model: model))
         AuraAppearance.install()
     }
 
@@ -26,6 +28,8 @@ struct LarsenApp: App {
             RootView()
                 .environment(model)
                 .environment(player)
+                .environment(downloads)
+                .task { downloads.resume() }
                 .font(.aura(.body))
                 .tint(player.palette.accent)
                 .preferredColorScheme(AppearanceChoice(rawValue: appearance)?.scheme)

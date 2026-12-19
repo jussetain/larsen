@@ -1,0 +1,185 @@
+// Téléchargements demandés au fournisseur de musique (gregoarr) : titres et albums absents de
+// la bibliothèque, trouvés dans la recherche. On suit chaque demande jusqu'à l'import, puis on
+// retrouve le titre sur les serveurs (Plex le voit au scan suivant, en quelques minutes) pour
+// pouvoir l'écouter.
+
+import Foundation
+import Observation
+
+@MainActor
+@Observable
+final class Downloads {
+    /// État d'un titre chez le fournisseur, vu de l'app.
+    enum SongState: Equatable {
+        case none
+        case waiting
+        case downloading
+        /// Importé, pas encore visible sur les serveurs (scan Plex en attente).
+        case importing
+        case ready(Track)
+        case failed(String)
+    }
+
+    /// Demandes suivies, les plus récentes d'abord.
+    private(set) var requests: [RemoteRequest] = []
+    /// Titres importés retrouvés sur les serveurs (videoId → titre jouable).
+    private(set) var found: [String: Track] = [:]
+
+    private let model: AppModel
+    private static let idsKey = "larsen.remote.requests"
+    /// Demandes gardées dans la liste (les plus anciennes, terminées, disparaissent).
+    private static let keep = 20
+    /// Délai entre deux vérifications pendant qu'une demande avance.
+    private static let interval: Duration = .seconds(8)
+    /// Recherche du titre importé sur les serveurs : abandon après ce délai.
+    private static let findWindow: TimeInterval = 20 * 60
+    @ObservationIgnored private var poller: Task<Void, Never>?
+    @ObservationIgnored private var doneSince: [String: Date] = [:]
+    @ObservationIgnored private var lastFind: [String: Date] = [:]
+
+    init(model: AppModel) {
+        self.model = model
+    }
+
+    var enabled: Bool { model.core.remoteEnabled() }
+
+    /// Recharge les demandes enregistrées (lancement, retour dans l'app).
+    func resume() {
+        guard enabled else { return }
+        let ids = UserDefaults.standard.array(forKey: Self.idsKey) as? [Int64] ?? []
+        guard !ids.isEmpty, poller == nil else { return }
+        Task {
+            var list: [RemoteRequest] = []
+            for id in ids {
+                if let r = try? await model.core.remoteStatus(id: id) { list.append(r) }
+            }
+            for r in list where !requests.contains(where: { $0.id == r.id }) { requests.append(r) }
+            startPolling()
+        }
+    }
+
+    /// Oublie tout (déconnexion).
+    func clear() {
+        poller?.cancel()
+        poller = nil
+        requests = []
+        found = [:]
+        UserDefaults.standard.removeObject(forKey: Self.idsKey)
+    }
+
+    // MARK: Demandes
+
+    func request(_ song: RemoteSong) async {
+        await send(browseId: song.albumBrowseId, videoIds: [song.videoId], label: song.title)
+    }
+
+    func request(_ album: RemoteAlbum) async {
+        await send(browseId: album.browseId, videoIds: [], label: album.title)
+    }
+
+    func retry(_ r: RemoteRequest) async {
+        do {
+            try await model.core.remoteRetry(id: r.id)
+            model.toast("Nouvel essai lancé")
+            await refresh(r.id)
+            startPolling()
+        } catch {
+            model.toast(describe(error))
+        }
+    }
+
+    private func send(browseId: String, videoIds: [String], label: String) async {
+        do {
+            let r = try await model.core.remoteRequest(browseId: browseId, videoIds: videoIds)
+            upsert(r, front: true)
+            model.toast("Téléchargement demandé : \(label)")
+            startPolling()
+        } catch {
+            model.toast(describe(error))
+        }
+    }
+
+    // MARK: États
+
+    func state(videoId: String) -> SongState {
+        if let t = found[videoId] { return .ready(t) }
+        guard let t = requests.lazy.flatMap(\.tracks).first(where: { $0.videoId == videoId }) else { return .none }
+        switch t.state {
+        case "downloading": return .downloading
+        case "done": return .importing
+        case "failed": return .failed(t.error ?? "Échec du téléchargement")
+        default: return .waiting
+        }
+    }
+
+    /// Demande en cours pour cet album (s'il a été demandé depuis l'app).
+    func request(browseId: String) -> RemoteRequest? {
+        requests.first { $0.browseId == browseId }
+    }
+
+    /// Titres prêts d'une demande, dans l'ordre de l'album.
+    func playable(_ r: RemoteRequest) -> [Track] {
+        r.tracks.sorted { $0.position < $1.position }.compactMap { found[$0.videoId] }
+    }
+
+    /// Demande terminée : plus rien en attente, et chaque titre importé retrouvé (ou abandonné).
+    private func settled(_ r: RemoteRequest) -> Bool {
+        guard r.pending == 0 else { return false }
+        return r.tracks.allSatisfy { t in
+            t.state != "done" || found[t.videoId] != nil || (doneSince[t.videoId].map { Date().timeIntervalSince($0) > Self.findWindow } ?? false)
+        }
+    }
+
+    // MARK: Suivi
+
+    private func upsert(_ r: RemoteRequest, front: Bool = false) {
+        if let i = requests.firstIndex(where: { $0.id == r.id }) {
+            requests[i] = r
+            if front { requests.insert(requests.remove(at: i), at: 0) }
+        } else {
+            requests.insert(r, at: 0)
+        }
+        if requests.count > Self.keep { requests.removeLast(requests.count - Self.keep) }
+        UserDefaults.standard.set(requests.map(\.id), forKey: Self.idsKey)
+    }
+
+    private func refresh(_ id: Int64) async {
+        if let r = try? await model.core.remoteStatus(id: id) { upsert(r) }
+    }
+
+    private func startPolling() {
+        guard poller == nil else { return }
+        poller = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                let open = self.requests.filter { !self.settled($0) }
+                if open.isEmpty { break }
+                for r in open where r.pending > 0 {
+                    await self.refresh(r.id)
+                }
+                await self.findImported()
+                try? await Task.sleep(for: Self.interval)
+            }
+            self?.poller = nil
+        }
+    }
+
+    /// Cherche sur les serveurs les titres importés pas encore retrouvés (au plus toutes les 30 s
+    /// par titre : chaque essai interroge toutes les bibliothèques).
+    private func findImported() async {
+        let now = Date()
+        for r in requests {
+            for t in r.tracks where t.state == "done" && found[t.videoId] == nil {
+                let since = doneSince[t.videoId] ?? now
+                doneSince[t.videoId] = since
+                guard now.timeIntervalSince(since) <= Self.findWindow else { continue }
+                if let last = lastFind[t.videoId], now.timeIntervalSince(last) < 30 { continue }
+                lastFind[t.videoId] = now
+                if let track = try? await model.core.remoteFind(title: t.title, artist: t.artist) {
+                    found[t.videoId] = track
+                    model.toast("Prêt à écouter : \(t.title)")
+                }
+            }
+        }
+    }
+}

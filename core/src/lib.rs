@@ -29,6 +29,7 @@ pub mod model;
 mod multi;
 mod opus;
 mod playlists;
+mod remote;
 mod plex;
 mod store;
 mod subsonic;
