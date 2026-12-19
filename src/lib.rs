@@ -13,6 +13,7 @@ mod desktop;
 #[cfg(mobile)]
 #[path = "mobile.rs"]
 mod desktop;
+mod acquire;
 mod index;
 mod jam;
 mod listens;
@@ -285,7 +286,9 @@ pub fn run() {
             app.manage(index::Index::default());
             app.manage(update::Pending::default());
             let listens = listens::Listens::new(app.path().app_config_dir()?, http_l.clone());
-            app.manage(reco::Reco::new(app.path().app_config_dir()?, http_l, &listens));
+            app.manage(reco::Reco::new(app.path().app_config_dir()?, http_l.clone(), &listens));
+            // Recherche hors bibliothèque (option désactivée par défaut) : voir acquire/mod.rs.
+            app.manage(acquire::Acquire::new(app.path().app_config_dir()?, http_l));
             app.manage(listens);
             listens::spawn_flusher(app.handle());
             live::spawn(app.handle());
@@ -358,6 +361,17 @@ pub fn run() {
             reco::reco_get,
             reco::reco_keep,
             reco::reco_import,
+            acquire::acquire_status,
+            acquire::acquire_set,
+            acquire::acquire_search,
+            acquire::acquire_preview,
+            acquire::acquire_request,
+            acquire::acquire_album,
+            acquire::acquire_list,
+            acquire::acquire_queue,
+            acquire::acquire_retry,
+            acquire::acquire_cancel_tracks,
+            acquire::acquire_delete,
             update::update_check,
             update::update_install,
             jam::jam_take_link,
