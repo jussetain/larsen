@@ -22,7 +22,7 @@
 (() => {
   const LS = 'onde.acquire';
   const SEARCH_DELAY = 350, MIN_Q = 2, CACHE_MAX = 30;
-  const QUEUE_EVERY = 20_000, FIND_EVERY = 30_000, FIND_FOR = 15 * 60_000, FIND_PER_ROUND = 6;
+  const QUEUE_EVERY = 20_000, FIND_EVERY = 30_000, FIND_FOR = 15 * 60_000, FIND_PER_ROUND = 6, SCAN_EVERY = 3 * 60_000;
   I.download = I.download || stroke('<path d="M12 4.5v10.5M7.5 10.5 12 15l4.5-4.5"/><path d="M5 19.5h14"/>');
   I.retry = I.retry || stroke('<path d="M20 11a8 8 0 0 0-14.3-4.6L4 8.5M4 4v4.5h4.5M4 13a8 8 0 0 0 14.3 4.6l1.7-2.1M20 20v-4.5h-4.5"/>');
   I.tick = I.tick || stroke('<path d="M5 12.5l4.5 4.5L19 7.5"/>');
@@ -85,11 +85,15 @@
       // Titres arrivés pendant cette session (vus avant dans un autre état, ou demande faite ici) :
       // les anciens titres importés d'une demande reprise au lancement ne déclenchent pas de « Prêt ».
       const fresh = TR.get(r.id).fresh;
+      let arrived = false;
       for (const t of r.tracks || []) {
         const k = findKey(r.id, t.id);
         const prev = old?.tracks?.find((x) => x.id === t.id)?.state;
-        if (t.state === 'done' && (fresh || (prev && prev !== 'done')) && !FIND.has(k) && !FOUND.has(t.trackId) && !HANDLED.has(k)) FIND.set(k, { rid: r.id, tid: t.id, since: Date.now(), tries: 0, last: 0 });
+        if (t.state === 'done' && (fresh || (prev && prev !== 'done')) && !FIND.has(k) && !FOUND.has(t.trackId) && !HANDLED.has(k)) { FIND.set(k, { rid: r.id, tid: t.id, since: Date.now(), tries: 0, last: 0 }); arrived = true; }
       }
+      // Fichier posé par le fournisseur : Plex ne le voit pas toujours seul (surveillance des dossiers
+      // désactivée, partage réseau, Docker…). On lui demande d'analyser la bibliothèque tout de suite.
+      if (arrived) askScan(true);
       // Plus rien à suivre : tout est arrivé (ou abandonné), ou la demande ne contient plus rien.
       const waiting = [...FIND.values()].some((f) => f.rid === r.id);
       if ((r.status === 'ready' && !waiting) || r.status === 'idle') untrack(r.id);
@@ -152,10 +156,26 @@
     if (!find) return null;
     return find({ title: t.title, artist: t.artists?.[0] || r.artist, album: r.title, durationMs: (t.duration || 0) * 1000 });
   }
+  // Analyse des bibliothèques musicales du serveur Plex maison (là où le fournisseur importe) :
+  // GET /library/sections/{id}/refresh, analyse incrémentale ; au plus une fois toutes les 3 min.
+  let lastScan = 0;
+  function askScan(now = false) {
+    if (isSubSrv(S.home) || !S.sections?.length) return;
+    if (!now && Date.now() - lastScan < SCAN_EVERY) return;
+    if (now && Date.now() - lastScan < 15_000) return;
+    lastScan = Date.now();
+    for (const s of S.sections) sendOn(null, 'GET', `/library/sections/${encodeURIComponent(s.key)}/refresh`).catch(() => { /* pas administrateur du serveur : Plex analysera seul */ });
+  }
+  // Recherches Plex mises en cache (1 min) avant l'import : on les oublie pour voir le nouveau titre.
+  function forgetSearches() {
+    for (const k of [...cache.keys()]) if (k.includes('/hubs/search') || k.includes('type=10&title=')) cache.delete(k);
+  }
   async function findRound() {
     fTimer = 0;
     if (!on() || !FIND.size) return;
     finding = true;
+    askScan();
+    forgetSearches();
     const now = Date.now();
     const ready = new Map(); // demande → titres trouvés à ce tour
     const due = [...FIND.values()].sort((a, b) => a.last - b.last).slice(0, FIND_PER_ROUND);
