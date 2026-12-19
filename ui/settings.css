@@ -262,6 +262,8 @@ html.compact .set-row { padding: 12px 0; }
 .ix-path { margin-top: 10px; font-size: 12px; word-break: break-all; }
 
 /* Service musical (listens.js) */
-.lst-form { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; margin: 4px 0 8px; }
+/* Adresse sur toute la largeur ; dessous, la clé et les boutons. */
+.lst-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; margin: 4px 0 8px; max-width: none; }
+.lst-form > :first-child { grid-column: 1 / -1; }
 .lst-form .lf-actions { display: flex; gap: 6px; }
 .lst-state { display: flex; align-items: center; gap: 8px; font-weight: 600; margin-top: 6px; }

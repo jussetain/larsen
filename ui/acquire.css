@@ -14,6 +14,8 @@
 .acq-note.err { color: #ff8a95; }
 /* Aucun service musical branché : une ligne discrète vers les Réglages. */
 .acq-hint { margin: 18px 0 32px; color: var(--faint); font-size: 13px; font-weight: 500; }
+/* Sous « Aucun résultat » (centré) : la ligne suit, centrée elle aussi. */
+.empty ~ .acq-hint { text-align: center; margin-top: -8px; }
 .acq-hint a { color: var(--muted); text-decoration: underline; text-decoration-color: rgba(255,255,255,.2); text-underline-offset: 3px; cursor: pointer; }
 .acq-hint a:hover, .acq-hint a:focus-visible { color: var(--text); text-decoration-color: var(--accent); }
 .acq-faint { color: var(--faint); }
