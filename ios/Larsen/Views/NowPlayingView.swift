@@ -176,8 +176,6 @@ struct NowPlayingView: View {
             SleepTimerMenu()
             Spacer()
             AirPlayButton(active: player.palette.accent)
-                .frame(width: 44, height: 44)
-                .accessibilityLabel("Sortie audio")
             Spacer()
             Button {
                 pane = pane == .queue ? .artwork : .queue
@@ -198,16 +196,37 @@ struct NowPlayingView: View {
     }
 }
 
-/// Choix de la sortie audio (AirPlay, Bluetooth, haut-parleur).
-struct AirPlayButton: UIViewRepresentable {
+/// Choix de la sortie audio (AirPlay, Bluetooth, haut-parleur). Le sélecteur d'Apple
+/// (AVRoutePickerView) posé tel quel dans la barre ne recevait pas toujours le toucher (gestes du
+/// lecteur par-dessus) : un bouton SwiftUI déclenche son bouton interne.
+struct AirPlayButton: View {
+    var active: Color
+    @State private var picker = AVRoutePickerView()
+
+    var body: some View {
+        Button {
+            picker.subviews.compactMap { $0 as? UIButton }.first?.sendActions(for: .touchUpInside)
+        } label: {
+            Image(systemName: "airplayaudio")
+                .font(.title3)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .background(RoutePickerHost(picker: picker, active: active).frame(width: 1, height: 1).opacity(0.01))
+        .accessibilityLabel("Sortie audio")
+        .accessibilityHint("AirPlay, Bluetooth ou haut-parleur de l'iPhone")
+    }
+}
+
+/// Sélecteur d'Apple, présent dans la vue (sinon il ne peut pas présenter sa liste) mais invisible.
+private struct RoutePickerHost: UIViewRepresentable {
+    let picker: AVRoutePickerView
     var active: Color
 
     func makeUIView(context: Context) -> AVRoutePickerView {
-        let v = AVRoutePickerView()
-        v.tintColor = .white
-        v.activeTintColor = UIColor(active)
-        v.prioritizesVideoDevices = false
-        return v
+        picker.prioritizesVideoDevices = false
+        picker.activeTintColor = UIColor(active)
+        return picker
     }
 
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {
