@@ -161,6 +161,9 @@ impl Reco {
                 }
                 if let Some(u) = &m.adopt_url {
                     c.url = u.clone();
+                    // Service repris d'une ancienne source de recommandations : l'utilisateur n'avait
+                    // pas branché de service, la recherche hors bibliothèque reste donc à activer.
+                    c.acquire = false;
                 }
             });
         }
