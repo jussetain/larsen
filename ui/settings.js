@@ -194,7 +194,7 @@
     if (!t || audio.paused) return;
     if (LF.rk !== t.ratingKey) Object.assign(LF, { rk: t.ratingKey, started: Math.floor(Date.now() / 1000), played: 0, done: false, np: false });
     LF.played += 1;
-    // gregoarr (Historique d'écoute) scrobble lui-même sur Last.fm : pas de double envoi
+    // Le service musical (envoi des écoutes) scrobble lui-même sur Last.fm : pas de double envoi
     if (!lastfmOn() || window.OndeListens?.active()) return;
     const m = nowMeta();
     if (!LF.np) {
@@ -725,14 +725,13 @@
           <div class="lf-form row"><input class="field set-field" id="discordId" data-k="discordId" placeholder="Application ID (ex. 1234567890123456789)" inputmode="numeric" spellcheck="false" autocomplete="off">${btn('discord-id', 'Enregistrer', 'check', 'sm')}</div>
         </details>
         ${group('Last.fm')}
-        ${row('lastfm', 'Scrobbler sur Last.fm', 'Chaque titre écouté à moitié (ou 4 minutes) est ajouté à ton profil Last.fm. Inactif quand l’historique d’écoute (gregoarr) est activé : c’est lui qui scrobble.', sw('lastfm', 'Scrobbler sur Last.fm'))}
+        ${row('lastfm', 'Scrobbler sur Last.fm', 'Chaque titre écouté à moitié (ou 4 minutes) est ajouté à ton profil Last.fm. Inactif quand « Envoyer mes écoutes » du service musical est activé : c’est lui qui scrobble.', sw('lastfm', 'Scrobbler sur Last.fm'))}
         <div class="lf" data-live="lastfm"></div>
       </section>
 
       <section class="set-sec" id="set-recommandations" aria-labelledby="h-recommandations">
         <h2 id="h-recommandations">Recommandations</h2>
         ${window.OndeReco?.settingsSection() || ''}
-        ${window.OndeAcquire?.settingsSection() || ''}
       </section>
 
       <section class="set-sec" id="set-sources" aria-labelledby="h-sources">

@@ -1,11 +1,12 @@
 //! Recherche hors bibliothèque : trouver des albums et des titres absents des serveurs de
 //! l'utilisateur, et demander à un fournisseur de les télécharger (puis de les importer dans Plex).
 //!
-//! - Option « Recherche hors bibliothèque » (Réglages), désactivée par défaut, gardée dans
-//!   `acquire.json` (dossier de config). Désactivée ou sans fournisseur configuré : toutes les
-//!   commandes, sauf `acquire_status` / `acquire_set`, répondent « indisponible » sans rien contacter.
-//! - Fournisseurs : [`Provider`] (une variante par service). Pour l'instant gregoarr seul, avec
-//!   l'adresse et la clé de l'historique d'écoute (listens.rs : clé au trousseau du système).
+//! - Disponible quand le Service musical (listens.rs) est branché (adresse et clé) et que son
+//!   interrupteur « Recherche et téléchargements » (`acquire`, activé par défaut) est ouvert.
+//!   Sinon toutes les commandes, sauf `acquire_status`, répondent « indisponible » sans rien
+//!   contacter. L'ancien fichier `acquire.json` (option séparée) est ignoré.
+//! - Fournisseurs : [`Provider`] (une variante par logiciel du Service musical). Pour l'instant
+//!   gregoarr seul, avec l'adresse et la clé du Service musical (clé au trousseau du système).
 //! - La clé ne quitte jamais Rust : l'interface ne voit que les modèles neutres de model.rs.
 //! - Recherches : une seule à la fois, et 400 ms au moins entre deux (le fournisseur interroge
 //!   YouTube Music, qui bloque les adresses trop insistantes) ; l'interface attend déjà la fin de
@@ -14,30 +15,19 @@
 mod gregoarr;
 mod model;
 
-use crate::listens::Listens;
+use crate::listens::{Listens, Service};
 use model::*;
-use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::State;
 
 /// Délai maximal d'une commande (en plus du délai de chaque requête HTTP).
 const CMD_TIMEOUT: Duration = Duration::from_secs(30);
 const SEARCH_GAP: Duration = Duration::from_millis(400);
-const UNAVAILABLE_OFF: &str = "La recherche hors bibliothèque est désactivée (Réglages › Recommandations)";
-const UNAVAILABLE_CFG: &str = "Aucun service de téléchargement configuré : renseigne l'adresse et la clé de gregoarr dans Réglages › Intégrations › Historique d'écoute";
-
-#[derive(Default, Clone, Serialize, Deserialize, Debug, PartialEq)]
-#[serde(default)]
-pub struct Cfg {
-    pub enabled: bool,
-}
+const UNAVAILABLE_OFF: &str = "La recherche hors bibliothèque est coupée (Réglages › Intégrations › Service musical)";
+const UNAVAILABLE_CFG: &str = "Aucun service musical branché : renseigne son adresse et sa clé dans Réglages › Intégrations › Service musical";
 
 pub struct Acquire {
-    dir: PathBuf,
     http: reqwest::Client,
-    cfg: Mutex<Cfg>,
     /// Une seule recherche en vol ; heure de la fin de la précédente.
     search_lock: futures::lock::Mutex<Option<Instant>>,
 }
@@ -106,46 +96,45 @@ impl Provider {
     }
 }
 
+/// Fournisseur correspondant au logiciel du Service musical branché (None : logiciel sans
+/// recherche hors bibliothèque).
+fn provider_of(s: &Service, http: &reqwest::Client) -> Option<Provider> {
+    match s.kind.as_str() {
+        "gregoarr" => Some(Provider::Gregoarr(gregoarr::Gregoarr { base: s.url.clone(), key: s.key.clone(), http: http.clone() })),
+        _ => None,
+    }
+}
+
+/// État pour l'interface : `configured` = service branché avec un fournisseur, `enabled` =
+/// interrupteur « Recherche et téléchargements », `available` = les deux.
+fn status_of(p: Option<&Provider>, acquire: bool) -> Status {
+    Status {
+        enabled: acquire,
+        configured: p.is_some(),
+        available: acquire && p.is_some(),
+        provider: p.map(|p| p.id().to_string()).unwrap_or_default(),
+        provider_name: p.map(|p| p.name().to_string()).unwrap_or_default(),
+    }
+}
+
 impl Acquire {
-    pub fn new(dir: PathBuf, http: reqwest::Client) -> Self {
-        let cfg = std::fs::read(dir.join("acquire.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Self { dir, http, cfg: Mutex::new(cfg), search_lock: Default::default() }
-    }
-    fn save(&self) -> Result<(), String> {
-        let data = serde_json::to_vec_pretty(&*self.cfg.lock().unwrap()).map_err(|e| e.to_string())?;
-        std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
-        std::fs::write(self.dir.join("acquire.json"), data).map_err(|e| e.to_string())
-    }
-    fn enabled(&self) -> bool {
-        self.cfg.lock().unwrap().enabled
+    pub fn new(http: reqwest::Client) -> Self {
+        Self { http, search_lock: Default::default() }
     }
 
-    /// Fournisseur configuré (adresse et clé de gregoarr), sans regarder l'option.
-    async fn configured(&self, gl: &Listens) -> Option<Provider> {
-        let (_, url) = gl.stored_url();
-        if url.is_empty() {
-            return None;
-        }
-        let key = gl.stored_key().await?;
-        Some(Provider::Gregoarr(gregoarr::Gregoarr { base: url, key, http: self.http.clone() }))
-    }
-    /// Fournisseur utilisable : option active et service configuré ; sinon le message « indisponible ».
+    /// Fournisseur utilisable : service branché et interrupteur ouvert ; sinon le message « indisponible ».
     async fn provider(&self, gl: &Listens) -> Result<Provider, String> {
-        if !self.enabled() {
+        let s = gl.service().await.ok_or_else(|| UNAVAILABLE_CFG.to_string())?;
+        let p = provider_of(&s, &self.http).ok_or_else(|| UNAVAILABLE_CFG.to_string())?;
+        if !s.acquire {
             return Err(UNAVAILABLE_OFF.into());
         }
-        self.configured(gl).await.ok_or_else(|| UNAVAILABLE_CFG.to_string())
+        Ok(p)
     }
     async fn status(&self, gl: &Listens) -> Status {
-        let enabled = self.enabled();
-        let p = self.configured(gl).await;
-        Status {
-            enabled,
-            configured: p.is_some(),
-            available: enabled && p.is_some(),
-            provider: p.as_ref().map(|p| p.id().to_string()).unwrap_or_default(),
-            provider_name: p.as_ref().map(|p| p.name().to_string()).unwrap_or_default(),
-        }
+        // Interrupteur lu dans la config : il compte aussi quand le service n'est pas branché.
+        let p = gl.service().await.and_then(|s| provider_of(&s, &self.http));
+        status_of(p.as_ref(), gl.cfg().acquire)
     }
 }
 
@@ -168,14 +157,6 @@ fn clean_query(q: &str) -> Result<String, String> {
 
 #[tauri::command]
 pub async fn acquire_status(gl: State<'_, Listens>, st: State<'_, Acquire>) -> Result<Status, String> {
-    Ok(st.status(&gl).await)
-}
-
-/// Active ou coupe l'option « Recherche hors bibliothèque ».
-#[tauri::command]
-pub async fn acquire_set(enabled: bool, gl: State<'_, Listens>, st: State<'_, Acquire>) -> Result<Status, String> {
-    st.cfg.lock().unwrap().enabled = enabled;
-    st.save()?;
     Ok(st.status(&gl).await)
 }
 
@@ -258,14 +239,30 @@ mod tests {
     }
 
     #[test]
-    fn option_desactivee_par_defaut() {
-        let dir = std::env::temp_dir().join(format!("larsen-acquire-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let a = Acquire::new(dir.clone(), reqwest::Client::new());
-        assert!(!a.enabled());
-        a.cfg.lock().unwrap().enabled = true;
-        a.save().unwrap();
-        assert!(Acquire::new(dir.clone(), reqwest::Client::new()).enabled());
-        let _ = std::fs::remove_dir_all(&dir);
+    fn disponibilite() {
+        use crate::listens::{service_of, Cfg};
+        let http = reqwest::Client::new();
+        let avail = |url: &str, key: Option<&str>, acquire: bool| {
+            let c = Cfg { url: url.into(), acquire, ..Default::default() };
+            let p = service_of(&c, key.map(String::from)).and_then(|s| provider_of(&s, &http));
+            status_of(p.as_ref(), c.acquire)
+        };
+        // Branché + interrupteur ouvert (par défaut) : disponible, même sans envoi des écoutes.
+        let s = avail("https://g.example", Some("k"), true);
+        assert!(s.configured && s.enabled && s.available);
+        assert_eq!((s.provider.as_str(), s.provider_name.as_str()), ("gregoarr", "gregoarr"));
+        // Branché, interrupteur coupé.
+        let s = avail("https://g.example", Some("k"), false);
+        assert!(s.configured && !s.enabled && !s.available);
+        // Non branché (pas d'adresse, ou pas de clé).
+        for s in [avail("", Some("k"), true), avail("https://g.example", None, true)] {
+            assert!(!s.configured && s.enabled && !s.available);
+            assert!(s.provider.is_empty());
+        }
+        // Logiciel sans recherche hors bibliothèque : non disponible.
+        let c = Cfg { url: "https://g.example".into(), kind: "autre".into(), ..Default::default() };
+        assert!(service_of(&c, Some("k".into())).and_then(|s| provider_of(&s, &http)).is_none());
+        // Défaut d'une config ancienne : acquire = true.
+        assert!(Cfg::default().acquire);
     }
 }

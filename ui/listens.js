@@ -1,12 +1,18 @@
 'use strict';
-/* ───────── Larsen · Historique d'écoute (envoi à un service compatible gregoarr) ─────────
+/* ───────── Larsen · Service musical (gregoarr) : réglages et envoi des écoutes ─────────
+   Réglages › Intégrations › Service musical : logiciel, adresse, clé (au trousseau, jamais ici),
+   et trois interrupteurs indépendants (listens_configure) : « Envoyer mes écoutes » (enabled),
+   « Découvertes du jour » (daily, lu par src/reco) et « Recherche et téléchargements » (acquire,
+   lu par src/acquire). Le service est branché dès qu'il a une adresse et une clé (ST.plugged).
+
+   Envoi des écoutes :
    Une écoute par morceau, quelle que soit sa source (Plex, ami, Subsonic), envoyée quand le
    morceau se termine, est passé ou que la lecture s'arrête :
      { at, artist, title, album, duration, listened }   (player « Larsen » côté Rust)
    « listened » = secondes réellement écoutées (les sauts dans la barre ne comptent pas).
    Le service décide si c'est un morceau passé (règle Last.fm : moitié ou 4 min).
    L'écoute en cours est sauvegardée toutes les 5 s : si Larsen est fermé brutalement,
-   elle est envoyée au lancement suivant. Option désactivée par défaut (Réglages › Intégrations).
+   elle est envoyée au lancement suivant. Envoi désactivé par défaut.
    Chargé après settings.js (utilise P, audio, trackArtist, toast, esc, I). */
 (() => {
   const T = window.__TAURI__;
@@ -15,7 +21,7 @@
   let ST = null; // dernier état renvoyé par Rust
 
   const refreshStatus = async () => { try { ST = await call('listens_status'); } catch { ST = null; } paint(); return ST; };
-  const active = () => !!(ST?.enabled && ST.url && ST.has_key);
+  const active = () => !!(ST?.enabled && ST.plugged);
 
   /* ── Mesure de l'écoute en cours ── */
   let cur = null; // { key, play: {...}, listened, last }
@@ -79,59 +85,90 @@
     } catch { /* rien */ }
   });
 
-  /* ── Réglages › Intégrations › Historique d'écoute ── */
+  /* ── Réglages › Intégrations › Service musical ── */
+  // Logiciels proposés (src/listens.rs, KINDS) : un seul pour l'instant.
+  const KINDS = [['gregoarr', 'gregoarr', 'Clé d’API (gregoarr › Réglages › Système)']];
+  const kindOf = (id) => KINDS.find(([v]) => v === id) || KINDS[0];
+  const SWITCHES = [
+    ['enabled', 'Envoyer mes écoutes',
+      'Chaque morceau écouté dans Larsen, quelle que soit sa source, est envoyé au service, y compris les morceaux passés, utiles aux recommandations. S’il est injoignable, les écoutes attendent sur ce PC et partent plus tard. Quand c’est activé, Larsen ne scrobble plus lui-même sur Last.fm : le service s’en charge.'],
+    ['daily', 'Découvertes du jour',
+      'La playlist que le service prépare chaque jour, à l’accueil dans « Pour toi », avec « Garder ».'],
+    ['acquire', 'Recherche et téléchargements',
+      'La recherche propose aussi des albums et des titres absents de tes serveurs, que le service peut télécharger ; une fois importés dans Plex, ils s’écoutent comme les autres. Tes recherches sont alors envoyées au service, qui interroge YouTube Music ; les pochettes viennent des serveurs d’images de Google.'],
+  ];
   const when = (s) => (s ? new Date(s * 1000).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'jamais');
-  function statusHtml() {
+  function plugHtml() {
     if (!ST) return '<p class="set-faint">Indisponible.</p>';
-    if (!ST.enabled) return '<p class="set-faint">Désactivé.</p>';
+    if (!ST.plugged) return `<div class="lst-state"><span class="set-dot"></span><span>Non branché : renseigne l’adresse et la clé${ST.url && !ST.has_key ? ' (clé manquante)' : ''}. Les réglages ci-dessous s’appliqueront dès qu’il le sera.</span></div>`;
+    return `<div class="lst-state"><span class="set-dot local"></span><span>Branché à ${esc(kindOf(ST.kind)[1])} · ${esc(ST.url)}</span></div>`;
+  }
+  function sendHtml() {
+    if (!ST?.plugged || !ST.enabled) return '';
     const dot = ST.last_error ? 'off' : ST.last_ok ? 'local' : 'relay';
     return `<div class="lst-state"><span class="set-dot ${dot}"></span>
       <span>${ST.last_error ? `Erreur : ${esc(ST.last_error)}` : ST.last_ok ? `Dernier envoi : ${esc(when(ST.last_ok))}` : 'En attente du premier envoi'}</span></div>
-      <p class="set-faint">${ST.pending ? `${ST.pending} écoute${ST.pending > 1 ? 's' : ''} en attente d’envoi. ` : ''}${ST.sent_total ? `${ST.sent_total} écoute${ST.sent_total > 1 ? 's' : ''} ajoutée${ST.sent_total > 1 ? 's' : ''} depuis l’activation.` : ''}</p>
+      ${ST.pending || ST.sent_total ? `<p class="set-faint">${ST.pending ? `${ST.pending} écoute${ST.pending > 1 ? 's' : ''} en attente d’envoi. ` : ''}${ST.sent_total ? `${ST.sent_total} écoute${ST.sent_total > 1 ? 's' : ''} ajoutée${ST.sent_total > 1 ? 's' : ''} depuis l’activation.` : ''}</p>` : ''}
       ${ST.rejected?.length ? `<p class="set-faint">Refusées au dernier envoi : ${ST.rejected.map(esc).join(' · ')}</p>` : ''}`;
   }
   function paint() {
+    const plug = document.querySelector('[data-lst="plug"]');
+    if (plug) plug.innerHTML = plugHtml();
     const box = document.querySelector('[data-lst="status"]');
-    if (box) box.innerHTML = statusHtml();
-    const sw = document.querySelector('[data-lst="toggle"]');
-    if (sw) sw.setAttribute('aria-checked', String(!!ST?.enabled));
+    if (box) box.innerHTML = sendHtml();
+    for (const [k] of SWITCHES) document.querySelector(`[data-lst="sw"][data-opt="${k}"]`)?.setAttribute('aria-checked', String(!!ST?.[k]));
   }
   function settingsSection() {
     const s = ST || {};
-    return `<h3 class="set-group">Historique d’écoute</h3>
-      <div class="set-row"><div class="set-lbl"><div class="set-t">Envoyer mes écoutes à gregoarr</div>
-        <p>Chaque morceau écouté dans Larsen, quelle que soit sa source, est envoyé à ton instance (API <code>/api/music/plays</code>), y compris les morceaux passés, utiles aux recommandations. Si le service est injoignable, les écoutes attendent sur ce PC et partent plus tard. Quand c’est activé, Larsen ne scrobble plus lui-même sur Last.fm : le service s’en charge.</p></div>
-        <div class="set-ctl"><button class="sw" role="switch" aria-checked="${!!s.enabled}" data-lst="toggle" aria-label="Envoyer mes écoutes à gregoarr"><i></i></button></div></div>
+    const kind = kindOf(s.kind);
+    const swRow = ([k, title, hint]) => `<div class="set-row"><div class="set-lbl"><div class="set-t">${title}</div><p>${hint}</p>${k === 'enabled' ? `<div data-lst="status">${sendHtml()}</div>` : ''}</div>
+        <div class="set-ctl"><button class="sw" role="switch" aria-checked="${!!s[k]}" data-lst="sw" data-opt="${k}" aria-label="${esc(title)}"><i></i></button></div></div>`;
+    return `<h3 class="set-group">Service musical</h3>
+      <p class="set-note set-faint">Branche Larsen à ton service musical auto-hébergé : il peut recevoir tes écoutes, te préparer des découvertes et télécharger ce qui manque à ta bibliothèque. Chaque usage se coupe séparément.</p>
+      <div class="set-row"><div class="set-lbl"><div class="set-t">Logiciel</div></div>
+        <div class="set-ctl"><select class="sel" id="lstKind" aria-label="Logiciel du service musical">${KINDS.map(([v, l]) => `<option value="${esc(v)}"${v === kind[0] ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></div></div>
       <div class="lf-form lst-form">
         <input class="field set-field" id="lstUrl" placeholder="Adresse (ex. http://serveur:9797)" spellcheck="false" autocomplete="off" value="${esc(s.url || '')}">
-        <input class="field set-field" id="lstKey" type="password" placeholder="${s.has_key ? 'Clé enregistrée (laisser vide pour la garder)' : 'Clé d’API (gregoarr › Réglages › Système)'}" spellcheck="false" autocomplete="off">
+        <input class="field set-field" id="lstKey" type="password" placeholder="${s.has_key ? 'Clé enregistrée (laisser vide pour la garder)' : esc(kind[2])}" spellcheck="false" autocomplete="off">
         <div class="lf-actions"><button class="btn-pill set-btn primary" data-lst="save">${I.check || ''}Enregistrer</button><button class="btn-pill set-btn" data-lst="test">Tester</button></div>
       </div>
-      <p class="set-faint">La clé est gardée dans le trousseau du système, jamais dans un fichier.</p>
-      <div data-lst="status">${statusHtml()}</div>`;
+      <p class="set-faint">La clé est gardée dans le trousseau du système, jamais dans un fichier. Adresse vide puis « Enregistrer » : le service est débranché.</p>
+      <div data-lst="plug">${plugHtml()}</div>
+      ${SWITCHES.map(swRow).join('')}`;
   }
+  // Les autres écrans qui dépendent du service (recommandations, recherche hors bibliothèque).
+  const notifyOthers = () => { window.OndeAcquire?.refresh?.(); window.OndeReco?.reloadSources?.(); window.OndeReco?.refresh?.(true); };
+  let BUSY = false;
   document.addEventListener('click', async (e) => {
     const b = e.target.closest('[data-lst]');
-    if (!b || !['toggle', 'save', 'test'].includes(b.dataset.lst)) return;
+    if (!b || !['sw', 'save', 'test'].includes(b.dataset.lst)) return;
     e.stopPropagation();
+    if (BUSY) return;
     const url = document.getElementById('lstUrl')?.value.trim() || '';
     const keyIn = document.getElementById('lstKey')?.value.trim() || '';
+    const kind = document.getElementById('lstKind')?.value || KINDS[0][0];
+    BUSY = true;
     try {
       if (b.dataset.lst === 'test') {
+        if (!url) return toast('Saisis l’adresse du service');
         await call('listens_test', { url, key: keyIn || null });
         toast('Connexion réussie : adresse et clé acceptées');
+      } else if (b.dataset.lst === 'sw') {
+        const k = b.dataset.opt, v = !ST?.[k];
+        ST = await call('listens_configure', { [k]: v });
+        const label = SWITCHES.find(([x]) => x === k)?.[1] || '';
+        toast(`${label} : ${v ? 'activé' : 'coupé'}${v && !ST?.plugged ? ' (dès que le service sera branché)' : ''}`);
+        notifyOthers();
       } else {
-        // « Enregistrer » active l'envoi ; l'interrupteur l'active ou le coupe.
-        const enabled = b.dataset.lst === 'toggle' ? !ST?.enabled : true;
-        if (enabled && !url) return toast('Saisis l’adresse du service');
-        if (enabled && !keyIn && !ST?.has_key) return toast('Saisis la clé d’API');
-        await call('listens_configure', { enabled, url, key: keyIn || null });
-        const k = document.getElementById('lstKey'); if (k) { k.value = ''; k.placeholder = 'Clé enregistrée (laisser vide pour la garder)'; }
-        toast(enabled ? 'Historique d’écoute activé' : 'Historique d’écoute désactivé');
+        if (url && !keyIn && !ST?.has_key) return toast('Saisis la clé d’API');
+        ST = await call('listens_configure', { kind, url, key: keyIn || null });
+        const k = document.getElementById('lstKey'); if (k) { k.value = ''; k.placeholder = ST?.has_key ? 'Clé enregistrée (laisser vide pour la garder)' : kindOf(kind)[2]; }
+        toast(!url ? 'Service musical débranché' : ST?.plugged ? 'Service musical branché' : 'Service musical enregistré');
+        notifyOthers();
       }
-    } catch (err) { toast(String(err)); }
+    } catch (err) { toast(String(err)); } finally { BUSY = false; }
     refreshStatus();
   }, true);
 
-  window.OndeListens = { active, settingsSection, refresh: refreshStatus };
+  window.OndeListens = { active, settingsSection, refresh: refreshStatus, state: () => ST };
 })();

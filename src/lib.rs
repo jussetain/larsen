@@ -287,8 +287,8 @@ pub fn run() {
             app.manage(update::Pending::default());
             let listens = listens::Listens::new(app.path().app_config_dir()?, http_l.clone());
             app.manage(reco::Reco::new(app.path().app_config_dir()?, http_l.clone(), &listens));
-            // Recherche hors bibliothèque (option désactivée par défaut) : voir acquire/mod.rs.
-            app.manage(acquire::Acquire::new(app.path().app_config_dir()?, http_l));
+            // Recherche hors bibliothèque (Service musical branché + interrupteur) : voir acquire/mod.rs.
+            app.manage(acquire::Acquire::new(http_l));
             app.manage(listens);
             listens::spawn_flusher(app.handle());
             live::spawn(app.handle());
@@ -362,7 +362,6 @@ pub fn run() {
             reco::reco_keep,
             reco::reco_import,
             acquire::acquire_status,
-            acquire::acquire_set,
             acquire::acquire_search,
             acquire::acquire_preview,
             acquire::acquire_request,

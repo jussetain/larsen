@@ -12,6 +12,10 @@
 .acq-busy { color: var(--faint); font-size: 12.5px; font-weight: 600; padding-bottom: 4px; }
 .acq-note { color: var(--muted); font-size: 13px; font-weight: 500; line-height: 1.55; max-width: 620px; margin-bottom: 40px; }
 .acq-note.err { color: #ff8a95; }
+/* Aucun service musical branché : une ligne discrète vers les Réglages. */
+.acq-hint { margin: 18px 0 32px; color: var(--faint); font-size: 13px; font-weight: 500; }
+.acq-hint a { color: var(--muted); text-decoration: underline; text-decoration-color: rgba(255,255,255,.2); text-underline-offset: 3px; cursor: pointer; }
+.acq-hint a:hover, .acq-hint a:focus-visible { color: var(--text); text-decoration-color: var(--accent); }
 .acq-faint { color: var(--faint); }
 .acq-pulse { animation: acq-pulse 1.4s ease-in-out infinite; }
 @keyframes acq-pulse { 50% { opacity: .4; } }

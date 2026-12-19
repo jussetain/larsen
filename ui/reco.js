@@ -2,7 +2,9 @@
 /* ───────────────────── Larsen — Recommandations (« Pour toi ») ─────────────────────
    Playlists proposées par des sources branchables (src/reco/mod.rs) : gregoarr (Découvertes du
    jour), ListenBrainz (Weekly Jams, Weekly Exploration…), ou toute adresse renvoyant du JSPF
-   (format ouvert : docs/recommandations.md). Réglages › Recommandations pour les gérer.
+   (format ouvert : docs/recommandations.md). Réglages › Recommandations pour les gérer, sauf
+   gregoarr : cette source découle du Service musical (Réglages › Intégrations, listens.js) et
+   s'affiche ici en lecture seule (`managed`).
 
    • reco_get renvoie les playlists de toutes les sources actives (gregoarr en premier) et les
      erreurs par source. Les titres dont la source donne l'emplacement Plex (serveur + ratingKey)
@@ -18,7 +20,7 @@
      `keepUrl` de l'extension Larsen), « Enregistrer comme playlist » sur la source maison.
    • « Importer une playlist… » (JSPF, XSPF, M3U/M3U8, CSV) : même page, même résolution.
 
-   Chargé après jam.js et playlists.js. API : window.OndeReco = { refresh, state, settingsSection, importFile, importContent } */
+   Chargé après jam.js et playlists.js. API : window.OndeReco = { refresh, reloadSources, state, settingsSection, importFile, importContent } */
 (() => {
   const MIN_GAP = 5 * 60_000;
   const PLAY_WAIT = 6000; // lecture demandée pendant la recherche : on attend au plus 6 s les titres manquants
@@ -27,6 +29,8 @@
   I.fileIn = I.fileIn || stroke('<path d="M14 3.5H7.5A1.5 1.5 0 0 0 6 5v14a1.5 1.5 0 0 0 1.5 1.5h9A1.5 1.5 0 0 0 18 19V7.5z"/><path d="M14 3.5v4h4M12 10.5v6M9.5 14l2.5 2.5 2.5-2.5"/>');
   I.savePl = I.savePl || stroke('<path d="M4 6h11M4 11h11M4 16h6"/><path d="M18 13v8M14 17h8"/>');
   const KIND = { gregoarr: 'gregoarr', listenbrainz: 'ListenBrainz', url: 'URL JSPF', import: 'Import' };
+  // Types proposés dans « Ajouter une source » (gregoarr vient du Service musical).
+  const ADDABLE = ['listenbrainz', 'url'];
 
   let PLS = [];                 // playlists de reco_get (ordre d'affichage)
   let ERRS = [];                // erreurs par source : [{ sourceId, name, error }]
@@ -213,7 +217,7 @@
   function emptyPage() {
     if (lastErr) return emptyState('Recommandations indisponibles', lastErr);
     if (ERRS.length && !PLS.length) return emptyState('Recommandations indisponibles', ERRS.map((e) => `${e.name} : ${e.error}`).join(' · '));
-    return emptyState('Rien à te proposer pour l’instant', 'Ajoute une source de recommandations (gregoarr, ListenBrainz, adresse JSPF) dans Réglages › Recommandations, ou importe une playlist.');
+    return emptyState('Rien à te proposer pour l’instant', 'Branche un service musical (Réglages › Intégrations), ajoute une source de recommandations (ListenBrainz, adresse JSPF) dans Réglages › Recommandations, ou importe une playlist.');
   }
   function page(uid) {
     const p = plOf(uid);
@@ -409,14 +413,14 @@
     paintSettings();
   }
   function srcState(s) {
-    if (!s.enabled) return ['', 'Désactivée'];
+    if (!s.enabled) return ['', s.managed ? 'Découvertes du jour coupées' : 'Désactivée'];
     if (s.lastError) return ['off', `Erreur : ${s.lastError}`];
     if (s.lastOk) return ['local', `${s.playlists ? plural(s.playlists, 'playlist') : 'Aucune playlist pour l’instant'} · lue le ${fmtTime(s.lastOk)}`];
     return ['relay', 'Pas encore lue'];
   }
   function srcDesc(s) {
     if (s.kind === 'listenbrainz') return `Utilisateur ${esc(s.user)}${s.hasSecret ? ' · jeton enregistré' : ''}`;
-    if (s.kind === 'gregoarr') return `${esc(s.url)}${s.inherited ? ' · clé de l’historique d’écoute' : s.hasSecret ? ' · clé enregistrée' : ' · <b>clé manquante</b>'}`;
+    if (s.managed) return `Découvertes du jour · ${esc(s.url)}`;
     return `${esc(s.url)}${s.header ? ` · en-tête ${esc(s.header)}${s.hasSecret ? '' : ' (valeur manquante)'}` : ''}`;
   }
   function srcRow(s) {
@@ -425,14 +429,16 @@
       <div class="reco-src-main"><div class="set-t">${esc(s.name)}<span class="reco-kind">${esc(KIND[s.kind] || s.kind)}</span></div>
         <p class="reco-src-desc">${srcDesc(s)}</p>
         <div class="lst-state"><span class="set-dot ${dot}"></span><span title="${esc(txt)}">${esc(txt)}</span></div></div>
-      <div class="reco-src-act">
+      <div class="reco-src-act">${s.managed
+        // Source du Service musical : lecture seule, réglée dans Intégrations.
+        ? '<a class="reco-managed" data-sec="integrations" tabindex="0">Réglée dans Intégrations › Service musical</a></div></div>'
+        : `
         <button class="btn-pill set-btn sm ghost" data-reco="test" data-id="${esc(s.id)}">Tester</button>
         <button class="btn-pill set-btn sm ghost" data-reco="edit" data-id="${esc(s.id)}">Modifier</button>
         <button class="btn-pill set-btn sm ghost" data-reco="remove" data-id="${esc(s.id)}">Retirer</button>
-        <button class="sw" role="switch" aria-checked="${!!s.enabled}" data-reco="toggle" data-id="${esc(s.id)}" aria-label="Activer « ${esc(s.name)} »"><i></i></button></div></div>`;
+        <button class="sw" role="switch" aria-checked="${!!s.enabled}" data-reco="toggle" data-id="${esc(s.id)}" aria-label="Activer « ${esc(s.name)} »"><i></i></button></div></div>`}`;
   }
   const HINT = {
-    gregoarr: 'Les Découvertes du jour de ton instance gregoarr (API <code>/api/music/daily</code>), avec « Garder ». Sans clé ici, celle de l’historique d’écoute est utilisée.',
     listenbrainz: 'Les playlists que ListenBrainz prépare pour toi (Weekly Jams, Weekly Exploration…). Le jeton est facultatif : ces playlists sont publiques.',
     url: 'Toute adresse qui renvoie une playlist (ou une liste de playlists) au format JSPF. L’en-tête d’authentification est facultatif (ex. <code>Authorization</code> avec <code>Bearer …</code>, ou <code>X-Api-Key</code>).',
   };
@@ -441,12 +447,11 @@
     const s = (FORM.id && SRC?.find((x) => x.id === FORM.id)) || FORM.prefill || {};
     const k = FORM.kind;
     const f = (id, ph, val = '', type = 'text') => `<input class="field set-field" id="${id}" type="${type}" placeholder="${esc(ph)}" spellcheck="false" autocomplete="off" value="${esc(val)}">`;
-    const secretPh = (base) => (s.hasSecret && !s.inherited ? `${base} enregistré(e) : laisser vide pour la garder` : base);
+    const secretPh = (base) => (s.hasSecret ? `${base} enregistré(e) : laisser vide pour la garder` : base);
     let fields = f('recoName', `Nom (ex. ${KIND[k]})`, s.name || '');
-    if (k === 'gregoarr') fields += f('recoUrl', 'Adresse (ex. http://serveur:9797)', s.url || '') + f('recoSecret', s.inherited || !FORM.id ? 'Clé d’API (vide : celle de l’historique d’écoute)' : secretPh('Clé d’API'), '', 'password');
-    else if (k === 'listenbrainz') fields += f('recoUser', 'Nom d’utilisateur ListenBrainz', s.user || '') + f('recoSecret', secretPh('Jeton (facultatif)'), '', 'password');
+    if (k === 'listenbrainz') fields += f('recoUser', 'Nom d’utilisateur ListenBrainz', s.user || '') + f('recoSecret', secretPh('Jeton (facultatif)'), '', 'password');
     else fields += f('recoUrl', 'Adresse JSPF (ex. https://reco.example/pour-moi.jspf)', s.url || '') + f('recoHeader', 'En-tête (facultatif, ex. X-Api-Key)', s.header || '') + f('recoSecret', secretPh('Valeur de l’en-tête'), '', 'password');
-    const kinds = FORM.id ? '' : `<div class="seg reco-seg" role="radiogroup" aria-label="Type de source">${Object.entries(KIND).filter(([v]) => v !== 'import').map(([v, l]) => `<button role="radio" aria-checked="${v === k}" class="${v === k ? 'on' : ''}" data-reco="kind" data-v="${v}">${l}</button>`).join('')}</div>`;
+    const kinds = FORM.id ? '' : `<div class="seg reco-seg" role="radiogroup" aria-label="Type de source">${Object.entries(KIND).filter(([v]) => ADDABLE.includes(v)).map(([v, l]) => `<button role="radio" aria-checked="${v === k}" class="${v === k ? 'on' : ''}" data-reco="kind" data-v="${v}">${l}</button>`).join('')}</div>`;
     return `<div class="reco-form" data-kind="${k}">
       <div class="set-t">${FORM.id ? `Modifier « ${esc(s.name)} »` : 'Nouvelle source'}</div>${kinds}
       <p class="set-faint">${HINT[k]}</p>
@@ -485,13 +490,9 @@
     const act = b.dataset.reco, s = SRC?.find((x) => x.id === b.dataset.id);
     const run = async (fn) => { BUSY = true; b.disabled = true; try { await fn(); } catch (err) { toast(String(err)); } finally { BUSY = false; b.disabled = false; } };
     switch (act) {
-      case 'add': {
-        let prefill = null;
-        if (!SRC?.some((x) => x.kind === 'gregoarr')) { const st = await window.OndeListens?.refresh?.(); if (st?.url) prefill = { url: st.url, name: 'gregoarr' }; }
-        FORM = { kind: prefill ? 'gregoarr' : 'listenbrainz', prefill }; paintSettings(true); document.getElementById('recoName')?.focus({ preventScroll: true }); break;
-      }
-      case 'kind': FORM = { kind: b.dataset.v, prefill: b.dataset.v === 'gregoarr' ? FORM?.prefill : null }; if (FORM.kind === 'gregoarr' && !FORM.prefill) { const st = await window.OndeListens?.refresh?.(); if (st?.url) FORM.prefill = { url: st.url, name: 'gregoarr' }; } paintSettings(true); break;
-      case 'edit': if (s) { FORM = { id: s.id, kind: s.kind }; paintSettings(true); } break;
+      case 'add': FORM = { kind: ADDABLE[0] }; paintSettings(true); document.getElementById('recoName')?.focus({ preventScroll: true }); break;
+      case 'kind': if (ADDABLE.includes(b.dataset.v)) { FORM = { kind: b.dataset.v }; paintSettings(true); } break;
+      case 'edit': if (s && !s.managed) { FORM = { id: s.id, kind: s.kind }; paintSettings(true); } break;
       case 'cancel': FORM = null; paintSettings(true); break;
       case 'import': importFile(); break;
       case 'save': return run(async () => {
@@ -516,8 +517,10 @@
     }
   }, true);
 
+  // Le Service musical a changé (listens.js) : la source gregoarr dérivée aussi.
+  const reloadSources = () => { if (document.querySelector('[data-reco="box"]')) loadSources(); else SRC = null; };
   window.OndeReco = {
-    refresh, settingsSection, importFile, importContent,
+    refresh, reloadSources, settingsSection, importFile, importContent,
     state: () => ({
       error: lastErr, errors: ERRS.map((e) => ({ ...e })),
       playlists: [...PLS, ...IMPORTS.values()].map((p) => ({

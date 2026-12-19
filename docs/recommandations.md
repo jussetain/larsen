@@ -1,11 +1,12 @@
 # Brancher un système de recommandations sur Larsen
 
 Larsen affiche à l'accueil, dans « Pour toi », les playlists que te proposent tes services de
-recommandations. Trois types de sources sont prévus (Réglages › Recommandations) :
+recommandations. Trois types de sources sont prévus (Réglages › Recommandations ; gregoarr se
+branche dans Réglages › Intégrations › Service musical, interrupteur « Découvertes du jour ») :
 
 | Type | Ce que Larsen lit | Authentification |
 | --- | --- | --- |
-| **gregoarr** | `GET {adresse}/api/music/daily` (format natif, voir plus bas) | en-tête `X-Api-Key` |
+| **gregoarr** | `GET {adresse}/api/music/daily` (format natif, voir plus bas) | en-tête `X-Api-Key` (clé du Service musical) |
 | **ListenBrainz** | les playlists « created for » de l'utilisateur (Weekly Jams, Weekly Exploration…) | jeton facultatif |
 | **URL JSPF** | n'importe quelle adresse qui renvoie du **JSPF** | en-tête facultatif, nom au choix |
 

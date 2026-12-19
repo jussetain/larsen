@@ -9,9 +9,9 @@ use serde::Serialize;
 #[derive(Serialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
-    /// Option « Recherche hors bibliothèque » activée par l'utilisateur.
+    /// Interrupteur « Recherche et téléchargements » du Service musical.
     pub enabled: bool,
-    /// Un fournisseur est configuré (adresse et clé).
+    /// Un Service musical est branché (adresse et clé) avec un fournisseur.
     pub configured: bool,
     /// Les deux : la recherche et les demandes sont possibles.
     pub available: bool,

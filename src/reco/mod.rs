@@ -2,8 +2,10 @@
 //!
 //! Une source fournit zéro, une ou plusieurs playlists ; trois types :
 //! - `gregoarr` : `GET {url}/api/music/daily` (en-tête `X-Api-Key`), 204 = pas encore de playlist.
-//!   Clé propre à la source, sinon celle de l'historique d'écoute (listens.rs). « Garder » :
-//!   `PUT {url}/api/music/playlists/{id}/tracks/{position}` `{"kept": bool}`.
+//!   « Garder » : `PUT {url}/api/music/playlists/{id}/tracks/{position}` `{"kept": bool}`.
+//!   Cette source n'est pas enregistrée ici : elle découle du Service musical (listens.rs), avec
+//!   son adresse et sa clé, quand il est branché, de type gregoarr, interrupteur « Découvertes du
+//!   jour » (`daily`) ouvert. Id fixe [`SERVICE_ID`] ; ni modifiable ni retirable d'ici.
 //! - `listenbrainz` : playlists « created for » de l'utilisateur (Weekly Jams, Weekly Exploration…),
 //!   `GET /1/user/{user}/playlists/createdfor` (sans les titres) puis `GET /1/playlist/{mbid}` (JSPF).
 //!   Jeton facultatif (`Authorization: Token …`). Une requête par seconde au plus, et le contenu
@@ -13,8 +15,11 @@
 //!
 //! La liste des sources est dans `reco.json` (dossier de config) ; les secrets (clé, jeton, valeur
 //! d'en-tête) vont dans le trousseau du système, une entrée par source, jamais sur disque ni dans
-//! la page. Migration : sans `reco.json`, une source gregoarr est créée si l'historique d'écoute
-//! gregoarr était actif (même adresse, même clé) : les Découvertes du jour restent là.
+//! la page.
+//!
+//! Migration (voir [`migrate`]) : les anciennes sources gregoarr de `reco.json` sont retirées une
+//! fois pour toutes. Si aucune n'était active, `daily` passe à false ; si le Service musical n'avait
+//! pas d'adresse, il reprend celle de la source (et sa clé, si elle en avait une à elle).
 //!
 //! Les titres qui indiquent leur emplacement Plex sont retrouvés ici (resolve.rs) ; les autres sont
 //! cherchés par l'interface (artiste + titre + MBID, toutes sources : voir ui/reco.js).
@@ -23,7 +28,7 @@ mod formats;
 mod model;
 mod resolve;
 
-use crate::listens::{norm_url, Listens};
+use crate::listens::{norm_url, Listens, Service};
 use crate::App;
 use futures::future::join_all;
 use model::RecoPlaylist;
@@ -44,7 +49,10 @@ const LB_MAX: usize = 4;
 /// ListenBrainz demande au plus une requête par seconde et un User-Agent identifiable.
 const LB_GAP: Duration = Duration::from_millis(1100);
 const USER_AGENT: &str = concat!("Larsen/", env!("CARGO_PKG_VERSION"), " ( https://github.com/jussetain/larsen )");
-const KINDS: [&str; 3] = ["gregoarr", "listenbrainz", "url"];
+/// Types de sources que l'utilisateur ajoute ici (gregoarr vient du Service musical).
+const KINDS: [&str; 2] = ["listenbrainz", "url"];
+/// Id de la source gregoarr dérivée du Service musical.
+pub(crate) const SERVICE_ID: &str = "gregoarr";
 /// Fichier importé : au-delà, on refuse (une playlist de 5 Mo, c'est déjà des dizaines de milliers de titres).
 const MAX_IMPORT: usize = 5 * 1024 * 1024;
 
@@ -89,8 +97,8 @@ pub struct SourceView {
     #[serde(flatten)]
     cfg: SourceCfg,
     has_secret: bool,
-    /// gregoarr sans clé propre : celle de l'historique d'écoute est utilisée.
-    inherited: bool,
+    /// Source dérivée du Service musical : en lecture seule ici (Intégrations › Service musical).
+    managed: bool,
     last_ok: u64,
     last_error: String,
     playlists: usize,
@@ -142,13 +150,31 @@ impl Reco {
         }
     }
 
-    /// Lit reco.json ; à défaut, reprend l'intégration gregoarr de l'historique d'écoute (si active).
+    /// Lit reco.json et y retire les anciennes sources gregoarr (reportées sur le Service musical).
     pub fn new(dir: PathBuf, http: reqwest::Client, listens: &Listens) -> Self {
         let stored: Option<Stored> = std::fs::read(dir.join("reco.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
-        let fresh = stored.is_none();
-        let sources = stored.map(|s| s.sources).unwrap_or_else(|| migrate(listens.stored_url()));
-        let r = Self::with(dir, http, sources);
-        if fresh {
+        let m = migrate(stored, &listens.cfg().url);
+        if m.daily_off || m.adopt_url.is_some() {
+            listens.update(|c| {
+                if m.daily_off {
+                    c.daily = false;
+                }
+                if let Some(u) = &m.adopt_url {
+                    c.url = u.clone();
+                }
+            });
+        }
+        // Clé propre de l'ancienne source : reprise par le Service musical s'il n'en a pas, puis effacée.
+        for id in &m.old_ids {
+            if let Ok(e) = keyring::Entry::new(KEYRING_SERVICE, &format!("reco:{id}")) {
+                if let Ok(k) = e.get_password() {
+                    listens.adopt_key_blocking(&k);
+                    let _ = e.delete_credential();
+                }
+            }
+        }
+        let r = Self::with(dir, http, m.sources);
+        if m.changed {
             r.save();
         }
         r
@@ -162,6 +188,15 @@ impl Reco {
 
     fn source(&self, id: &str) -> Option<SourceCfg> {
         self.sources.lock().unwrap().iter().find(|s| s.id == id).cloned()
+    }
+
+    /// Toutes les sources : celle du Service musical (en premier) puis celles de reco.json, avec le
+    /// service branché (pour sa clé).
+    async fn all(&self, gl: &Listens) -> (Vec<SourceCfg>, Option<Service>) {
+        let svc = gl.service().await;
+        let mut list: Vec<SourceCfg> = derived(svc.as_ref()).into_iter().collect();
+        list.extend(self.sources.lock().unwrap().iter().cloned());
+        (list, svc)
     }
 
     /* ── Trousseau ── */
@@ -196,13 +231,13 @@ impl Reco {
         self.secrets.lock().unwrap().insert(id.to_string(), v);
         Ok(())
     }
-    /// Secret à utiliser pour une source : le sien, ou (gregoarr) la clé de l'historique d'écoute.
-    async fn secret_for(&self, s: &SourceCfg, gl: &Listens) -> Option<String> {
-        match self.secret(&s.id).await {
-            Some(v) => Some(v),
-            None if s.kind == "gregoarr" => gl.stored_key().await,
-            None => None,
+    /// Secret à utiliser pour une source : la clé du Service musical pour la source qui en découle,
+    /// sinon le sien.
+    async fn secret_for(&self, s: &SourceCfg, svc: Option<&Service>) -> Option<String> {
+        if s.id == SERVICE_ID {
+            return svc.map(|v| v.key.clone());
         }
+        self.secret(&s.id).await
     }
 
     /* ── Lecture d'une source ── */
@@ -334,20 +369,54 @@ impl Reco {
         }
     }
 
-    async fn view(&self, s: &SourceCfg, gl: &Listens) -> SourceView {
-        let own = self.secret(&s.id).await.is_some();
-        let inherited = !own && s.kind == "gregoarr" && gl.stored_key().await.is_some();
+    async fn view(&self, s: &SourceCfg) -> SourceView {
+        let managed = s.id == SERVICE_ID;
+        // Source du Service musical : présente seulement s'il est branché, donc avec une clé.
+        let has_secret = managed || self.secret(&s.id).await.is_some();
         let st = self.status.lock().unwrap().get(&s.id).cloned().unwrap_or_default();
-        SourceView { cfg: s.clone(), has_secret: own || inherited, inherited, last_ok: st.last_ok, last_error: st.last_error, playlists: st.playlists }
+        SourceView { cfg: s.clone(), has_secret, managed, last_ok: st.last_ok, last_error: st.last_error, playlists: st.playlists }
     }
 }
 
-/// Sources de départ : reprise de l'intégration gregoarr de la v0.4.5 (adresse + clé de listens.rs).
-fn migrate((enabled, url): (bool, String)) -> Vec<SourceCfg> {
-    if !enabled || url.is_empty() {
-        return Vec::new();
+/// Source gregoarr dérivée du Service musical : présente s'il est branché et de type gregoarr ;
+/// active si l'interrupteur « Découvertes du jour » est ouvert (seules les actives sont lues).
+fn derived(svc: Option<&Service>) -> Option<SourceCfg> {
+    let s = svc.filter(|s| s.kind == "gregoarr")?;
+    Some(SourceCfg { id: SERVICE_ID.into(), kind: "gregoarr".into(), name: "gregoarr".into(), enabled: s.daily, url: s.url.clone(), ..Default::default() })
+}
+
+/// Résultat de la migration de reco.json.
+#[derive(Debug, Default, PartialEq)]
+struct Migration {
+    /// Sources gardées (sans gregoarr).
+    sources: Vec<SourceCfg>,
+    /// reco.json à réécrire.
+    changed: bool,
+    /// Des sources gregoarr existaient, toutes désactivées : couper les Découvertes du jour.
+    daily_off: bool,
+    /// Adresse à reprendre dans le Service musical (qui n'en avait pas).
+    adopt_url: Option<String>,
+    /// Ids des sources retirées (leur clé éventuelle est au trousseau sous « reco:{id} »).
+    old_ids: Vec<String>,
+}
+
+/// Retire de reco.json les sources gregoarr, désormais dérivées du Service musical. Une seule fois :
+/// une fois retirées, la migration suivante ne trouve plus rien. Sans reco.json : rien à reprendre.
+fn migrate(stored: Option<Stored>, service_url: &str) -> Migration {
+    let Some(stored) = stored else {
+        return Migration { changed: true, ..Default::default() };
+    };
+    let (greg, sources): (Vec<SourceCfg>, Vec<SourceCfg>) = stored.sources.into_iter().partition(|s| s.kind == "gregoarr");
+    if greg.is_empty() {
+        return Migration { sources, ..Default::default() };
     }
-    vec![SourceCfg { id: "gregoarr".into(), kind: "gregoarr".into(), name: "gregoarr".into(), enabled: true, url, ..Default::default() }]
+    let adopt_url = if norm_url(service_url).is_empty() {
+        // L'active d'abord, sinon la première qui a une adresse.
+        greg.iter().filter(|s| s.enabled).chain(greg.iter()).map(|s| norm_url(&s.url)).find(|u| !u.is_empty())
+    } else {
+        None
+    };
+    Migration { sources, changed: true, daily_off: !greg.iter().any(|s| s.enabled), adopt_url, old_ids: greg.into_iter().map(|s| s.id).collect() }
 }
 
 fn http_error(who: &str, status: u16) -> String {
@@ -369,6 +438,8 @@ fn keep_target(base: &str, raw: &str) -> Option<String> {
     (u.scheme() == b.scheme() && u.host_str() == b.host_str() && u.port_or_known_default() == b.port_or_known_default()).then(|| u.to_string())
 }
 
+const MANAGED: &str = "Les Découvertes du jour de gregoarr se règlent dans Intégrations › Service musical";
+
 /// Ce que l'interface envoie pour créer ou modifier une source.
 #[derive(Deserialize, Default, Clone)]
 #[serde(rename_all = "camelCase", default)]
@@ -385,20 +456,14 @@ pub struct SourceIn {
 /// Vérifie et normalise une source saisie.
 fn validate(s: SourceIn) -> Result<SourceCfg, String> {
     let kind = s.kind.trim().to_string();
+    if kind == "gregoarr" || s.id.as_deref() == Some(SERVICE_ID) {
+        return Err(MANAGED.into());
+    }
     if !KINDS.contains(&kind.as_str()) {
         return Err("Type de source inconnu".into());
     }
     let mut c = SourceCfg { id: s.id.unwrap_or_default(), kind, name: s.name.trim().chars().take(60).collect(), enabled: s.enabled, ..Default::default() };
     match c.kind.as_str() {
-        "gregoarr" => {
-            c.url = norm_url(&s.url);
-            if c.url.is_empty() || Url::parse(&c.url).is_err() {
-                return Err("Saisis l'adresse de gregoarr".into());
-            }
-            if c.name.is_empty() {
-                c.name = "gregoarr".into();
-            }
-        }
         "listenbrainz" => {
             c.user = s.user.trim().trim_start_matches('@').to_string();
             if c.user.is_empty() || c.user.len() > 64 || c.user.contains('/') {
@@ -430,17 +495,18 @@ fn validate(s: SourceIn) -> Result<SourceCfg, String> {
 
 #[tauri::command]
 pub async fn reco_sources(gl: State<'_, Listens>, st: State<'_, Reco>) -> Result<Vec<SourceView>, String> {
-    let list = st.sources.lock().unwrap().clone();
+    let (list, _) = st.all(&gl).await;
     let mut out = Vec::new();
     for s in &list {
-        out.push(st.view(s, &gl).await);
+        out.push(st.view(s).await);
     }
     Ok(out)
 }
 
-/// Crée ou modifie une source. `secret` : None = inchangé, "" = supprimé, sinon nouvelle valeur.
+/// Crée ou modifie une source (pas celle du Service musical). `secret` : None = inchangé, "" =
+/// supprimé, sinon nouvelle valeur.
 #[tauri::command]
-pub async fn reco_save(source: SourceIn, secret: Option<String>, gl: State<'_, Listens>, st: State<'_, Reco>) -> Result<SourceView, String> {
+pub async fn reco_save(source: SourceIn, secret: Option<String>, st: State<'_, Reco>) -> Result<SourceView, String> {
     let mut c = validate(source)?;
     let exists = !c.id.is_empty() && st.source(&c.id).is_some();
     if !exists {
@@ -464,11 +530,14 @@ pub async fn reco_save(source: SourceIn, secret: Option<String>, gl: State<'_, L
     st.save();
     st.status.lock().unwrap().remove(&c.id);
     st.lb_cache.lock().unwrap().clear();
-    Ok(st.view(&c, &gl).await)
+    Ok(st.view(&c).await)
 }
 
 #[tauri::command]
 pub async fn reco_remove(id: String, st: State<'_, Reco>) -> Result<(), String> {
+    if id == SERVICE_ID {
+        return Err(MANAGED.into());
+    }
     st.sources.lock().unwrap().retain(|s| s.id != id);
     st.save();
     st.status.lock().unwrap().remove(&id);
@@ -477,11 +546,11 @@ pub async fn reco_remove(id: String, st: State<'_, Reco>) -> Result<(), String> 
 
 /// Essaie une source (enregistrée ou non) : résumé lisible, ou l'erreur.
 #[tauri::command]
-pub async fn reco_test(source: SourceIn, secret: Option<String>, gl: State<'_, Listens>, st: State<'_, Reco>) -> Result<String, String> {
+pub async fn reco_test(source: SourceIn, secret: Option<String>, st: State<'_, Reco>) -> Result<String, String> {
     let c = validate(source)?;
     let secret = match secret.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
         Some(v) => Some(v),
-        None => st.secret_for(&c, &gl).await,
+        None => st.secret_for(&c, None).await,
     };
     let list = tokio::time::timeout(Duration::from_secs(60), st.fetch(&c, secret)).await.map_err(|_| "Délai dépassé".to_string())??;
     let n: usize = list.iter().map(|p| p.tracks.len()).sum();
@@ -496,11 +565,12 @@ pub async fn reco_test(source: SourceIn, secret: Option<String>, gl: State<'_, L
 /// résolus quand c'est possible, et les erreurs par source (une source en panne n'empêche pas les autres).
 #[tauri::command]
 pub async fn reco_get(app: State<'_, App>, gl: State<'_, Listens>, st: State<'_, Reco>) -> Result<RecoAll, String> {
-    let list: Vec<SourceCfg> = st.sources.lock().unwrap().iter().filter(|s| s.enabled).cloned().collect();
+    let (mut list, svc) = st.all(&gl).await;
+    list.retain(|s| s.enabled);
     let jobs = list.iter().map(|s| {
-        let (st, gl) = (&*st, &*gl);
+        let (st, svc) = (&*st, svc.as_ref());
         async move {
-            let secret = st.secret_for(s, gl).await;
+            let secret = st.secret_for(s, svc).await;
             let r = tokio::time::timeout(Duration::from_secs(60), st.fetch(s, secret)).await.unwrap_or_else(|_| Err("Délai dépassé".into()));
             (s, r)
         }
@@ -549,8 +619,9 @@ pub async fn reco_keep(uid: String, position: u64, kept: bool, gl: State<'_, Lis
     if url.is_empty() {
         return Err("Cette source ne permet pas de garder des titres".into());
     }
-    let s = st.source(&src).filter(|s| s.enabled).ok_or("Cette source est désactivée")?;
-    let secret = st.secret_for(&s, &gl).await;
+    let (all, svc) = st.all(&gl).await;
+    let s = all.into_iter().find(|s| s.id == src && s.enabled).ok_or("Cette source est désactivée")?;
+    let secret = st.secret_for(&s, svc.as_ref()).await;
     let mut rb = st.http.put(&url).json(&json!({ "kept": kept })).timeout(Duration::from_secs(15));
     match (s.kind.as_str(), secret) {
         ("gregoarr", Some(k)) => rb = rb.header("X-Api-Key", k),
@@ -627,21 +698,85 @@ mod tests {
         tauri::async_runtime::block_on(f)
     }
 
+    fn stored(list: &[(&str, &str, bool, &str)]) -> Option<Stored> {
+        Some(Stored { sources: list.iter().map(|(id, kind, enabled, url)| SourceCfg { id: (*id).into(), kind: (*kind).into(), name: (*kind).into(), enabled: *enabled, url: (*url).into(), ..Default::default() }).collect() })
+    }
+
     #[test]
-    fn migration_gregoarr() {
-        assert!(migrate((false, "https://g.example".into())).is_empty());
-        assert!(migrate((true, String::new())).is_empty());
-        let m = migrate((true, "https://g.example".into()));
-        assert_eq!(m.len(), 1);
-        assert_eq!((m[0].id.as_str(), m[0].kind.as_str(), m[0].enabled, m[0].url.as_str()), ("gregoarr", "gregoarr", true, "https://g.example"));
+    fn migration_sans_reco_json() {
+        let m = migrate(None, "https://g.example");
+        assert!(m.sources.is_empty() && !m.daily_off && m.adopt_url.is_none() && m.old_ids.is_empty());
+        assert!(m.changed);
+        // Service non branché non plus : rien à reprendre.
+        assert!(!migrate(None, "").daily_off);
+    }
+
+    #[test]
+    fn migration_sans_gregoarr() {
+        let m = migrate(stored(&[("listenbrainz-1", "listenbrainz", true, ""), ("url-1", "url", false, "https://reco.example/x")]), "");
+        assert_eq!(m.sources.len(), 2);
+        assert!(!m.changed && !m.daily_off && m.adopt_url.is_none() && m.old_ids.is_empty());
+    }
+
+    #[test]
+    fn migration_gregoarr_active() {
+        let m = migrate(stored(&[("gregoarr", "gregoarr", true, "https://g.example"), ("url-1", "url", true, "https://reco.example/x")]), "https://g.example");
+        assert_eq!(m.sources.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec!["url-1"]);
+        assert!(m.changed && !m.daily_off);
+        assert!(m.adopt_url.is_none());
+        assert_eq!(m.old_ids, vec!["gregoarr"]);
+        // Une deuxième migration (reco.json réécrit) ne trouve plus rien.
+        let again = migrate(Some(Stored { sources: m.sources.clone() }), "https://g.example");
+        assert!(!again.changed && !again.daily_off);
+    }
+
+    #[test]
+    fn migration_gregoarr_desactivee() {
+        let m = migrate(stored(&[("gregoarr-ab12cd34", "gregoarr", false, "https://g.example")]), "https://g.example");
+        assert!(m.sources.is_empty());
+        assert!(m.changed && m.daily_off);
+        assert_eq!(m.old_ids, vec!["gregoarr-ab12cd34"]);
+        // Une active parmi plusieurs : les Découvertes restent.
+        let m = migrate(stored(&[("gregoarr", "gregoarr", false, "https://g.example"), ("gregoarr-2", "gregoarr", true, "https://h.example")]), "https://g.example");
+        assert!(!m.daily_off && m.old_ids.len() == 2);
+    }
+
+    #[test]
+    fn migration_reprend_l_adresse() {
+        // Service musical sans adresse : il reprend celle de la source gregoarr (l'active d'abord).
+        let m = migrate(stored(&[("gregoarr-1", "gregoarr", false, "https://h.example/"), ("gregoarr-2", "gregoarr", true, "g.example:9797")]), "");
+        assert_eq!(m.adopt_url.as_deref(), Some("http://g.example:9797"));
+        let m = migrate(stored(&[("gregoarr-1", "gregoarr", false, "https://h.example/")]), " ");
+        assert_eq!(m.adopt_url.as_deref(), Some("https://h.example"));
+        assert!(m.daily_off);
+    }
+
+    #[test]
+    fn source_derivee_suit_daily() {
+        use crate::listens::{service_of, Cfg};
+        let svc = |daily: bool| service_of(&Cfg { url: "https://g.example".into(), daily, ..Default::default() }, Some("k".into()));
+        let s = derived(svc(true).as_ref()).unwrap();
+        assert_eq!((s.id.as_str(), s.kind.as_str(), s.url.as_str(), s.enabled), (SERVICE_ID, "gregoarr", "https://g.example", true));
+        // daily = false : affichée (lecture seule) mais désactivée, donc jamais lue par reco_get.
+        assert!(!derived(svc(false).as_ref()).unwrap().enabled);
+        // Non branché, ou autre logiciel : pas de source.
+        assert!(derived(None).is_none());
+        let other = service_of(&Cfg { url: "https://g.example".into(), kind: "autre".into(), ..Default::default() }, Some("k".into()));
+        assert!(derived(other.as_ref()).is_none());
+        // Sa clé est celle du service ; les autres sources n'en héritent pas.
+        let r = reco();
+        let svc = svc(true);
+        assert_eq!(run(r.secret_for(&s, svc.as_ref())).as_deref(), Some("k"));
+        assert_eq!(run(r.secret_for(&s, None)), None);
     }
 
     #[test]
     fn validation() {
         let s = |kind: &str, url: &str, user: &str, header: &str| SourceIn { kind: kind.into(), url: url.into(), user: user.into(), header: header.into(), ..Default::default() };
         assert!(validate(s("autre", "", "", "")).is_err());
-        assert_eq!(validate(s("gregoarr", "g.example:9797/", "", "")).unwrap().url, "http://g.example:9797");
-        assert!(validate(s("gregoarr", "", "", "")).is_err());
+        // gregoarr ne s'ajoute plus ici : il découle du Service musical.
+        assert!(validate(s("gregoarr", "https://g.example", "", "")).unwrap_err().contains("Service musical"));
+        assert!(validate(SourceIn { id: Some(SERVICE_ID.into()), ..s("url", "https://reco.example/x", "", "") }).is_err());
         let lb = validate(s("listenbrainz", "", " @alice ", "")).unwrap();
         assert_eq!((lb.user.as_str(), lb.name.as_str()), ("alice", "ListenBrainz"));
         assert!(validate(s("listenbrainz", "", "a/b", "")).is_err());

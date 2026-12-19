@@ -1,8 +1,15 @@
-//! Historique d'écoute : envoi des écoutes à un service compatible avec l'API de gregoarr
-//! (`POST {url}/api/music/plays`, en-tête `X-Api-Key`). Optionnel, désactivé par défaut.
+//! Service musical (Réglages › Intégrations) : un logiciel auto-hébergé (pour l'instant gregoarr),
+//! son adresse et sa clé d'API, et trois usages indépendants :
+//! - `enabled` : envoi des écoutes (`POST {url}/api/music/plays`, en-tête `X-Api-Key`), désactivé
+//!   par défaut ;
+//! - `daily` : Découvertes du jour, source de recommandations dérivée (reco/mod.rs), activé par défaut ;
+//! - `acquire` : recherche hors bibliothèque et téléchargements (acquire/mod.rs), activé par défaut.
 //!
-//! - L'adresse et l'état sont dans `listens.json` (dossier de config de l'app) ; la clé d'API
-//!   n'est jamais écrite sur disque : elle va dans le trousseau du système (`keyring`).
+//! Le service est « branché » dès qu'il a une adresse et une clé ([`Listens::service`]).
+//!
+//! - L'adresse, le logiciel et les interrupteurs sont dans `listens.json` (dossier de config de
+//!   l'app) ; la clé d'API n'est jamais écrite sur disque : elle va dans le trousseau du système
+//!   (`keyring`), et ne va jamais à la page.
 //! - Les écoutes sont d'abord mises en file (`listens-queue.json`), puis envoyées par lots de
 //!   1000 au plus. Si le serveur est injoignable, la file est conservée et renvoyée plus tard
 //!   (toutes les minutes) : le service dédoublonne, renvoyer une écoute est sans risque.
@@ -21,15 +28,67 @@ const BATCH: usize = 1000;
 /// Au-delà, les plus anciennes écoutes en attente sont abandonnées (cas d'un serveur coupé des mois).
 const MAX_QUEUE: usize = 20_000;
 
-#[derive(Default, Clone, Serialize, Deserialize)]
+/// Logiciels reconnus (un seul pour l'instant).
+pub(crate) const KINDS: [&str; 1] = ["gregoarr"];
+
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(default)]
 pub struct Cfg {
+    /// Envoyer mes écoutes.
     pub enabled: bool,
     pub url: String,
+    /// Logiciel du service (gregoarr).
+    pub kind: String,
+    /// Découvertes du jour.
+    pub daily: bool,
+    /// Recherche hors bibliothèque et téléchargements.
+    pub acquire: bool,
     pub last_ok: u64,
     pub last_error: String,
     pub sent_total: u64,
     pub rejected: Vec<String>,
+}
+
+impl Default for Cfg {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            url: String::new(),
+            kind: KINDS[0].into(),
+            daily: true,
+            acquire: true,
+            last_ok: 0,
+            last_error: String::new(),
+            sent_total: 0,
+            rejected: Vec::new(),
+        }
+    }
+}
+
+/// Service branché (adresse et clé présentes). Contient la clé : jamais sérialisé ni envoyé à la page.
+#[derive(Clone)]
+pub(crate) struct Service {
+    pub kind: String,
+    /// Adresse normalisée.
+    pub url: String,
+    pub key: String,
+    pub daily: bool,
+    pub acquire: bool,
+}
+
+/// Service branché d'après la config et la clé, ou None (adresse ou clé manquante).
+pub(crate) fn service_of(c: &Cfg, key: Option<String>) -> Option<Service> {
+    let url = norm_url(&c.url);
+    let key = key.filter(|k| !k.trim().is_empty())?;
+    if url.is_empty() {
+        return None;
+    }
+    let kind = if c.kind.trim().is_empty() { KINDS[0].to_string() } else { c.kind.trim().to_string() };
+    Some(Service { kind, url, key, daily: c.daily, acquire: c.acquire })
+}
+
+fn read_cfg(dir: &std::path::Path) -> Cfg {
+    std::fs::read(dir.join("listens.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
 pub struct Listens {
@@ -64,7 +123,7 @@ pub(crate) fn norm_url(u: &str) -> String {
 
 impl Listens {
     pub fn new(dir: PathBuf, http: reqwest::Client) -> Self {
-        let cfg = std::fs::read(dir.join("listens.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let cfg = read_cfg(&dir);
         let queue = std::fs::read(dir.join("listens-queue.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         Self { dir, http, cfg: Mutex::new(cfg), queue: Mutex::new(queue), key: Mutex::new(None), flushing: Default::default() }
     }
@@ -78,16 +137,30 @@ impl Listens {
         let _ = std::fs::create_dir_all(&self.dir);
         let _ = std::fs::write(self.dir.join("listens-queue.json"), data);
     }
-    /// État et adresse (normalisée) de l'intégration : repris une fois par les recommandations
-    /// (reco/mod.rs, migration de la v0.4.5) pour créer la source gregoarr.
-    pub(crate) fn stored_url(&self) -> (bool, String) {
-        let c = self.cfg.lock().unwrap();
-        (c.enabled, norm_url(&c.url))
+    /// Copie de la config (sans la clé).
+    pub(crate) fn cfg(&self) -> Cfg {
+        self.cfg.lock().unwrap().clone()
     }
-    /// Clé d'API enregistrée, même si l'envoi des écoutes est coupé : clé par défaut de la source
-    /// de recommandations gregoarr qui n'a pas la sienne.
-    pub(crate) async fn stored_key(&self) -> Option<String> {
-        self.key().await
+    /// Modifie la config et l'enregistre (migrations : reco/mod.rs).
+    pub(crate) fn update(&self, f: impl FnOnce(&mut Cfg)) {
+        f(&mut self.cfg.lock().unwrap());
+        self.save_cfg();
+    }
+    /// Service branché (adresse et clé), quels que soient les interrupteurs ; None sinon.
+    pub(crate) async fn service(&self) -> Option<Service> {
+        let key = self.key().await;
+        service_of(&self.cfg.lock().unwrap(), key)
+    }
+    /// Reprend une clé d'API si aucune n'est enregistrée (migration au lancement d'une ancienne
+    /// source gregoarr des recommandations : reco/mod.rs). Appel bloquant, une seule fois.
+    pub(crate) fn adopt_key_blocking(&self, k: &str) {
+        let Ok(e) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER) else { return };
+        if k.trim().is_empty() || e.get_password().is_ok() {
+            return;
+        }
+        if e.set_password(k.trim()).is_ok() {
+            *self.key.lock().unwrap() = Some(k.trim().to_string());
+        }
     }
     async fn key(&self) -> Option<String> {
         if let Some(k) = self.key.lock().unwrap().clone() {
@@ -201,11 +274,21 @@ async fn tokio_sleep(secs: u64) {
     let _ = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(Duration::from_secs(secs))).await;
 }
 
+/// État du service musical pour la page (jamais la clé).
 #[derive(Serialize)]
 pub struct Status {
-    enabled: bool,
+    /// Logiciel (gregoarr).
+    kind: String,
     url: String,
     has_key: bool,
+    /// Adresse et clé présentes.
+    plugged: bool,
+    /// Envoyer mes écoutes.
+    enabled: bool,
+    /// Découvertes du jour.
+    daily: bool,
+    /// Recherche et téléchargements.
+    acquire: bool,
     pending: usize,
     last_ok: u64,
     last_error: String,
@@ -215,29 +298,71 @@ pub struct Status {
 
 #[tauri::command]
 pub async fn listens_status(st: State<'_, Listens>) -> Result<Status, String> {
-    let has_key = st.key().await.is_some();
-    let c = st.cfg.lock().unwrap().clone();
+    let key = st.key().await;
+    let has_key = key.is_some();
+    let c = st.cfg();
+    let plugged = service_of(&c, key).is_some();
     let pending = st.queue.lock().unwrap().len();
-    Ok(Status { enabled: c.enabled, url: c.url, has_key, pending, last_ok: c.last_ok, last_error: c.last_error, sent_total: c.sent_total, rejected: c.rejected })
+    let kind = if c.kind.is_empty() { KINDS[0].to_string() } else { c.kind };
+    Ok(Status {
+        kind,
+        url: c.url,
+        has_key,
+        plugged,
+        enabled: c.enabled,
+        daily: c.daily,
+        acquire: c.acquire,
+        pending,
+        last_ok: c.last_ok,
+        last_error: c.last_error,
+        sent_total: c.sent_total,
+        rejected: c.rejected,
+    })
 }
 
-/// Enregistre l'adresse, l'état et (si fournie et non vide) une nouvelle clé. `key = ""` la supprime.
+/// Modifie le service musical. Chaque argument absent laisse la valeur inchangée.
+/// `url = ""` débranche le service ; `key` : nouvelle clé, `""` la supprime.
 #[tauri::command]
-pub async fn listens_configure(enabled: bool, url: String, key: Option<String>, st: State<'_, Listens>) -> Result<(), String> {
+#[allow(clippy::too_many_arguments)]
+pub async fn listens_configure(
+    kind: Option<String>,
+    url: Option<String>,
+    key: Option<String>,
+    enabled: Option<bool>,
+    daily: Option<bool>,
+    acquire: Option<bool>,
+    st: State<'_, Listens>,
+) -> Result<Status, String> {
+    if let Some(k) = &kind {
+        if !KINDS.contains(&k.trim()) {
+            return Err("Logiciel inconnu".into());
+        }
+    }
     if let Some(k) = key {
         st.set_key(if k.trim().is_empty() { None } else { Some(k.trim().to_string()) }).await?;
     }
-    {
-        let mut c = st.cfg.lock().unwrap();
-        c.enabled = enabled;
-        c.url = norm_url(&url);
-        if !enabled {
-            c.last_error.clear();
+    st.update(|c| {
+        if let Some(k) = kind {
+            c.kind = k.trim().to_string();
         }
-    }
-    st.save_cfg();
+        if let Some(u) = url {
+            c.url = norm_url(&u);
+        }
+        if let Some(v) = enabled {
+            c.enabled = v;
+            if !v {
+                c.last_error.clear();
+            }
+        }
+        if let Some(v) = daily {
+            c.daily = v;
+        }
+        if let Some(v) = acquire {
+            c.acquire = v;
+        }
+    });
     st.flush().await;
-    Ok(())
+    listens_status(st).await
 }
 
 /// Vérifie l'adresse et la clé avec un envoi vide (aucune écoute ajoutée).
@@ -275,11 +400,54 @@ pub async fn listens_add(play: Value, st: State<'_, Listens>) -> Result<(), Stri
 
 #[cfg(test)]
 mod tests {
-    use super::norm_url;
+    use super::*;
     #[test]
     fn urls() {
         assert_eq!(norm_url("192.168.1.2:9797/"), "http://192.168.1.2:9797");
         assert_eq!(norm_url("https://music.example.org/api/music/plays"), "https://music.example.org");
         assert_eq!(norm_url("  "), "");
+    }
+
+    #[test]
+    fn config_ancienne() {
+        // listens.json d'avant le Service musical : ni kind, ni daily, ni acquire.
+        let old = r#"{"enabled":true,"url":"https://g.example","last_ok":12,"last_error":"","sent_total":3,"rejected":[]}"#;
+        let c: Cfg = serde_json::from_str(old).unwrap();
+        assert!(c.enabled);
+        assert_eq!(c.url, "https://g.example");
+        assert_eq!(c.kind, "gregoarr");
+        assert!(c.daily && c.acquire);
+        assert_eq!(c.sent_total, 3);
+        // Envoi coupé : les deux autres usages restent actifs par défaut.
+        let c: Cfg = serde_json::from_str(r#"{"enabled":false,"url":"https://g.example"}"#).unwrap();
+        assert!(!c.enabled && c.daily && c.acquire);
+        // Fichier vide ou absent : valeurs par défaut.
+        let c: Cfg = serde_json::from_str("{}").unwrap();
+        assert_eq!(c, Cfg::default());
+        // Lecture depuis le disque (dossier sans listens.json).
+        let dir = std::env::temp_dir().join(format!("larsen-listens-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(read_cfg(&dir), Cfg::default());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("listens.json"), old).unwrap();
+        let c = read_cfg(&dir);
+        assert!(c.enabled && c.daily && c.acquire);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn service_branche() {
+        let c = Cfg { url: "g.example:9797".into(), ..Default::default() };
+        let s = service_of(&c, Some("k".into())).unwrap();
+        assert_eq!((s.kind.as_str(), s.url.as_str(), s.key.as_str()), ("gregoarr", "http://g.example:9797", "k"));
+        // Branché sans dépendre de l'envoi des écoutes.
+        assert!(!c.enabled);
+        assert!(service_of(&c, None).is_none());
+        assert!(service_of(&c, Some("  ".into())).is_none());
+        assert!(service_of(&Cfg::default(), Some("k".into())).is_none());
+        let c = Cfg { url: "https://g.example".into(), kind: String::new(), daily: false, acquire: false, ..Default::default() };
+        let s = service_of(&c, Some("k".into())).unwrap();
+        assert_eq!(s.kind, "gregoarr");
+        assert!(!s.daily && !s.acquire);
     }
 }

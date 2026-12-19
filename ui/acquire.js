@@ -1,7 +1,7 @@
 'use strict';
 /* ───────────────── Larsen — Recherche hors bibliothèque (« Pas dans ta bibliothèque ») ─────────────────
-   Option de Réglages › Recommandations, désactivée par défaut. Quand elle est active et qu'un
-   fournisseur est configuré (gregoarr, avec l'adresse et la clé de l'historique d'écoute) :
+   Disponible quand le Service musical est branché (Réglages › Intégrations : adresse et clé de
+   gregoarr) et que son interrupteur « Recherche et téléchargements » est ouvert (par défaut) :
 
    • Page de recherche : sous les résultats locaux, une section « Pas dans ta bibliothèque » avec les
      albums et les titres du catalogue du fournisseur (YouTube Music pour gregoarr), moins ceux déjà
@@ -16,6 +16,8 @@
    • Titre importé : cherché dans Plex (serveur maison et bibliothèques choisies, OndeJam.findTrack)
      toutes les 30 s pendant 15 min au plus ; trouvé → « Prêt : … » avec « Écouter ».
    • localStorage « onde.acquire » : ids des demandes suivies et des titres attendus, rien d'autre.
+   • Aucun service branché : la page de recherche montre seulement une ligne discrète qui mène aux
+     Réglages. Service branché mais interrupteur coupé : rien (choix de l'utilisateur).
 
    Tout passe par les commandes Rust acquire_* (src/acquire) : la clé ne vient jamais dans la page.
    Chargé après library.js, settings.js, jam.js et reco.js. API : window.OndeAcquire */
@@ -29,6 +31,7 @@
 
   let ST = null; // acquire_status : { enabled, configured, available, provider, providerName }
   const on = () => !!ST?.available;
+  const hint = () => !!ST && !ST.configured; // aucun service branché : ligne vers les Réglages
   const provName = () => ST?.providerName || 'gregoarr';
 
   /* ───────────── Demandes suivies ───────────── */
@@ -242,7 +245,6 @@
   async function refreshStatus() {
     try { ST = await invoke('acquire_status'); } catch { ST = null; }
     if (on()) start(); else { stop(); started = false; }
-    paintSettings();
     mount();
     return ST;
   }
@@ -453,17 +455,20 @@
   const cur = () => H.stack[H.i];
   const isSearch = () => cur()?.name === 'search' && !!String(cur()?.arg || '').trim();
   const boxEl = () => $('#main [data-acq="box"]');
-  // Section ajoutée à la page de recherche (et remise après chaque mise à jour de la page).
+  // Section ajoutée à la page de recherche (et remise après chaque mise à jour de la page) :
+  // résultats hors bibliothèque, ou la ligne vers les Réglages quand aucun service n'est branché.
+  const HINT_HTML = '<p><a data-acq="go-settings" tabindex="0">Pour chercher aussi hors de ta bibliothèque, branche un service musical dans Réglages</a></p>';
   function mount() {
     const b = boxEl();
-    if (!on() || !isSearch()) { b?.remove(); return; }
+    if ((!on() && !hint()) || !isSearch()) { b?.remove(); return; }
     const pg = $('#main .view > .page');
     if (!pg) return;
-    want(String(cur().arg).trim());
-    if (b && pg.contains(b)) return paint();
+    const cls = on() ? 'acq-sec' : 'acq-hint';
+    if (on()) want(String(cur().arg).trim());
+    if (b && pg.contains(b) && b.className === cls) return paint();
     b?.remove();
     const el = document.createElement('section');
-    el.className = 'acq-sec';
+    el.className = cls;
     el.dataset.acq = 'box';
     pg.append(el);
     paint();
@@ -471,6 +476,7 @@
   function paint() {
     const b = boxEl();
     if (!b) return;
+    if (!on()) { b.innerHTML = hint() ? HINT_HTML : ''; return; }
     const x = $('.acq-shelf .shelf-row', b)?.scrollLeft || 0;
     b.innerHTML = sectionHtml();
     const row = $('.acq-shelf .shelf-row', b); if (row) row.scrollLeft = x;
@@ -481,7 +487,7 @@
     paintQueued = true;
     requestAnimationFrame(() => { paintQueued = false; if (boxEl()) paint(); else mount(); });
   }
-  new MutationObserver(() => { if (cur()?.name === 'search' && on() && !boxEl()) mount(); else if (cur()?.name !== 'search' && boxEl()) boxEl().remove(); })
+  new MutationObserver(() => { if (cur()?.name === 'search' && (on() || hint()) && !boxEl()) mount(); else if (cur()?.name !== 'search' && boxEl()) boxEl().remove(); })
     .observe($('#main'), { childList: true, subtree: true });
 
   /* ───────────── Actions ───────────── */
@@ -532,7 +538,6 @@
   document.addEventListener('click', (e) => {
     const el = e.target.closest('[data-acq]');
     if (!el || ['box', 'preview'].includes(el.dataset.acq)) return;
-    if (el.dataset.acq.startsWith('set-') || el.dataset.acq === 'toggle') return; // réglages : plus bas
     e.stopPropagation();
     if (el.disabled) return;
     const d = el.dataset;
@@ -553,49 +558,21 @@
       case 'cancel-track': cancelTrack(d.rid, d.tid); break;
       case 'cancel-req': cancelReq(d.rid); break;
       case 'play': play(d.id); break;
+      case 'go-settings': go('settings', 'integrations'); break;
     }
   }, true);
   document.addEventListener('keydown', (e) => {
     if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('.acq-card[data-acq="open"]')) { e.preventDefault(); openPreview(e.target.dataset.id); }
+    if (e.key === 'Enter' && e.target.matches?.('[data-acq="go-settings"]')) { e.preventDefault(); go('settings', 'integrations'); }
   });
 
-  /* ───────────── Réglages › Recommandations › Recherche hors bibliothèque ───────────── */
-  function statusHtml() {
-    if (!ST) return '<p class="set-faint">Indisponible.</p>';
-    if (!ST.configured) return `<div class="lst-state"><span class="set-dot ${ST.enabled ? 'off' : ''}"></span><span>gregoarr n’est pas configuré : renseigne son adresse et sa clé dans <a data-sec="integrations" tabindex="0">Intégrations › Historique d’écoute</a>.</span></div>`;
-    if (!ST.enabled) return '<p class="set-faint">Désactivée.</p>';
-    const n = TR.size;
-    return `<div class="lst-state"><span class="set-dot local"></span><span>Active, via ${esc(provName())}${n ? ` · ${plural(n, 'demande')} en suivi` : ''}</span></div>`;
-  }
-  function settingsSection() {
-    return `<h3 class="set-group">Recherche hors bibliothèque</h3>
-      <div class="set-row"><div class="set-lbl"><div class="set-t">Chercher aussi hors de ma bibliothèque</div>
-        <p>La recherche propose aussi des albums et des titres absents de tes serveurs, que tu peux demander à gregoarr de télécharger ; une fois importés dans Plex, ils s’écoutent comme les autres. Tes recherches sont alors envoyées à ton gregoarr, qui interroge YouTube Music. Les pochettes sont chargées depuis les serveurs d’images de Google.</p></div>
-        <div class="set-ctl"><button class="sw" role="switch" aria-checked="${!!ST?.enabled}" data-acq="toggle" aria-label="Chercher aussi hors de ma bibliothèque"><i></i></button></div></div>
-      <div data-acq="set-status">${statusHtml()}</div>`;
-  }
-  function paintSettings() {
-    const box = document.querySelector('[data-acq="set-status"]');
-    if (box) box.innerHTML = statusHtml();
-    const sw = document.querySelector('[data-acq="toggle"]');
-    if (sw) sw.setAttribute('aria-checked', String(!!ST?.enabled));
-  }
-  document.addEventListener('click', async (e) => {
-    const b = e.target.closest('[data-acq="toggle"]');
-    if (!b) return;
-    e.stopPropagation();
-    try {
-      ST = await invoke('acquire_set', { enabled: !ST?.enabled });
-      toast(ST.enabled ? (ST.configured ? 'Recherche hors bibliothèque activée' : 'Activée : configure gregoarr dans Intégrations') : 'Recherche hors bibliothèque désactivée');
-    } catch (err) { toast(String(err)); }
-    refreshStatus();
-  }, true);
-  // L'historique d'écoute (adresse, clé) a pu changer : on relit l'état en revenant sur la fenêtre.
+  // Le Service musical (Réglages › Intégrations, listens.js) prévient à chaque changement ; on relit
+  // aussi l'état en revenant sur la fenêtre.
   addEventListener('focus', () => { if (ST) refreshStatus(); });
 
   refreshStatus();
   window.OndeAcquire = {
-    settingsSection, refresh: refreshStatus,
+    refresh: refreshStatus,
     state: () => ({ status: ST, query: SR.q, busy: SR.busy, error: SR.err, tracked: [...TR.keys()], finds: [...FIND.keys()], found: [...FOUND.keys()],
       requests: [...REQ.values()].map((r) => ({ id: r.id, albumId: r.albumId, title: r.title, status: r.status, done: r.done, wanted: r.wanted, failed: r.failed })),
       timers: { queue: !!qTimer, find: !!fTimer } }),

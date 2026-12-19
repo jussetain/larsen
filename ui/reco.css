@@ -75,6 +75,8 @@
 .reco-src-act { display: flex; align-items: center; gap: 4px; }
 .reco-src-act .set-btn.ghost:hover { background: none; color: #fff; }
 .reco-src-act .sw { margin-left: 10px; }
+/* Source du Service musical : lecture seule, simple renvoi vers Intégrations. */
+.reco-src-act .reco-managed { font-size: 12.5px; font-weight: 600; white-space: nowrap; cursor: pointer; }
 .reco-add { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 .reco-add .set-btn.ghost:hover { background: none; color: #fff; }
 .reco-form { display: grid; gap: 12px; margin-top: 16px; padding: 18px 20px; border-radius: 16px; background: rgba(255,255,255,.03); box-shadow: inset 0 0 0 1px rgba(255,255,255,.05); max-width: 620px; }
