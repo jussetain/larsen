@@ -249,7 +249,8 @@
     const k = localKeys();
     return {
       albums: (res?.albums || []).filter((a) => !k.albums.has(`${base(a.title)}|${firstArtist(a.artist)}`)),
-      tracks: (res?.tracks || []).filter((t) => !(t.artists?.length ? t.artists : ['']).some((a) => k.tracks.has(`${base(t.title)}|${firstArtist(a)}`))),
+      // Sans album, gregoarr ne sait pas demander le titre : on ne le montre pas (comme sur iOS).
+      tracks: (res?.tracks || []).filter((t) => t.albumId && !(t.artists?.length ? t.artists : ['']).some((a) => k.tracks.has(`${base(t.title)}|${firstArtist(a)}`))),
     };
   }
 
