@@ -1026,7 +1026,9 @@
       },
     };
   };
+  let lastSearch = null; // dernière page de résultats : { q, r } (recherche hors bibliothèque, ui/acquire.js)
   function searchPage(q, r) {
+    lastSearch = { q, r };
     const busy = r.pending ? '<span class="sr-pending inline">Recherche dans les autres bibliothèques…</span>' : '';
     if (!r.artists.length && !r.albums.length && !r.tracks.length && !r.playlists.length) {
       return r.pending ? `<div class="page lib-page"><div class="page-head"><div><div class="kicker">Recherche</div><h1 class="page-title">« ${esc(q)} »</h1></div></div>${busy}</div>`
@@ -1113,6 +1115,8 @@
   window.OndeLibrary = {
     sorts: SORTS,
     getPrefs: prefs,
+    /** Résultats de la page de recherche affichée en dernier : { q, r: { artists, albums, tracks, playlists, pending } } | null. */
+    lastSearch: () => lastSearch,
     /** Tri / affichage par défaut d'une vue : setDefault('albums', { sort: 'year:desc', mode: 'list' }). */
     setDefault(v, patch) { if (DEFAULTS[v]) { Object.assign(DEFAULTS[v], patch); setPrefs(v, patch); } },
     home: {

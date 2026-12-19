@@ -1,0 +1,94 @@
+/* ───────────── Larsen · Recherche hors bibliothèque (ui/acquire.js) ─────────────
+   Section « Pas dans ta bibliothèque » de la page de recherche : rangée d'albums (cartes de la
+   bibliothèque, action sous le texte, rien par-dessus la pochette), aperçu d'un album en bloc
+   pleine largeur sous la rangée, liste de titres (grille des listes de titres). Boutons : pilules
+   existantes, sans fond au survol ; états : pastilles (progression done/wanted en remplissage). */
+
+.acq-sec { margin-top: 10px; }
+.page:has(> .acq-sec) > .empty { min-height: 0; padding: 48px 0 8px; }
+.acq-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; padding-top: 30px; margin-bottom: 22px; border-top: 1px solid var(--line); }
+.acq-title { font-size: 24px; font-weight: 800; letter-spacing: -.02em; margin-top: 6px; }
+.acq-sub { font-size: 16px; font-weight: 700; }
+.acq-busy { color: var(--faint); font-size: 12.5px; font-weight: 600; padding-bottom: 4px; }
+.acq-note { color: var(--muted); font-size: 13px; font-weight: 500; line-height: 1.55; max-width: 620px; margin-bottom: 40px; }
+.acq-note.err { color: #ff8a95; }
+.acq-faint { color: var(--faint); }
+.acq-pulse { animation: acq-pulse 1.4s ease-in-out infinite; }
+@keyframes acq-pulse { 50% { opacity: .4; } }
+
+/* ── Boutons : pilules existantes, aucun fond ajouté au survol ── */
+.acq-btn { flex: none; }
+.acq-btn:hover { background: rgba(255,255,255,.06); color: #fff; }
+.acq-btn.ghost, .acq-btn.ghost:hover { background: none; }
+.acq-btn.ghost { color: var(--muted); padding: 0 8px; }
+.acq-btn.ghost:hover { color: #fff; }
+.acq-btn.primary, .acq-btn.primary:hover { background: var(--accent); color: #0a0a0c; }
+.acq-btn:disabled { opacity: .4; cursor: default; }
+.acq-btn:disabled:active { transform: none; }
+
+/* ── États ── */
+.acq-state { flex: none; display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px; border-radius: 99px; background: rgba(255,255,255,.06); color: var(--muted); font-size: 11.5px; font-weight: 700; white-space: nowrap; }
+.acq-state svg { width: 13px; height: 13px; stroke-width: 2.4; }
+.acq-state.run { color: var(--text); background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 34%, transparent) var(--p, 0%), rgba(255,255,255,.06) var(--p, 0%)); }
+.acq-state.wait { animation: acq-pulse 1.8s ease-in-out infinite; }
+.acq-state.ok { color: var(--accent); }
+.acq-state.fail { color: #ff8a95; background: rgba(255,90,110,.1); }
+.acq-state.na { color: var(--faint); }
+.acq-act { display: flex; align-items: center; gap: 6px; min-width: 0; }
+
+/* ── Albums ── */
+.acq-shelf { margin-bottom: 30px; }
+.acq-card { outline: none; }
+.acq-card .acq-act { flex-wrap: wrap; margin-top: 10px; min-height: 30px; }
+.acq-card .acq-btn { height: 30px; padding: 0 12px; font-size: 12px; gap: 6px; }
+.acq-card .acq-btn.ghost { padding: 0 6px; }
+.acq-card .acq-btn svg { width: 14px; height: 14px; }
+.acq-card.open .cover, .acq-card:focus-visible .cover { box-shadow: 0 0 0 2px var(--accent), 0 18px 40px -20px rgba(0,0,0,.95); }
+
+/* ── Aperçu d'un album ── */
+.acq-preview { margin: 0 0 44px; padding: 20px 20px 12px; border-radius: 18px; background: rgba(255,255,255,.03); box-shadow: inset 0 0 0 1px rgba(255,255,255,.05); }
+.acq-preview > .acq-note { margin-bottom: 8px; }
+.acq-pv-head { display: grid; grid-template-columns: 132px minmax(0,1fr); align-items: end; gap: 24px; margin-bottom: 16px; }
+.acq-pv-cover { width: 132px; }
+.acq-pv-meta { min-width: 0; }
+.acq-pv-title { font-size: 22px; font-weight: 800; letter-spacing: -.02em; margin: 6px 0 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.acq-pv-sub { color: var(--muted); font-size: 13px; font-weight: 600; }
+.acq-pv-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; }
+.tracks.acq-pv-tracks { --cols: 24px 26px minmax(0,1fr) 120px 52px; }
+.trow.acq-pv-row { height: 48px; }
+.trow.acq-pv-row:hover, .trow.acq-pv-row:active { background: none; }
+.trow.acq-pv-row.dis { cursor: default; }
+.trow.acq-pv-row.dis .tmain { opacity: .55; }
+.acq-pv-row > .acq-act { justify-content: flex-end; }
+.acq-pos { color: var(--faint); font-size: 12.5px; font-weight: 700; font-variant-numeric: tabular-nums; text-align: center; }
+.acq-check { width: 18px; height: 18px; display: grid; place-items: center; border-radius: 5px; box-shadow: inset 0 0 0 1.5px rgba(255,255,255,.28); color: transparent; transition: box-shadow .2s, background .2s, color .2s; }
+.acq-check svg { width: 12px; height: 12px; stroke-width: 2.6; }
+.acq-pv-row:hover .acq-check { box-shadow: inset 0 0 0 1.5px rgba(255,255,255,.6); }
+.acq-check.on, .acq-pv-row:hover .acq-check.on { background: var(--accent); box-shadow: none; color: #0a0a0c; }
+
+/* ── Titres ── */
+.acq-tracks-sec { margin-bottom: 46px; }
+.tracks.acq-tracks { --cols: 44px minmax(0,1.3fr) minmax(0,.9fr) 52px 236px; }
+.trow.acq-row { cursor: default; }
+.trow.acq-row:hover, .trow.acq-row:active { background: none; }
+.trow.acq-row:hover .tnum .n { visibility: visible; }
+.acq-row > .acq-act { justify-content: flex-end; }
+.acq-row .talbum { color: var(--muted); font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Fenêtre étroite : sans la colonne Album. */
+@media (max-width: 980px) {
+  .tracks.acq-tracks { --cols: 44px minmax(0,1fr) 52px 236px; }
+  .acq-row > .talbum, .acq-tracks .thead > :nth-child(3) { display: none; }
+}
+
+/* ── Mode téléphone ── */
+html.ios .acq-head { padding-top: 22px; margin-bottom: 16px; }
+html.ios .acq-title { font-size: 20px; }
+html.ios .trow.acq-row > .acq-act, html.ios .trow.acq-pv-row > .acq-act { display: flex; flex: none; margin-left: auto; }
+html.ios .trow.acq-row::after, html.ios .trow.acq-pv-row::after { display: none; }
+html.ios .trow.acq-row, html.ios .trow.acq-pv-row { padding-right: 6px; }
+html.ios .acq-row .acq-btn.ghost { display: none; }
+html.ios .acq-preview { padding: 14px 12px 8px; }
+html.ios .acq-pv-head { grid-template-columns: 92px minmax(0,1fr); gap: 14px; }
+html.ios .acq-pv-cover { width: 92px; }
+html.ios .acq-pv-title { font-size: 18px; white-space: normal; }

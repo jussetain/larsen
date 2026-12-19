@@ -732,6 +732,7 @@
       <section class="set-sec" id="set-recommandations" aria-labelledby="h-recommandations">
         <h2 id="h-recommandations">Recommandations</h2>
         ${window.OndeReco?.settingsSection() || ''}
+        ${window.OndeAcquire?.settingsSection() || ''}
       </section>
 
       <section class="set-sec" id="set-sources" aria-labelledby="h-sources">
