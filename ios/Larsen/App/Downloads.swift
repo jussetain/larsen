@@ -1,7 +1,8 @@
 // Téléchargements demandés au fournisseur de musique (gregoarr) : titres et albums absents de
 // la bibliothèque, trouvés dans la recherche. On suit chaque demande jusqu'à l'import, puis on
-// retrouve le titre sur les serveurs (Plex le voit au scan suivant, en quelques minutes) pour
-// pouvoir l'écouter.
+// retrouve le titre sur les serveurs pour pouvoir l'écouter : à l'emplacement Plex que le
+// fournisseur annonce une fois le fichier lu par Plex (2 à 4 minutes en général), sinon par
+// titre et artiste.
 
 import Foundation
 import Observation
@@ -36,6 +37,7 @@ final class Downloads {
     @ObservationIgnored private var poller: Task<Void, Never>?
     @ObservationIgnored private var doneSince: [String: Date] = [:]
     @ObservationIgnored private var lastFind: [String: Date] = [:]
+    @ObservationIgnored private var lastRefresh: [Int64: Date] = [:]
 
     init(model: AppModel) {
         self.model = model
@@ -154,7 +156,8 @@ final class Downloads {
                 guard let self else { return }
                 let open = self.requests.filter { !self.settled($0) }
                 if open.isEmpty { break }
-                for r in open where r.pending > 0 {
+                for r in open where self.needsRefresh(r) {
+                    self.lastRefresh[r.id] = Date()
                     await self.refresh(r.id)
                 }
                 await self.findImported()
@@ -164,8 +167,22 @@ final class Downloads {
         }
     }
 
+    /// État à relire : tant que des titres avancent, et aussi, au plus toutes les 30 s, tant qu'un
+    /// titre importé n'est pas retrouvé et que le fournisseur n'a pas encore annoncé où Plex le range.
+    private func needsRefresh(_ r: RemoteRequest) -> Bool {
+        if r.pending > 0 { return true }
+        let now = Date()
+        let waiting = r.tracks.contains { t in
+            t.state == "done" && found[t.videoId] == nil && t.ratingKey == nil
+                && (doneSince[t.videoId].map { now.timeIntervalSince($0) <= Self.findWindow } ?? true)
+        }
+        guard waiting else { return false }
+        return lastRefresh[r.id].map { now.timeIntervalSince($0) >= 30 } ?? true
+    }
+
     /// Cherche sur les serveurs les titres importés pas encore retrouvés (au plus toutes les 30 s
-    /// par titre : chaque essai interroge toutes les bibliothèques).
+    /// par titre, car chaque recherche interroge toutes les bibliothèques ; tout de suite quand le
+    /// fournisseur vient d'annoncer l'emplacement Plex).
     private func findImported() async {
         let now = Date()
         for r in requests {
@@ -173,9 +190,10 @@ final class Downloads {
                 let since = doneSince[t.videoId] ?? now
                 doneSince[t.videoId] = since
                 guard now.timeIntervalSince(since) <= Self.findWindow else { continue }
-                if let last = lastFind[t.videoId], now.timeIntervalSince(last) < 30 { continue }
-                lastFind[t.videoId] = now
-                if let track = try? await model.core.remoteFind(title: t.title, artist: t.artist) {
+                let attempt = t.videoId + "|" + (t.ratingKey ?? "")
+                if let last = lastFind[attempt], now.timeIntervalSince(last) < 30 { continue }
+                lastFind[attempt] = now
+                if let track = try? await model.core.remoteFind(title: t.title, artist: t.artist, server: t.server, ratingKey: t.ratingKey) {
                     found[t.videoId] = track
                     model.toast("Prêt à écouter : \(t.title)")
                 }

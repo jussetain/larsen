@@ -7,13 +7,25 @@
 //! ratingKey ; s'il manque ou ne répond pas, Larsen le cherche par titre et artiste ailleurs.
 
 use crate::model::{DailyPlaylist, DailyTrack, Track};
-use crate::util::{self, norm};
+use crate::util;
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::time::Duration;
 
 /// Emplacement annoncé d'un titre : (machineIdentifier, ratingKey).
 pub type Hint = Option<(String, String)>;
+
+/// Emplacement lu dans un objet `source` (`server`, `ratingKey`) : rien s'il manque ou s'il
+/// contient autre chose que des lettres, des chiffres et des tirets (il finit dans une URL).
+pub fn hint_of(src: &Value) -> Hint {
+    hint(&util::s(src, "server"), &util::s(src, "ratingKey"))
+}
+
+/// Même contrôle, sur les deux valeurs déjà extraites.
+pub fn hint(server: &str, rating_key: &str) -> Hint {
+    let ok = |x: &str| !x.is_empty() && x.len() <= 128 && x.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    (ok(server) && ok(rating_key)).then(|| (server.to_string(), rating_key.to_string()))
+}
 
 pub async fn fetch(http: &Client, url: &str, key: &str) -> Result<Option<Value>, String> {
     let base = crate::listens::norm_url(url);
@@ -61,10 +73,7 @@ pub fn parse(v: &Value) -> Option<(DailyPlaylist, Vec<Hint>)> {
             continue;
         }
         let src = &t["source"];
-        let server = util::s(src, "server");
-        let rk = util::s(src, "ratingKey");
-        let ok = |x: &str| !x.is_empty() && x.len() <= 128 && x.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
-        hints.push((ok(&server) && ok(&rk)).then(|| (server, rk)));
+        hints.push(hint_of(src));
         tracks.push(DailyTrack {
             position: util::u32_of(t, "position"),
             title,
@@ -82,12 +91,6 @@ pub fn parse(v: &Value) -> Option<(DailyPlaylist, Vec<Hint>)> {
     let seeds = v["seeds"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
     let title = util::opt(&v, "title").unwrap_or_else(|| "Découvertes du jour".into());
     Some((DailyPlaylist { id, title, available_at: util::s(v, "availableAt"), seeds, tracks }, hints))
-}
-
-/// Même titre ? (titre et artiste normalisés ; artiste contenu dans l'autre pour les « feat. »)
-pub fn same(t: &Track, d: &DailyTrack) -> bool {
-    let (a, b) = (norm(&t.artist), norm(&d.artist));
-    norm(&t.title) == norm(&d.title) && !a.is_empty() && !b.is_empty() && (a == b || a.contains(&b) || b.contains(&a))
 }
 
 /* ───────── Côté cœur ───────── */
@@ -122,7 +125,7 @@ impl LarsenCore {
             let libs: std::sync::Arc<Vec<String>> = std::sync::Arc::new(i.libraries().into_iter().map(|l| l.id).collect());
             let jobs = p.tracks.clone().into_iter().zip(hints).map(|(d, h)| {
                 let (i, libs) = (i.clone(), libs.clone());
-                async move { i.daily_resolve(&d, h, &libs).await }
+                async move { i.resolve(&d.title, &d.artist, h, &libs).await }
             });
             let found: Vec<Option<Track>> = stream::iter(jobs)
                 .buffered(PARALLEL)
@@ -157,8 +160,9 @@ impl Inner {
         Some((c.url, self.secrets.get(KEY_LISTENS)?))
     }
 
-    /// Titre jouable : d'abord sur le serveur annoncé, sinon par recherche dans toutes les bibliothèques.
-    async fn daily_resolve(&self, d: &DailyTrack, hint: Hint, libs: &[String]) -> Option<Track> {
+    /// Titre jouable : d'abord sur le serveur annoncé, sinon par recherche dans toutes les
+    /// bibliothèques. Sert aux Découvertes du jour et aux titres téléchargés (remote.rs).
+    pub(crate) async fn resolve(&self, title: &str, artist: &str, hint: Hint, libs: &[String]) -> Option<Track> {
         if let Some((server, rk)) = hint {
             let src = plex::source_id(&server);
             let path = format!("/library/metadata/{rk}?includeGuids=1");
@@ -168,11 +172,11 @@ impl Inner {
                 }
             }
         }
-        let jobs = libs.iter().map(|l| tokio::time::timeout(SEARCH_TIMEOUT, self.search(l, &d.title)));
+        let jobs = libs.iter().map(|l| tokio::time::timeout(SEARCH_TIMEOUT, self.search(l, title)));
         // Premier trouvé dans l'ordre des bibliothèques (Plex, puis Subsonic).
         for r in futures::future::join_all(jobs).await {
             if let Ok(Ok(r)) = r {
-                if let Some(t) = r.tracks.into_iter().find(|t| same(t, d)) {
+                if let Some(t) = r.tracks.into_iter().find(|t| crate::remote::same(&t.title, &t.artist, title, artist)) {
                     return Some(t);
                 }
             }
@@ -215,8 +219,8 @@ mod tests {
     fn same_track() {
         let (p, _) = parse(&json!({"id": 1, "tracks": [{"title": "Été", "artist": "Angèle"}]})).unwrap();
         let mut t = crate::plex::track(&json!({"ratingKey": "1", "type": "track", "title": "ete", "grandparentTitle": "Angele feat. X"}), "plex:m");
-        assert!(same(&t, &p.tracks[0]));
+        assert!(crate::remote::same(&t.title, &t.artist, &p.tracks[0].title, &p.tracks[0].artist));
         t.title = "Autre".into();
-        assert!(!same(&t, &p.tracks[0]));
+        assert!(!crate::remote::same(&t.title, &t.artist, &p.tracks[0].title, &p.tracks[0].artist));
     }
 }

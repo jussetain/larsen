@@ -446,4 +446,8 @@ pub struct RemoteTrack {
     /// « wanted », « downloading », « done » (importé) ou « failed ».
     pub state: String,
     pub error: Option<String>,
+    /// Emplacement sur Plex annoncé par le fournisseur une fois le fichier lu par Plex
+    /// (machineIdentifier et ratingKey) ; absent avant, ou si le fournisseur ne le donne pas.
+    pub server: Option<String>,
+    pub rating_key: Option<String>,
 }

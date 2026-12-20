@@ -120,6 +120,7 @@ pub fn parse_request(v: &Value) -> Option<RemoteRequest> {
         .filter(|t| util::s(t, "state") != "skipped")
         .map(|t| {
             let a = artists(t);
+            let (server, rating_key) = crate::daily::hint_of(&t["source"]).unzip();
             RemoteTrack {
                 id: util::n(t, "id"),
                 video_id: util::s(t, "videoId"),
@@ -129,6 +130,8 @@ pub fn parse_request(v: &Value) -> Option<RemoteRequest> {
                 duration: util::u32_of(t, "duration"),
                 state: util::s(t, "state"),
                 error: util::opt(t, "error"),
+                server,
+                rating_key,
             }
         })
         .collect();
@@ -150,8 +153,6 @@ pub fn parse_request(v: &Value) -> Option<RemoteRequest> {
 /* ───────── Côté cœur ───────── */
 
 use crate::{on_rt, CoreError, LarsenCore, Res};
-
-const FIND_TIMEOUT: Duration = Duration::from_secs(6);
 
 #[uniffi::export]
 impl LarsenCore {
@@ -218,21 +219,15 @@ impl LarsenCore {
         .await
     }
 
-    /// Titre importé, retrouvé sur les serveurs par titre et artiste (absent tant que Plex n'a
-    /// pas encore scanné le fichier).
-    pub async fn remote_find(&self, title: String, artist: String) -> Res<Option<Track>> {
+    /// Titre importé, retrouvé sur les serveurs : d'abord à l'emplacement annoncé par le
+    /// fournisseur (`server`, `rating_key`), sinon par titre et artiste. Absent tant que Plex
+    /// n'a pas encore scanné le fichier.
+    pub async fn remote_find(&self, title: String, artist: String, server: Option<String>, rating_key: Option<String>) -> Res<Option<Track>> {
         let i = self.inner.clone();
         on_rt(async move {
+            let hint = server.zip(rating_key).and_then(|(s, k)| crate::daily::hint(&s, &k));
             let libs: Vec<String> = i.libraries().into_iter().map(|l| l.id).collect();
-            let jobs = libs.iter().map(|l| tokio::time::timeout(FIND_TIMEOUT, i.search(l, &title)));
-            for r in futures::future::join_all(jobs).await {
-                if let Ok(Ok(r)) = r {
-                    if let Some(t) = r.tracks.into_iter().find(|t| same(&t.title, &t.artist, &title, &artist)) {
-                        return Ok(Some(t));
-                    }
-                }
-            }
-            Ok(None)
+            Ok(i.resolve(&title, &artist, hint, &libs).await)
         })
         .await
     }
@@ -287,5 +282,63 @@ mod tests {
         assert_eq!(r.tracks[1].artist, "Air", "artiste de l'album par défaut");
         assert_eq!(r.tracks[1].state, "downloading");
         assert!(parse_request(&json!({"error": "x"})).is_none());
+    }
+
+    #[test]
+    fn request_source() {
+        let v = json!({
+            "id": 7, "browseId": "MPREb_abc", "title": "Moon Safari", "artist": "Air",
+            "trackList": [
+                {"id": 1, "videoId": "a", "title": "Présente", "state": "done",
+                 "source": {"server": "abc123def", "serverName": "Maison", "ratingKey": "18910", "owned": true}},
+                {"id": 2, "videoId": "b", "title": "Absente", "state": "done"},
+                {"id": 3, "videoId": "c", "title": "Nulle", "state": "downloading", "source": null},
+                {"id": 4, "videoId": "d", "title": "Serveur douteux", "state": "done", "source": {"server": "a/b", "ratingKey": "1"}},
+                {"id": 5, "videoId": "e", "title": "Clé douteuse", "state": "done", "source": {"server": "abc", "ratingKey": "1?x=2"}},
+                {"id": 6, "videoId": "f", "title": "Clé manquante", "state": "done", "source": {"server": "abc"}}
+            ]
+        });
+        let r = parse_request(&v).unwrap();
+        assert_eq!(r.tracks[0].server.as_deref(), Some("abc123def"));
+        assert_eq!(r.tracks[0].rating_key.as_deref(), Some("18910"));
+        for t in &r.tracks[1..] {
+            assert_eq!((t.server.as_deref(), t.rating_key.as_deref()), (None, None), "{}", t.title);
+        }
+        assert_eq!(crate::daily::hint("abc", "42"), Some(("abc".into(), "42".into())));
+        assert_eq!(crate::daily::hint("abc", ""), None);
+        assert_eq!(crate::daily::hint("../x", "42"), None);
+    }
+
+    /// Forme exacte d'une réponse de gregoarr v0.55.0 (valeurs fictives).
+    #[test]
+    fn request_gregoarr_v055() {
+        let v: Value = serde_json::from_str(r#"{
+            "id": 42, "browseId": "MPREb_FAKEALBUM0001", "playlistId": "OLAK5uy_FAKEPLAYLIST0001",
+            "title": "Album Fictif", "artist": "Artiste Fictif", "artistId": "UCFAKEARTIST000000000001",
+            "kind": "Single", "year": 2024, "cover": "https://example.com/cover.jpg",
+            "folder": "Artiste Fictif/Album Fictif (2024)", "addedAt": "2026-12-01T10:00:00+01:00",
+            "tracks": 2, "wanted": 1, "done": 1, "failed": 0, "pending": 0, "size": 2201383,
+            "lastChange": "2026-12-01T10:05:00+01:00", "origin": "reco",
+            "trackList": [
+                {"id": 1000, "videoId": "FAKEVIDEO00", "position": 1, "title": "Titre Un",
+                 "artists": [{"id": "UCFAKEARTIST000000000001", "name": "Artiste Fictif"}],
+                 "duration": 343, "state": "skipped", "attempts": 0, "size": 0},
+                {"id": 1001, "videoId": "FAKEVIDEO01", "position": 2, "title": "Titre Deux",
+                 "artists": [{"id": "UCFAKEARTIST000000000001", "name": "Artiste Fictif"}],
+                 "duration": 83, "state": "done", "attempts": 0,
+                 "path": "Artiste Fictif/Album Fictif (2024)/02 - Titre Deux.opus", "size": 2201383,
+                 "downloadedAt": "2026-12-01T10:05:00+01:00",
+                 "source": {"server": "0123456789abcdef0123456789abcdef01234567", "serverName": "ServeurFictif",
+                            "ratingKey": "123456", "owned": true}}
+            ]
+        }"#).unwrap();
+        let r = parse_request(&v).unwrap();
+        assert_eq!((r.id, r.done, r.pending), (42, 1, 0));
+        assert_eq!(r.tracks.len(), 1, "titre « skipped » omis");
+        let t = &r.tracks[0];
+        assert_eq!((t.video_id.as_str(), t.state.as_str(), t.duration), ("FAKEVIDEO01", "done", 83));
+        assert_eq!(t.server.as_deref(), Some("0123456789abcdef0123456789abcdef01234567"));
+        assert_eq!(t.rating_key.as_deref(), Some("123456"));
+        assert_eq!(t.error, None);
     }
 }
