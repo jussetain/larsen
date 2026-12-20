@@ -162,6 +162,14 @@ struct SettingsView: View {
 
                 ListensSection()
 
+                Section {
+                    NavigationLink("Journal de lecture") { PlaybackLogView() }
+                } header: {
+                    Text("Diagnostic")
+                } footer: {
+                    Text("Ce que fait le lecteur (chargements, états, erreurs), pour comprendre un blocage. Reste sur l'iPhone ; « Copier » pour le transmettre.")
+                }
+
                 Section("À propos") {
                     LabeledContent("Version", value: appVersion)
                     LabeledContent("Cœur", value: model.core.version())
@@ -206,11 +214,13 @@ struct SettingsView: View {
         }
     }
 
-    private var appVersion: String {
-        let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
-        let b = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
-        return "\(v) (\(b))"
-    }
+}
+
+/// « 1.1 (21.3) ».
+var appVersion: String {
+    let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+    let b = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+    return "\(v) (\(b))"
 }
 
 /// Service musical branché (gregoarr ou équivalent) : une adresse et une clé, puis des options
@@ -314,6 +324,34 @@ struct ListensSection: View {
                 message = describe(error)
             }
             refresh(fill: false)
+        }
+    }
+}
+
+/// Journal de lecture : derniers événements du lecteur, du plus récent au plus ancien.
+struct PlaybackLogView: View {
+    @Environment(Player.self) private var player
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        List {
+            if player.events.isEmpty {
+                Text("Rien pour l'instant : lance un titre.")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(Array(player.events.enumerated().reversed()), id: \.offset) { _, line in
+                Text(line)
+                    .font(.system(.caption, design: .monospaced))
+                    .textSelection(.enabled)
+            }
+        }
+        .navigationTitle("Journal de lecture")
+        .toolbar {
+            Button("Copier") {
+                UIPasteboard.general.string = (["Larsen \(appVersion)"] + player.events).joined(separator: "\n")
+                model.toast("Journal copié")
+            }
+            .disabled(player.events.isEmpty)
         }
     }
 }

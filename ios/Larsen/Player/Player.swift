@@ -82,6 +82,12 @@ final class Player {
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private var notes: [NSObjectProtocol] = []
+    /// Journal de lecture (Réglages › Journal de lecture) : derniers événements du lecteur, pour
+    /// comprendre un blocage sur l'appareil. Jamais d'URL complète (le jeton Plex y figure).
+    private(set) var events: [String] = []
+    @ObservationIgnored private var watchdog: Task<Void, Never>?
+    @ObservationIgnored private var watchPos: Double = -1
+    @ObservationIgnored private var stuckSince: Date?
     // Écoute en cours (gregoarr) et rapports au serveur.
     @ObservationIgnored private var listenTrack: Track?
     @ObservationIgnored private var listenStart = Date()
@@ -138,10 +144,19 @@ final class Player {
             MainActor.assumeIsolated { self?.configureSession() }
         })
         pathMonitor.pathUpdateHandler = { [weak self] _ in
-            Task { @MainActor in self?.core.networkChanged() }
+            Task { @MainActor in
+                self?.core.networkChanged()
+                self?.log("Réseau changé")
+            }
         }
         pathMonitor.start(queue: .global(qos: .utility))
         setupRemoteCommands()
+        watchdog = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                self?.watch()
+            }
+        }
         prefetch.onReady = { [weak self] uid in self?.prefetched(uid) }
         // La file enregistrée est relue après le premier affichage (RootView → restoreQueue).
     }
@@ -197,6 +212,7 @@ final class Player {
 
     func resume() {
         guard current != nil else { return }
+        log("Lecture demandée (position \(Int(position)) s sur \(Int(duration)) s)")
         guard let item = engine.currentItem else {
             // File restaurée au lancement, ou fin de file : on recharge le titre.
             load(index, autoplay: true, at: pendingSeek)
@@ -405,6 +421,7 @@ final class Player {
         finishListen()
         index = i
         let track = queue[i]
+        log("Chargement : \(track.title) (début \(Int(start)) s, lecture \(autoplay ? "auto" : "non"))")
         loadToken += 1
         let token = loadToken
         preloadToken += 1
@@ -434,6 +451,7 @@ final class Player {
 
     private func makeItem(_ t: Track) async throws -> TrackItem {
         if let file = prefetch.localURL(t) {
+            log("Fichier préchargé : \(file.pathExtension)")
             // MP3 converti par Plex : sans en-tête Xing, la durée estimée est fausse (~20 %) et
             // le positionnement aussi ; le mode précis analyse le fichier (local, donc rapide).
             let item = TrackItem(asset: AVURLAsset(url: file, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]))
@@ -446,6 +464,7 @@ final class Player {
         }
         let s = try await core.stream(track: t)
         guard let url = URL(string: s.url) else { throw CoreError.Failure(message: "Adresse de flux invalide.") }
+        log("Flux \(s.transcoded ? "converti" : "direct") : \(url.host ?? "?")\(url.path.hasSuffix(".m3u8") ? " (HLS)" : "")")
         var options: [String: Any] = [:]
         if !s.headers.isEmpty {
             // Clé reconnue par AVFoundation : en-têtes HTTP ajoutés à toutes les requêtes du média.
@@ -520,6 +539,7 @@ final class Player {
     }
 
     private func failed(_ message: String) {
+        log("Erreur : \(message)")
         // Réseau perdu mais titre préchargé entre-temps : on reprend depuis l'iPhone, au même endroit.
         if let t = current, prefetch.localURL(t) != nil, (engine.currentItem as? TrackItem)?.local != true {
             load(index, autoplay: true, at: position)
@@ -530,6 +550,7 @@ final class Player {
         if let t = current, !retried.contains(t.uid) {
             retried.insert(t.uid)
             core.networkChanged()
+            log("Nouvelle tentative (adresse du serveur revérifiée)")
             load(index, autoplay: true, at: position)
             return
         }
@@ -590,7 +611,11 @@ final class Player {
     }
 
     private func reachedEnd() {
+        log("Fin de la file")
         engine.pause()
+        // Plus d'élément fini dans le lecteur : « lecture » rechargera le titre au début.
+        engine.removeAllItems()
+        preloaded = nil
         isPlaying = false
         deactivateSession()
         finishListen()
@@ -643,6 +668,7 @@ final class Player {
 
     private func statusChanged() {
         let st = engine.timeControlStatus
+        log("État : \(statusName)")
         isPlaying = st != .paused
         isBuffering = st == .waitingToPlayAtSpecifiedRate
         if st == .playing { errors = 0 }
@@ -671,6 +697,7 @@ final class Player {
     }
 
     private func itemStatus(_ item: TrackItem) {
+        if item.status == .failed { log("Élément en échec : \(item.error?.localizedDescription ?? "?")") }
         switch item.status {
         case .readyToPlay:
             guard item === engine.currentItem else { return }
@@ -697,6 +724,7 @@ final class Player {
     }
 
     private func didFinish(_ item: TrackItem?) {
+        log("Fin du titre (répétition : \(repeatMode), suivant prêt : \(preloaded != nil ? "oui" : "non"))")
         // Un titre préchargé prend le relais tout seul (voir itemChanged).
         guard let item, preloaded == nil, item.uid == current?.uid,
               engine.currentItem == nil || engine.currentItem === item else { return }
@@ -717,7 +745,55 @@ final class Player {
         }
     }
 
+    func log(_ text: String) {
+        let f = Date.FormatStyle().hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).second(.twoDigits)
+        events.append("\(Date().formatted(f))  \(text)")
+        if events.count > 300 { events.removeFirst(events.count - 300) }
+    }
+
+    /// Surveillance (chaque seconde) : un flux qui reste bloqué dans les dernières secondes du
+    /// titre sans jamais annoncer sa fin (vu avec le HLS de Plex) compte comme terminé.
+    private func watch() {
+        guard let item = engine.currentItem as? TrackItem, engine.rate > 0 else {
+            stuckSince = nil
+            return
+        }
+        let pos = seconds(engine.currentTime())
+        defer { watchPos = pos }
+        if pos > watchPos + 0.2 {
+            stuckSince = nil
+            return
+        }
+        guard duration > 10, pos >= duration - 8 else {
+            stuckSince = nil
+            return
+        }
+        guard let since = stuckSince else {
+            stuckSince = Date()
+            log("Bloqué près de la fin (\(Int(pos)) s sur \(Int(duration)) s), état \(statusName)")
+            return
+        }
+        guard Date().timeIntervalSince(since) >= 3 else { return }
+        stuckSince = nil
+        log("Fin forcée : le flux n'a pas annoncé sa fin")
+        if let p = preloaded, p !== item, engine.items().contains(where: { $0 === p }) {
+            engine.advanceToNextItem()
+            engine.play()
+        } else {
+            didFinish(item)
+        }
+    }
+
+    private var statusName: String {
+        switch engine.timeControlStatus {
+        case .playing: "lecture"
+        case .paused: "pause"
+        default: "attente (\(engine.reasonForWaitingToPlay?.rawValue ?? "?"))"
+        }
+    }
+
     private func failedToEnd(_ item: TrackItem?, _ message: String?) {
+        log("Lecture interrompue avant la fin : \(message ?? "?")")
         guard let item, item === engine.currentItem else { return }
         failed(message ?? "lecture interrompue")
     }
