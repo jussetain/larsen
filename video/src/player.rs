@@ -240,6 +240,8 @@ impl MpvIpc {
             if let Some(dir) = p.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
+            // Sockets d'une instance tuée sans pouvoir les effacer.
+            transport::sweep(&opts.config_dir, std::process::id());
             let _ = std::fs::remove_file(p);
         }
         let (mut child, output) = process::spawn(exe, &opts).map_err(|e| format!("Lancement de mpv impossible : {e}"))?;

@@ -249,10 +249,55 @@ impl Output {
 pub fn spawn(exe: &Path, o: &Options) -> std::io::Result<(Child, Output)> {
     let _ = std::fs::create_dir_all(o.config_dir.join("mpv"));
     let mut child = base(exe).args(args(o)).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    #[cfg(windows)]
+    job::adopt(&child);
     let out = Output::default();
     out.follow(child.stdout.take());
     out.follow(child.stderr.take());
     Ok((child, out))
+}
+
+/// Objet Job Windows commun à tous les mpv lancés, avec `KILL_ON_JOB_CLOSE`. Le système le
+/// ferme quand Larsen meurt, même tué par le gestionnaire des tâches : mpv meurt avec lui, ainsi
+/// que les processus qu'il a lancés (le mpv réel derrière un relais). Un échec ne bloque pas la
+/// lecture : seul ce filet manque.
+#[cfg(windows)]
+mod job {
+    use std::sync::OnceLock;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+
+    /// Handle du Job (0 : création impossible). Jamais fermé : c'est la mort de Larsen qui le ferme.
+    static JOB: OnceLock<usize> = OnceLock::new();
+
+    fn handle() -> Option<usize> {
+        let h = *JOB.get_or_init(|| unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return 0;
+            }
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let size = std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
+            if SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info as *const _ as *const core::ffi::c_void, size) == 0 {
+                CloseHandle(job);
+                return 0;
+            }
+            job as usize
+        });
+        (h != 0).then_some(h)
+    }
+
+    /// Place mpv dans le Job, juste après son lancement.
+    pub fn adopt(child: &tokio::process::Child) {
+        let (Some(job), Some(process)) = (handle(), child.raw_handle()) else { return };
+        unsafe {
+            AssignProcessToJobObject(job as _, process as _);
+        }
+    }
 }
 
 /// mpv est-il déjà sorti ? Rend alors le message d'erreur : « mpv s'est arrêté au lancement : … ».

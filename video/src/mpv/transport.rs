@@ -20,13 +20,36 @@ pub type BoxStream = Box<dyn Stream>;
 pub const CONNECT_WAIT: Duration = Duration::from_secs(5);
 const RETRY_EVERY: Duration = Duration::from_millis(100);
 
+/// Longueur maximale gardée pour un chemin de socket Unix : 104 octets sous macOS (108 sous
+/// Linux), zéro final compris.
+const SOCKET_MAX: usize = 100;
+
 /// Adresse IPC d'une instance : `\\.\pipe\larsen-mpv-<pid>-<aléa>` sous Windows, un socket
-/// dans `dir` (dossier de l'application) ailleurs. L'aléa rend le nom imprévisible.
+/// dans `dir` (dossier de l'application) ailleurs. L'aléa rend le nom imprévisible. Si le
+/// chemin dépasse la limite des sockets (nom d'utilisateur long sous macOS), le socket va dans
+/// le dossier temporaire, propre à l'utilisateur sous macOS.
 pub fn ipc_path(dir: &Path, pid: u32, nonce: u64) -> String {
     if cfg!(windows) {
-        format!(r"\\.\pipe\larsen-mpv-{pid}-{nonce:016x}")
-    } else {
-        dir.join(format!("mpv-{pid}-{nonce:016x}.sock")).to_string_lossy().into_owned()
+        return format!(r"\\.\pipe\larsen-mpv-{pid}-{nonce:016x}");
+    }
+    let name = format!("mpv-{pid}-{nonce:016x}.sock");
+    let p = dir.join(&name);
+    let p = if p.as_os_str().len() <= SOCKET_MAX { p } else { std::env::temp_dir().join(format!("larsen-{name}")) };
+    p.to_string_lossy().into_owned()
+}
+
+/// Efface de `dir` les sockets laissés par une instance de Larsen tuée brutalement
+/// (`mpv-<pid>-<aléa>.sock` d'un autre processus que `pid`).
+pub fn sweep(dir: &Path, pid: u32) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mine = format!("mpv-{pid}-");
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let stale = name.starts_with("mpv-") && name.ends_with(".sock") && !name.starts_with(&mine);
+        if stale && e.file_type().map(|t| !t.is_dir()).unwrap_or(false) {
+            let _ = std::fs::remove_file(e.path());
+        }
     }
 }
 
@@ -89,6 +112,30 @@ mod tests {
             assert_eq!(p, "/tmp/larsen/mpv-4242-0000000000000abc.sock");
         }
         assert_ne!(nonce(), nonce());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn long_socket_path_falls_back_to_temp() {
+        let long = Path::new("/Users").join("u".repeat(60)).join("Library/Application Support/larsen");
+        let p = ipc_path(&long, 4242, 0xabc);
+        assert!(p.len() <= SOCKET_MAX && p.ends_with("larsen-mpv-4242-0000000000000abc.sock"), "{p}");
+        assert!(p.starts_with(&*std::env::temp_dir().to_string_lossy()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sweep_removes_only_stale_sockets() {
+        let dir = std::env::temp_dir().join(format!("larsen-video-sweep-{:x}", nonce()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["mpv-1-00ab.sock", "mpv-7-00cd.sock", "mpv.conf", "autre.sock"] {
+            std::fs::write(dir.join(f), b"").unwrap();
+        }
+        sweep(&dir, 7);
+        let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["autre.sock", "mpv-7-00cd.sock", "mpv.conf"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
