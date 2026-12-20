@@ -1,0 +1,8 @@
+{"total":2,"items":[
+ {"type":"movie","id":12,"tmdbId":438631,"title":"Dune","originalTitle":"Dune: Part One","year":2021,"overview":"Sur Arrakis, planète des sables.","runtimeMin":155,
+  "poster":"/gregoarr/api/player/v1/images/AQMAAwAAAACE0vqm3xk/w500/d5NXSklXo0qyIYkgV94XAgMIckC.jpg",
+  "backdrop":"/gregoarr/api/player/v1/images/AQMAAwAAAACE0vqm3xk/w1280/jYEW5xZkZk2WTrdbMGAPFuBqbDc.jpg",
+  "available":true,"addedAt":"2026-12-01T20:15:00Z",
+  "media":{"container":"matroska","durationMs":9321000,"height":2160,"videoCodec":"hevc","hdr":"dv+hdr10","audio":["fr","en"],"subtitles":["fr","en"]}},
+ {"type":"movie","id":7,"title":"Le Samouraï","year":1967,"available":true,"addedAt":"2026-11-02T08:00:00Z"}
+]}

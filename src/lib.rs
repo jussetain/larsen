@@ -4,7 +4,7 @@
 //!
 //! Propre au bureau (`#[cfg(desktop)]`) : zone de notification, SMTC, mini-lecteur
 //! (desktop.rs), mises à jour intégrées (update.rs), instance unique, lancement au démarrage
-//! et raccourcis globaux (system.rs). Sur mobile, mobile.rs et update_mobile.rs fournissent
+//! et raccourcis globaux (system.rs), vidéo (video.rs). Sur mobile, mobile.rs et update_mobile.rs fournissent
 //! les mêmes commandes (erreur claire, ou relais vers le lecteur natif), et native_audio.rs
 //! construit côté Rust les URL de flux (jeton compris) passées au plugin native-audio.
 
@@ -31,6 +31,8 @@ mod update;
 #[cfg(mobile)]
 #[path = "update_mobile.rs"]
 mod update;
+#[cfg(desktop)]
+mod video;
 
 use plex::{Config, ServerInfo};
 use serde::Serialize;
@@ -285,6 +287,8 @@ pub fn run() {
             app.manage(state);
             app.manage(index::Index::default());
             app.manage(update::Pending::default());
+            #[cfg(desktop)]
+            app.manage(video::Video::new());
             let listens = listens::Listens::new(app.path().app_config_dir()?, http_l.clone());
             app.manage(reco::Reco::new(app.path().app_config_dir()?, http_l.clone(), &listens));
             // Recherche hors bibliothèque (Service musical branché + interrupteur) : voir acquire/mod.rs.
@@ -374,7 +378,11 @@ pub fn run() {
             update::update_check,
             update::update_install,
             jam::jam_take_link,
-            jam::jam_identity
+            jam::jam_identity,
+            #[cfg(desktop)]
+            video::video_status,
+            #[cfg(desktop)]
+            video::video_get
         ])
         .run(tauri::generate_context!())
         .expect("erreur au lancement de Larsen");

@@ -21,6 +21,7 @@
   <link rel="stylesheet" href="jam.css">
   <link rel="stylesheet" href="reco.css">
   <link rel="stylesheet" href="acquire.css">
+  <link rel="stylesheet" href="video.css">
   <link rel="stylesheet" href="responsive.css">
   <link rel="stylesheet" href="mobile.css">
   <script src="prefs.js"></script>
@@ -40,6 +41,9 @@
     <a class="nav-item" data-go="recent" data-tip="Récemment ajoutés"><span data-i="added"></span></a>
     <a class="nav-item" data-go="playlists" data-tip="Playlists"><span data-i="playlist"></span></a>
     <a class="nav-item" data-go="liked" data-tip="Titres aimés"><span data-i="heart"></span></a>
+    <!-- Vidéo (video.js) : révélés seulement si un serveur vidéo répond -->
+    <a class="nav-item" data-go="movies" data-tip="Films" hidden><span data-i="film"></span></a>
+    <a class="nav-item" data-go="shows" data-tip="Séries" hidden><span data-i="tv"></span></a>
     <div class="rail-sp" data-tauri-drag-region></div>
     <button class="server" data-act="server-menu" data-tip="Serveur et réglages">
       <span class="dot"></span><span class="server-name" id="serverName">—</span>
@@ -162,6 +166,7 @@
   <script src="multi.js"></script>
   <script src="subsonic.js"></script>
   <script src="sources.js"></script>
+  <script src="video.js"></script>
   <script src="discover.js"></script>
   <script src="library.js"></script>
   <script src="nowplaying.js"></script>

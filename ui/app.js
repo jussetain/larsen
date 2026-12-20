@@ -53,6 +53,8 @@ const I = {
   logout: stroke('<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l-4-4 4-4M6 12h10"/>'),
   server: stroke('<rect x="4" y="4" width="16" height="7" rx="2"/><rect x="4" y="13" width="16" height="7" rx="2"/><path d="M8 7.5h.01M8 16.5h.01"/>'),
   clock: stroke('<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>'),
+  film: stroke('<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M8 4.5v15M16 4.5v15M3.5 9.5H8M3.5 14.5H8M16 9.5h4.5M16 14.5h4.5"/>'),
+  tv: stroke('<rect x="3" y="5" width="18" height="12" rx="2.5"/><path d="M8.5 20.5h7M12 17v3.5"/>'),
   sparkle: stroke('<path d="M12 3.5l1.9 5.1 5.1 1.9-5.1 1.9L12 17.5l-1.9-5.1L5 10.5l5.1-1.9z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/>'),
   logo: `<svg viewBox="0 0 32 32" fill="none"><defs><linearGradient id="lg" x1="0" y1="0" x2="32" y2="32"><stop stop-color="#8f7bff"/><stop offset="1" stop-color="#ff6aa0"/></linearGradient></defs><rect width="32" height="32" rx="9" fill="url(#lg)"/><path d="M6.5 16c1.6 0 1.9-5.5 3.9-5.5S12.6 21.5 15 21.5s2.4-11 4.6-11 2.2 5.5 3.8 5.5h2.1" stroke="#fff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
 };
@@ -353,7 +355,8 @@ function go(name, arg = null) {
   const cur = H.stack[H.i];
   if (cur && cur.name === name && cur.arg === arg) return;
   if (cur) cur.scroll = main.scrollTop;
-  if (cur && cur.name === 'search' && name === 'search') { H.stack[H.i] = { name, arg }; return render(); }
+  // Recherche (musique : search ; vidéo : vsearch) : la frappe remplace l'entrée au lieu d'empiler.
+  if (cur && cur.name === name && (name === 'search' || name === 'vsearch')) { H.stack[H.i] = { name, arg }; return render(); }
   H.stack = H.stack.slice(0, H.i + 1);
   H.stack.push({ name, arg });
   H.i = H.stack.length - 1;
@@ -369,7 +372,8 @@ async function render() {
   $$('.nav-item').forEach((n) => n.classList.toggle('active', n.dataset.go === entry.name));
   $('#backBtn').disabled = H.i <= 0;
   $('#fwdBtn').disabled = H.i >= H.stack.length - 1;
-  if (entry.name !== 'search') $('#search').value = '';
+  if (entry.name !== 'search' && entry.name !== 'vsearch') $('#search').value = '';
+  window.OndeVideo?.onRender(entry.name); // vues vidéo (video.js) : sélecteur de bibliothèque masqué, recherche vidéo
   const spin = setTimeout(() => { if (seq === renderSeq) main.innerHTML = '<div class="loading"><div class="spinner"></div></div>'; }, 180);
   LISTS.clear();
   // Serveur de la page : celui de l'élément affiché, sinon le serveur parcouru (api() s'y adresse par défaut).
@@ -1043,7 +1047,8 @@ let searchTimer;
 $('#search').addEventListener('input', (e) => {
   clearTimeout(searchTimer);
   const q = e.target.value.trim();
-  searchTimer = setTimeout(() => { if (q) go('search', q); }, 260);
+  // Sur une vue vidéo (video.js), le champ cherche dans les films et les séries.
+  searchTimer = setTimeout(() => { if (q) go(window.OndeVideo?.isView(H.stack[H.i]?.name) ? 'vsearch' : 'search', q); }, 260);
 });
 $('#search').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.target.value = ''; e.target.blur(); } });
 
@@ -1202,6 +1207,8 @@ async function startApp() {
   auth.classList.add('hidden');
   $('#serverName').textContent = S.server.name;
   if (!S.sections.length) {
+    // Pas de bibliothèque musicale, mais un serveur vidéo répond (video.js) : on ouvre les films.
+    if (await window.OndeVideo?.ready()) { H.stack = []; H.i = -1; return go('movies'); }
     main.innerHTML = emptyState('Aucune bibliothèque musicale', 'Ce serveur Plex n’a pas de bibliothèque de type Musique.');
     return;
   }

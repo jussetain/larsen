@@ -24,6 +24,27 @@ pub struct Config {
     pub plex_off: bool,
     /// Source ouverte au démarrage : "" (Plex, ou la première source), ou un identifiant « ss-… ».
     pub default_source: String,
+    /// Vidéo (films, séries, animés) : serveur gregoarr et lecture par mpv (voir video.rs).
+    pub video: VideoCfg,
+}
+
+/// Réglages de la vidéo. Défini ici, avec la configuration, car celle-ci est commune au bureau
+/// et au mobile alors que video.rs n'existe que sur le bureau.
+#[derive(Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VideoCfg {
+    /// Source Subsonic (« ss-… ») dont le serveur gregoarr sert la vidéo ; vide : la première qui répond.
+    pub source: String,
+    /// Films et séries masqués.
+    pub off: bool,
+    /// Chemin de mpv ; vide : `mpv` du PATH.
+    pub mpv_path: String,
+    /// Passthrough audio (S/PDIF, HDMI) : le son part tel quel vers l'ampli.
+    pub passthrough: bool,
+    /// Langues audio préférées (« fr,en »).
+    pub alang: String,
+    /// Langues de sous-titres préférées.
+    pub slang: String,
 }
 
 #[derive(Default, Clone, Serialize, Deserialize)]

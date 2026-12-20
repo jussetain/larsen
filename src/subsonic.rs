@@ -370,6 +370,34 @@ pub async fn conn(app: &App, id: &str) -> Result<Conn, String> {
     Ok(Conn::new(&s.id, &s.url, &s.username, &secret, s.auth == "apikey"))
 }
 
+/// Sources actives dont le ping a annoncé ce type de serveur (« gregoarr »…) : (identifiant, nom).
+#[cfg_attr(mobile, allow(dead_code))]
+pub(crate) fn of_type(app: &App, server_type: &str) -> Vec<(String, String)> {
+    let st = statuses().lock().unwrap();
+    app.snapshot()
+        .sources
+        .into_iter()
+        .filter(|s| s.enabled && st.get(&s.id).is_some_and(|x| x.server_type.eq_ignore_ascii_case(server_type)))
+        .map(|s| (s.id, s.name))
+        .collect()
+}
+
+/// (adresse, secret) d'une source active, seulement si son type de serveur, connu par le ping,
+/// est `server_type`. C'est le garde-fou de la vidéo (video.rs) : le secret part en clair dans
+/// un en-tête « Bearer », il ne doit donc jamais être rendu pour un autre serveur que celui attendu.
+#[cfg_attr(mobile, allow(dead_code))]
+pub(crate) async fn access(app: &App, id: &str, server_type: &str) -> Result<(String, String), String> {
+    let s = find(app, id).ok_or("Source Subsonic inconnue.")?;
+    if !s.enabled {
+        return Err(format!("La source « {} » est désactivée.", s.name));
+    }
+    let known = statuses().lock().unwrap().get(id).is_some_and(|x| x.server_type.eq_ignore_ascii_case(server_type));
+    if !known {
+        return Err(format!("La source « {} » n'est pas un serveur {server_type}.", s.name));
+    }
+    Ok((s.url.clone(), secret_get(&s.id).await?))
+}
+
 /// Requête JSON vers une source (avec suivi de l'état en ligne / hors ligne).
 pub async fn get(app: &App, id: &str, endpoint: &str, params: &[(String, String)]) -> Result<Value, String> {
     let c = conn(app, id).await?;

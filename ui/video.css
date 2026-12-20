@@ -1,0 +1,50 @@
+/* ───────────────────────── Larsen · vidéo (films, séries, animés) ───────────────────────── */
+.nav-item[hidden] { display: none; }
+body.video-view #sectionPick { display: none; }
+
+/* Grilles d'affiches (2:3) */
+.v-grid { grid-template-columns: repeat(auto-fill, minmax(158px, 1fr)); gap: 30px 20px; }
+.v-poster { aspect-ratio: 2 / 3; }
+.v-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.section-title.v-first { margin-top: 0; }
+
+/* Page d'un film ou d'une série : fond, affiche, résumé */
+.v-detail { padding-top: 30px; }
+.v-backdrop { position: absolute; left: 0; right: 0; top: 0; height: 520px; z-index: -1; overflow: hidden; pointer-events: none; -webkit-mask-image: linear-gradient(180deg, #000 10%, transparent 96%); mask-image: linear-gradient(180deg, #000 10%, transparent 96%); }
+.v-backdrop img { width: 100%; height: 100%; object-fit: cover; object-position: center 20%; opacity: 0; transition: opacity 1s; }
+.v-backdrop img.loaded { opacity: .34 !important; }
+.v-head { display: grid; grid-template-columns: 240px minmax(0, 1fr); column-gap: 44px; align-items: end; min-height: 360px; margin-bottom: 34px; }
+.v-poster-lg { width: 240px; border-radius: 16px; box-shadow: 0 50px 90px -34px rgba(0,0,0,.95), 0 0 110px -40px var(--accent-soft); }
+.v-meta { min-width: 0; padding-bottom: 6px; }
+.v-title { font-size: 46px; font-weight: 800; letter-spacing: -.04em; line-height: 1.04; margin: 8px 0 12px; }
+.v-dot { color: var(--faint); }
+.v-overview { margin-top: 22px; max-width: 780px; color: var(--muted); font-size: 14.5px; line-height: 1.65; font-weight: 500; }
+.v-missing { margin-top: 22px; color: var(--faint); font-weight: 700; font-size: 13.5px; }
+.v-detail .hero-actions { margin-top: 22px; }
+
+/* Saisons et épisodes */
+.v-seasons { margin: 6px 0 18px; overflow-x: auto; scrollbar-width: none; }
+.v-seasons .seg { white-space: nowrap; }
+.v-eps { display: flex; flex-direction: column; gap: 4px; max-width: 1100px; }
+.v-ep { display: grid; grid-template-columns: 208px minmax(0, 1fr); column-gap: 20px; align-items: center; padding: 10px; border-radius: 16px; cursor: pointer; transition: background .2s; }
+.v-ep:hover { background: rgba(255,255,255,.05); }
+.v-ep.off { cursor: default; opacity: .42; }
+.v-ep.off:hover { background: none; }
+.v-still { position: relative; aspect-ratio: 16 / 9; border-radius: 11px; overflow: hidden; background: rgba(255,255,255,.05); }
+.v-still > img { width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .5s ease; }
+.v-ep-play { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(0,0,0,.36); opacity: 0; transition: opacity .2s; }
+.v-ep-play svg { width: 30px; height: 30px; filter: drop-shadow(0 4px 12px rgba(0,0,0,.6)); }
+.v-ep:hover .v-ep-play { opacity: 1; }
+.v-ep-main { min-width: 0; }
+.v-ep-t { display: flex; gap: 10px; align-items: baseline; font-weight: var(--fw-item); font-size: 15px; }
+.v-ep-t > span:last-child { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.v-ep-n { color: var(--faint); font-variant-numeric: tabular-nums; flex: none; }
+.v-ep-sub { margin-top: 3px; color: var(--muted); font-size: var(--fs-sub); font-weight: var(--fw-sub); }
+.v-ep-o { margin-top: 7px; color: var(--faint); font-size: 12.5px; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
+@media (max-width: 900px) {
+  .v-head { grid-template-columns: 170px minmax(0, 1fr); column-gap: 26px; min-height: 0; }
+  .v-poster-lg { width: 170px; }
+  .v-title { font-size: 32px; }
+  .v-ep { grid-template-columns: 150px minmax(0, 1fr); }
+}

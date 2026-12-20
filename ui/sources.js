@@ -140,6 +140,7 @@
       <dl class="srv-dl src-dl"><dt>Adresse</dt><dd><code class="sel-text">${esc(s.url)}</code></dd>
         <dt>Connexion</dt><dd>${s.auth === 'apikey' ? `${I.key}Clé d’API` : `${esc(s.username)} · jeton salé`}<span class="set-faint">secret dans le trousseau du système</span></dd>
         ${folders.length > 1 ? `<dt>Dossiers</dt><dd>${folders.map((f) => esc(f.name)).join(' · ')}</dd>` : ''}
+        ${window.OndeVideo?.sourceRow(s.id) || ''}
         ${x.error && st === 'offline' ? `<dt>Erreur</dt><dd class="src-err">${esc(x.error)}</dd>` : ''}
         ${ext.length ? `<dt>Extensions</dt><dd class="set-faint">${ext.map(esc).join(' · ')}</dd>` : ''}</dl>
       <div class="set-actions">${btn(`data-src="test" data-id="${esc(s.id)}"${busy.has(s.id) ? ' disabled' : ''}`, busy.has(s.id) ? 'Test…' : 'Tester', 'clock', 'sm ghost')}
@@ -201,6 +202,7 @@
   async function afterChange() {
     await OndeSub.load(true);
     if (window.OndeMulti?.enabled()) await OndeMulti.load(false);
+    window.OndeVideo?.refresh(true); // une source gregoarr ajoutée ou retirée : films et séries suivent
     paint(); renderSections();
   }
 

@@ -1,0 +1,17 @@
+{"sessionId":"5f2c9a1be07d44c1a9b3e2f0","method":"direct","reasons":[],
+ "stream":{"url":"/gregoarr/api/player/v1/stream/AQEBZXBpc29kZQMpKYCAgIAE8N3KBg7q1Yw3/Dark%20-%20S01E01.mkv","mime":"video/x-matroska","size":2147483648,"expiresAt":"2026-12-21T20:15:00Z"},
+ "media":{"container":"matroska","durationMs":3071000,"bitrate":5594000,
+  "tracks":[
+   {"index":0,"number":1,"type":"video","codec":"h264","codecId":"V_MPEG4/ISO/AVC","profile":"High","level":"4.1","width":1920,"height":1080,"bitDepth":8,"fps":23.976,"default":true,"forced":false,"sdh":false,"codecs":"avc1.640029"},
+   {"index":1,"number":2,"type":"audio","codec":"eac3","codecId":"A_EAC3","channels":6,"language":"de","title":"Deutsch 5.1","default":true,"forced":false,"sdh":false},
+   {"index":2,"number":3,"type":"subtitle","codec":"srt","codecId":"S_TEXT/UTF8","language":"fr","default":false,"forced":false,"sdh":false},
+   {"index":3,"number":4,"type":"subtitle","codec":"pgs","codecId":"S_HDMV/PGS","language":"en","title":"English (SDH)","default":false,"forced":false,"sdh":true}],
+  "chapters":[{"startMs":0,"title":"Générique"},{"startMs":92000}]},
+ "externalSubtitles":[
+  {"url":"/gregoarr/api/player/v1/subtitles/AQIBZXBpc29kZQMpKYCAgIAE8N3KBtb0c2E/sub.fr.srt","codec":"srt","language":"fr","forced":false,"sdh":false},
+  {"url":"/gregoarr/api/player/v1/subtitles/AQIBZXBpc29kZQMpKYCAgIAE8N3KBtb0c2E/sub.en.forced.ass","codec":"ass","language":"en","forced":true,"sdh":false}],
+ "resume":{"positionMs":0},
+ "next":{"type":"episode","id":43,"tmdbId":70523,"title":"Passé et présent","runtimeMin":45,"kind":"series",
+  "poster":"/gregoarr/api/player/v1/images/AQMAAwAAAACE0vqm3xk/w500/apbrbWs8M9lyOpJYU5WXrpFbk1Z.jpg",
+  "still":"/gregoarr/api/player/v1/images/AQMAAwAAAACE0vqm3xk/w500/kq2yRkQyZc0J8eW6NpP7mJcvYtZ.jpg",
+  "show":{"id":4,"title":"Dark"},"season":1,"episode":3,"airDate":"2017-12-01","available":true,"addedAt":"2026-10-11T19:02:11Z"}}

@@ -4,12 +4,13 @@ version = "0.4.10"
 description = "Larsen — un lecteur de musique Plex, beau et rapide"
 edition = "2021"
 
-# Espace de travail : l'application de bureau (ce paquet, Tauri) et le cœur partagé de l'app
-# iOS native (core/, crate `larsen-core`, sans Tauri, exposé à Swift par UniFFI).
+# Espace de travail : l'application de bureau (ce paquet, Tauri), le cœur partagé de l'app
+# iOS native (core/, crate `larsen-core`, sans Tauri, exposé à Swift par UniFFI), l'index local
+# (index/) et la vidéo (video/, crate `larsen-video`, sans Tauri).
 # `cargo build` à la racine ne compile que le bureau ; `cargo test --workspace` teste les deux.
 # Le plugin Tauri native-audio (iOS de l'ancienne app WebView) reste hors de l'espace de travail.
 [workspace]
-members = [".", "core", "index"]
+members = [".", "core", "index", "video"]
 exclude = ["plugins/native-audio"]
 resolver = "2"
 
@@ -57,6 +58,8 @@ tauri-plugin-updater = "2"
 tauri-plugin-autostart = "2"
 tauri-plugin-global-shortcut = "2"
 discord-rich-presence = "1"
+# Vidéo : client de l'API lecteur de gregoarr et pilotage de mpv (src/video.rs)
+larsen-video = { path = "video" }
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 
 [target.'cfg(windows)'.dependencies]
