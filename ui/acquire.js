@@ -182,6 +182,13 @@
     const now = Date.now();
     const ready = new Map(); // demande → titres trouvés à ce tour
     const due = [...FIND.values()].sort((a, b) => a.last - b.last).slice(0, FIND_PER_ROUND);
+    // Le fournisseur ne connaît l'emplacement Plex d'un titre que quelques minutes après l'import, quand
+    // la demande n'est plus suivie par la file : on la relit tant qu'un titre cherché n'a pas d'emplacement.
+    for (const rid of new Set(due.map((f) => f.rid))) {
+      const tracks = REQ.get(rid)?.tracks || [];
+      if (!due.some((f) => f.rid === rid && !tracks.find((x) => x.id === f.tid)?.location)) continue;
+      try { applyDetail(await invoke('acquire_album', { id: rid })); } catch { /* service injoignable : recherche par artiste et titre */ }
+    }
     for (const f of due) {
       const r = REQ.get(f.rid), t = r?.tracks?.find((x) => x.id === f.tid);
       const k = findKey(f.rid, f.tid);

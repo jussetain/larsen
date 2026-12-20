@@ -834,7 +834,9 @@
       (isSubSrv(S.home) ? OndeSub.playlists(S.home) : api('/playlists?playlistType=audio', { ttl: MIN, srv: S.home }).then(items)).catch(() => []),
       browsingSub() && S.browse !== S.home ? OndeSub.playlists(S.browse).catch(() => []) : [],
     ]).then((a) => a.flat());
-    if (window.OndeMulti?.active()) {
+    // La recherche suit la bibliothèque choisie dans le sélecteur : « Toutes les bibliothèques »
+    // → toutes celles cochées ; sinon la bibliothèque affichée, et elle seule.
+    if (window.OndeMulti?.merged()) {
       const pls = await plsP;
       const fin = (m) => finishSearch(q, limit, m, pls);
       return fin(await OndeMulti.search(q, limit, (m) => onPartial?.(fin(m))));
@@ -845,7 +847,8 @@
       return finishSearch(q, limit, r, pls);
     }
     const [mc, pls] = await Promise.all([
-      api(`/hubs/search?query=${enc(q)}&limit=${limit}&sectionId=${sid()}`, { ttl: MIN }),
+      // Serveur de la bibliothèque choisie, même si la page ouverte vient d'un autre serveur (S.view).
+      api(`/hubs/search?query=${enc(q)}&limit=${limit}&sectionId=${sid()}`, { ttl: MIN, srv: S.browse || S.home }),
       plsP,
     ]);
     const hubs = mc.Hub || [];
@@ -1011,8 +1014,8 @@
       return { html: `<div class="page lib-page"><div class="page-head"><h1 class="page-title">Recherche</h1></div>
         ${list.length ? `<h2 class="section-title" style="margin-top:0">Recherches récentes</h2><div class="chips">${list.map((x) => `<span class="chip" data-act="lib-search" data-q="${esc(x)}">${esc(x)}</span>`).join('')}</div>` : emptyState('Recherche', 'Tape un artiste, un album ou un titre.')}</div>` };
     }
-    if (!window.OndeMulti?.active()) return { html: searchPage(q, await searchAll(q, 24)) };
-    // Bibliothèque commune : la page s'affiche dès les premiers résultats, puis se complète.
+    if (!window.OndeMulti?.merged()) return { html: searchPage(q, await searchAll(q, 24)) };
+    // Toutes les bibliothèques : la page s'affiche dès les premiers résultats, puis se complète.
     let first, update = null;
     const firstP = new Promise((res) => { first = res; });
     const done = searchAll(q, 24, (r) => { first(r); update?.(r); });
@@ -1034,7 +1037,7 @@
       return r.pending ? `<div class="page lib-page"><div class="page-head"><div><div class="kicker">Recherche</div><h1 class="page-title">« ${esc(q)} »</h1></div></div>${busy}</div>`
         : `<div class="page">${emptyState('Aucun résultat', `Rien trouvé pour « ${q} ».`)}</div>`;
     }
-    let html = `<div class="page lib-page"><div class="page-head"><div><div class="kicker">Recherche${window.OndeMulti?.active() ? ` · ${OndeMulti.libCount()} bibliothèques` : ''}</div><h1 class="page-title">« ${esc(q)} »</h1></div>${busy}</div>`;
+    let html = `<div class="page lib-page"><div class="page-head"><div><div class="kicker">Recherche${window.OndeMulti?.merged() ? ` · ${plural(OndeMulti.libCount(), 'bibliothèque')}` : ''}</div><h1 class="page-title">« ${esc(q)} »</h1></div>${busy}</div>`;
     const b = r.best;
     if (b) {
       const bm = pickSource(b.m);
