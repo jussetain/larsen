@@ -46,7 +46,7 @@
   function load(refresh = false) {
     if (loading) return loading;
     loading = invoke('sources_list', { refresh }).then((r) => { absorb(r); loadedAt = Date.now(); }).catch(() => {})
-      .finally(() => { loading = null; window.renderSections?.(); window.OndeSources?.paint(); });
+      .finally(() => { loading = null; window.renderSections?.(); window.OndeSources?.paint(); window.OndeVideo?.refresh(refresh); }); // vidéo : le type de serveur vient d'être relu
     return loading;
   }
   // Démarrage : on n'attend pas plus d'1,5 s une source lente (l'état arrive ensuite).

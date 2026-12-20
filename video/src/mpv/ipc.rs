@@ -14,18 +14,67 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
 /// Délai de réponse à une commande.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Délai d'une commande asynchrone (mpv va chercher quelque chose sur le réseau).
+const ASYNC_TIMEOUT: Duration = Duration::from_secs(30);
 pub const CLOSED: &str = "mpv est fermé";
+/// Taille maximale d'une ligne lue : au-delà, la ligne est jetée (la mémoire reste bornée même
+/// si ce qui répond n'est pas mpv).
+pub const MAX_LINE: usize = 4 * 1024 * 1024;
 
 /// Ligne d'une commande, terminée par un saut de ligne.
 pub fn encode(request_id: u64, args: &[Value]) -> Vec<u8> {
-    let mut line = serde_json::to_vec(&json!({ "command": args, "request_id": request_id })).unwrap_or_default();
+    encode_with(request_id, args, false)
+}
+
+/// `asynchronous` : mpv exécute la commande sans bloquer les suivantes (`"async": true`) ; sa
+/// réponse arrive quand elle est finie.
+pub fn encode_with(request_id: u64, args: &[Value], asynchronous: bool) -> Vec<u8> {
+    let mut msg = json!({ "command": args, "request_id": request_id });
+    if asynchronous {
+        msg["async"] = json!(true);
+    }
+    let mut line = serde_json::to_vec(&msg).unwrap_or_default();
     line.push(b'\n');
     line
+}
+
+/// Lit une ligne (sans son saut de ligne) dans `buf`, vidé d'abord. `Ok(false)` : fin du flux.
+/// Une ligne de plus de `max` octets est lue jusqu'au bout mais rendue vide.
+pub async fn read_line<R: AsyncBufRead + Unpin>(rd: &mut R, buf: &mut Vec<u8>, max: usize) -> std::io::Result<bool> {
+    buf.clear();
+    let (mut any, mut too_long) = (false, false);
+    loop {
+        let chunk = rd.fill_buf().await?;
+        if chunk.is_empty() {
+            // Fin du flux : une dernière ligne sans saut de ligne compte.
+            if too_long {
+                buf.clear();
+            }
+            return Ok(any);
+        }
+        any = true;
+        let (take, done) = match chunk.iter().position(|b| *b == b'\n') {
+            Some(i) => (i, true),
+            None => (chunk.len(), false),
+        };
+        if !too_long {
+            if buf.len() + take > max {
+                too_long = true;
+                buf.clear();
+            } else {
+                buf.extend_from_slice(&chunk[..take]);
+            }
+        }
+        rd.consume(take + usize::from(done));
+        if done {
+            return Ok(true);
+        }
+    }
 }
 
 /// Message reçu de mpv.
@@ -131,10 +180,9 @@ impl Ipc {
             let mut rd = BufReader::new(rd);
             let mut buf = Vec::new();
             loop {
-                buf.clear();
-                match rd.read_until(b'\n', &mut buf).await {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {}
+                match read_line(&mut rd, &mut buf, MAX_LINE).await {
+                    Ok(true) => {}
+                    Ok(false) | Err(_) => break,
                 }
                 match decode(&String::from_utf8_lossy(&buf)) {
                     Some(Incoming::Reply { request_id, result }) => {
@@ -157,12 +205,28 @@ impl Ipc {
 
     /// Envoie une commande et attend sa réponse (donnée de mpv, ou son erreur).
     pub async fn command(&self, args: Vec<Value>) -> Result<Value, String> {
+        self.run(args, false, REPLY_TIMEOUT).await
+    }
+
+    /// Commande asynchrone pour mpv (`"async": true`) : elle ne retient pas les suivantes
+    /// pendant qu'il travaille (sous-titres à aller chercher…). Sa réponse est attendue plus longtemps.
+    pub async fn command_async(&self, args: Vec<Value>) -> Result<Value, String> {
+        self.run(args, true, ASYNC_TIMEOUT).await
+    }
+
+    /// Envoie une commande sans attendre sa réponse (sortie de l'application). `false` si la
+    /// connexion est déjà fermée.
+    pub fn post(&self, args: Vec<Value>) -> bool {
+        !self.pending.is_closed() && self.out.send(encode(0, &args)).is_ok()
+    }
+
+    async fn run(&self, args: Vec<Value>, asynchronous: bool, wait: Duration) -> Result<Value, String> {
         let (id, rx) = self.pending.register().ok_or(CLOSED)?;
-        if self.out.send(encode(id, &args)).is_err() {
+        if self.out.send(encode_with(id, &args, asynchronous)).is_err() {
             self.pending.forget(id);
             return Err(CLOSED.into());
         }
-        match tokio::time::timeout(REPLY_TIMEOUT, rx).await {
+        match tokio::time::timeout(wait, rx).await {
             Ok(Ok(res)) => res,
             Ok(Err(_)) => Err(CLOSED.into()),
             Err(_) => {
@@ -191,6 +255,32 @@ mod tests {
         // Un saut de ligne dans un argument reste échappé : toujours une seule ligne.
         let line = encode(1, &[json!("loadfile"), json!("a\nb")]);
         assert_eq!(line.iter().filter(|b| **b == b'\n').count(), 1);
+    }
+
+    #[test]
+    fn async_flag() {
+        let v: Value = serde_json::from_slice(&encode_with(3, &[json!("sub-add"), json!("u")], true)).unwrap();
+        assert_eq!(v, json!({ "command": ["sub-add", "u"], "request_id": 3, "async": true }));
+        let v: Value = serde_json::from_slice(&encode_with(3, &[json!("quit")], false)).unwrap();
+        assert!(v.get("async").is_none());
+    }
+
+    #[tokio::test]
+    async fn lines_are_bounded() {
+        let big = "x".repeat(5000);
+        let data = format!("un\n{big}\ndeux\r\n\nfin");
+        let mut rd = BufReader::with_capacity(64, data.as_bytes());
+        let mut buf = Vec::new();
+        let mut got = Vec::new();
+        while read_line(&mut rd, &mut buf, 1000).await.unwrap() {
+            got.push(String::from_utf8_lossy(&buf).into_owned());
+        }
+        // La ligne trop longue est jetée (vide), les suivantes sont lues normalement.
+        assert_eq!(got, ["un", "", "deux\r", "", "fin"]);
+        // Une ligne exactement à la limite passe.
+        let mut rd = BufReader::new("abcd\n".as_bytes());
+        assert!(read_line(&mut rd, &mut buf, 4).await.unwrap());
+        assert_eq!(buf, b"abcd");
     }
 
     #[test]

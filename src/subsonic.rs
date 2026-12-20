@@ -528,11 +528,19 @@ pub async fn sources_list(refresh: bool, app: State<'_, App>) -> Result<Sources,
     let jobs = c.sources.iter().filter(|s| s.enabled && stale(&s.id)).map(|s| {
         let app = &app;
         async move {
-            let st = match conn(app, &s.id).await {
+            let mut st = match conn(app, &s.id).await {
                 Ok(cn) => probe(&app.http, &cn).await,
                 Err(e) => Status { status: "offline".into(), error: e, local: is_local(&s.url), checked: Some(Instant::now()), ..Default::default() },
             };
-            statuses().lock().unwrap().insert(s.id.clone(), st);
+            let mut all = statuses().lock().unwrap();
+            // Un ping raté ne fait pas oublier le type de serveur déjà connu (la vidéo en dépend) :
+            // il reste jusqu'à ce que la source soit modifiée ou retirée.
+            if st.status != "online" && st.server_type.is_empty() {
+                if let Some(old) = all.get(&s.id) {
+                    st.server_type = old.server_type.clone();
+                }
+            }
+            all.insert(s.id.clone(), st);
         }
     });
     join_all(jobs).await;

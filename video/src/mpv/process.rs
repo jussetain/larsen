@@ -3,9 +3,16 @@
 //! L'URL de flux (qui contient un jeton) n'est JAMAIS un argument : la ligne de commande d'un
 //! processus est lisible par les autres. mpv démarre au repos (`--idle=yes`) et reçoit l'URL
 //! par l'IPC (`loadfile`). Aucun journal non plus (`--log-file` interdit).
+//!
+//! Configuration : mpv ne lit que `<dossier de Larsen>/mpv` (`--config-dir`). La configuration
+//! personnelle de l'utilisateur (`~/.config/mpv`, `%APPDATA%\mpv`) reste donc ignorée, et un
+//! `mpv.conf` propre à Larsen peut être posé dans ce dossier.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncRead, BufReader};
 use tokio::process::{Child, Command};
 
 /// Où mpv affiche l'image. Aujourd'hui : sa propre fenêtre. Une fenêtre intégrée à Larsen
@@ -15,6 +22,8 @@ pub enum Surface {
     /// Fenêtre de mpv, avec ses commandes à l'écran (OSC).
     #[default]
     Window,
+    /// Ni fenêtre, ni image, ni son : pour les essais contre un vrai mpv sur une machine sans écran.
+    Hidden,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -47,22 +56,26 @@ fn langs(s: &str) -> String {
 /// Arguments de lancement. Aucune URL, aucun fichier à lire, aucun journal.
 pub fn args(o: &Options) -> Vec<String> {
     let mut a: Vec<String> = vec![
-        "--no-config".into(),
+        // Dossier isolé (voir l'en-tête). Pas de `--no-config` : il annulerait `--config-dir`.
         format!("--config-dir={}", o.config_dir.join("mpv").display()),
         "--idle=yes".into(),
-        "--force-window=immediate".into(),
         "--osc=yes".into(),
         "--ytdl=no".into(),
         "--resume-playback=no".into(),
         "--save-position-on-quit=no".into(),
-        "--vo=gpu-next".into(),
         "--hwdec=auto-safe".into(),
         "--target-colorspace-hint=yes".into(),
         "--sub-auto=no".into(),
-        "--really-quiet".into(),
+        // Les touches multimédia sont gérées par Larsen (SMTC), pas par mpv.
+        "--input-media-keys=no".into(),
+        // Seules les erreurs fatales sont écrites sur la sortie : c'est ce qui explique un arrêt
+        // au lancement (option inconnue d'une vieille version). `--really-quiet` les masquerait.
+        // À ce niveau, mpv n'écrit rien sur la lecture elle-même (ni URL ni nom de fichier).
+        "--msg-level=all=fatal".into(),
     ];
     match o.surface {
-        Surface::Window => {}
+        Surface::Window => a.extend(["--force-window=immediate".to_string(), "--vo=gpu-next".to_string()]),
+        Surface::Hidden => a.extend(["--force-window=no".to_string(), "--vo=null".to_string(), "--ao=null".to_string()]),
     }
     if o.passthrough {
         a.push(format!("--audio-spdif={SPDIF}"));
@@ -81,10 +94,14 @@ pub fn args(o: &Options) -> Vec<String> {
 const EXE: &str = if cfg!(windows) { "mpv.exe" } else { "mpv" };
 
 /// Dossiers où chercher mpv après le PATH : emplacements des installateurs courants sous
-/// Windows (un PATH modifié par `winget install mpv` n'est vu qu'après un redémarrage de Larsen).
+/// Windows (un PATH modifié par une installation n'est vu qu'après un redémarrage de Larsen).
 fn extra_dirs(env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
     let mut v = Vec::new();
     if cfg!(windows) {
+        if let Some(h) = env("USERPROFILE") {
+            // Le vrai exécutable de scoop avant son relais (`shims`).
+            v.push(scoop_real(&Path::new(&h).join("scoop")));
+        }
         if let Some(l) = env("LOCALAPPDATA") {
             v.push(Path::new(&l).join("Microsoft").join("WinGet").join("Links"));
             v.push(Path::new(&l).join("Programs").join("mpv"));
@@ -100,22 +117,71 @@ fn extra_dirs(env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
     v
 }
 
-/// Cherche mpv : le chemin des Réglages s'il désigne un fichier, puis `mpv` dans le PATH,
-/// puis les emplacements d'installation courants.
-pub fn find_with(custom: &str, env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    let custom = custom.trim().trim_matches('"');
-    if !custom.is_empty() {
-        let p = PathBuf::from(custom);
-        if p.is_file() {
-            return Some(p);
+/// Dossier du vrai mpv d'une installation scoop (`<scoop>\apps\mpv\current`).
+fn scoop_real(scoop: &Path) -> PathBuf {
+    scoop.join("apps").join("mpv").join("current")
+}
+
+/// Le nom du fichier est-il celui de mpv (`mpv` ou `mpv.exe`, sans tenir compte de la casse) ?
+pub fn is_mpv_name(p: &Path) -> bool {
+    p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("mpv") || n.eq_ignore_ascii_case("mpv.exe"))
+}
+
+/// Évite les relais : tuer un relais ne tue pas le mpv qu'il a lancé, et ses sorties ne sont pas
+/// celles de mpv.
+/// - `mpv.com` (relais console de mpv sous Windows) → `mpv.exe` voisin, s'il existe ;
+/// - `…\scoop\shims\mpv.exe` → `…\scoop\apps\mpv\current\mpv.exe`, s'il existe.
+pub fn direct(p: PathBuf) -> PathBuf {
+    if p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("com")) {
+        let exe = p.with_extension("exe");
+        if exe.is_file() {
+            return exe;
         }
-        // Un dossier a été donné : mpv dedans.
-        if p.join(EXE).is_file() {
-            return Some(p.join(EXE));
+    }
+    if let Some(dir) = p.parent() {
+        let shims = dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("shims"));
+        if let (true, Some(scoop), Some(name)) = (shims, dir.parent(), p.file_name()) {
+            let real = scoop_real(scoop).join(name);
+            if real.is_file() {
+                return real;
+            }
+        }
+    }
+    p
+}
+
+/// Chemin de mpv saisi dans les Réglages → fichier à garder. Seul un fichier existant nommé
+/// `mpv` ou `mpv.exe` est accepté : rien d'autre ne peut être exécuté par ce réglage. Un dossier
+/// qui contient mpv, ou `mpv.com`, sont ramenés à l'exécutable lui-même. Vide : recherche automatique.
+pub fn custom_path(input: &str) -> Result<String, String> {
+    let input = input.trim().trim_matches('"').trim();
+    if input.is_empty() {
+        return Ok(String::new());
+    }
+    let mut p = PathBuf::from(input);
+    if p.is_dir() {
+        p = p.join(EXE);
+    }
+    let p = direct(p);
+    if !is_mpv_name(&p) {
+        return Err(format!("Le chemin doit désigner {EXE}."));
+    }
+    if !p.is_file() {
+        return Err(format!("{EXE} introuvable à cet emplacement."));
+    }
+    Ok(p.to_string_lossy().into_owned())
+}
+
+/// Cherche mpv : le chemin des Réglages s'il désigne mpv, puis `mpv` dans le PATH, puis les
+/// emplacements d'installation courants. Seul un fichier nommé `mpv` ou `mpv.exe` est rendu.
+pub fn find_with(custom: &str, env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    if let Ok(p) = custom_path(custom) {
+        if !p.is_empty() {
+            return Some(PathBuf::from(p));
         }
     }
     let path = env("PATH").unwrap_or_default();
-    std::env::split_paths(&path).chain(extra_dirs(env)).map(|d| d.join(EXE)).find(|p| p.is_file())
+    std::env::split_paths(&path).chain(extra_dirs(env)).map(|d| d.join(EXE)).find(|p| p.is_file()).map(direct)
 }
 
 pub fn find(custom: &str) -> Option<PathBuf> {
@@ -131,10 +197,83 @@ fn base(exe: &Path) -> Command {
     c
 }
 
-/// Lance mpv. Le processus est tué si son `Child` est abandonné (`kill_on_drop`).
-pub fn spawn(exe: &Path, o: &Options) -> std::io::Result<Child> {
+/// Dernière ligne écrite par mpv pendant son lancement. Ses sorties sont lues jusqu'au bout
+/// (un tube plein bloquerait mpv), mais plus rien n'est gardé une fois le lancement réussi
+/// ([`Output::discard`]) : aucune ligne de la lecture ne reste en mémoire.
+#[derive(Clone, Default)]
+pub struct Output {
+    last: Arc<Mutex<String>>,
+    off: Arc<AtomicBool>,
+}
+
+/// Taille gardée d'une ligne de mpv.
+const LINE_MAX: usize = 300;
+
+impl Output {
+    fn follow<R: AsyncRead + Unpin + Send + 'static>(&self, pipe: Option<R>) {
+        let Some(pipe) = pipe else { return };
+        let me = self.clone();
+        tokio::spawn(async move {
+            let mut rd = BufReader::new(pipe);
+            let mut buf = Vec::new();
+            loop {
+                buf.clear();
+                match super::ipc::read_line(&mut rd, &mut buf, 16 * 1024).await {
+                    Ok(true) => {}
+                    _ => break,
+                }
+                if me.off.load(Ordering::SeqCst) {
+                    continue;
+                }
+                let line = String::from_utf8_lossy(&buf);
+                let line = line.trim();
+                if !line.is_empty() {
+                    *me.last.lock().unwrap() = line.chars().take(LINE_MAX).collect();
+                }
+            }
+        });
+    }
+    /// Dernière ligne non vide écrite par mpv (vide s'il n'a rien écrit).
+    pub fn last_line(&self) -> String {
+        self.last.lock().unwrap().clone()
+    }
+    /// Lancement réussi : les lignes suivantes sont lues et jetées.
+    pub fn discard(&self) {
+        self.off.store(true, Ordering::SeqCst);
+        self.last.lock().unwrap().clear();
+    }
+}
+
+/// Lance mpv. Le processus est tué si son `Child` est abandonné (`kill_on_drop`). Ses sorties
+/// sont suivies par [`Output`] : elles disent pourquoi il s'arrête au lancement.
+pub fn spawn(exe: &Path, o: &Options) -> std::io::Result<(Child, Output)> {
     let _ = std::fs::create_dir_all(o.config_dir.join("mpv"));
-    base(exe).args(args(o)).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+    let mut child = base(exe).args(args(o)).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let out = Output::default();
+    out.follow(child.stdout.take());
+    out.follow(child.stderr.take());
+    Ok((child, out))
+}
+
+/// mpv est-il déjà sorti ? Rend alors le message d'erreur : « mpv s'est arrêté au lancement : … ».
+pub async fn exited(child: &mut Child, out: &Output) -> Option<String> {
+    let status = child.try_wait().ok()??;
+    // Les dernières lignes écrites arrivent juste après la fin du processus.
+    for _ in 0..10 {
+        if !out.last_line().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let line = crate::api::mask_tokens(&out.last_line());
+    Some(if line.is_empty() {
+        match status.code() {
+            Some(c) => format!("mpv s'est arrêté au lancement (code {c})"),
+            None => "mpv s'est arrêté au lancement".to_string(),
+        }
+    } else {
+        format!("mpv s'est arrêté au lancement : {line}")
+    })
 }
 
 /// Version annoncée par `mpv --version` (« mpv v0.40.0 … » → « 0.40.0 »).
@@ -148,6 +287,7 @@ pub fn parse_version(out: &str) -> Option<String> {
 }
 
 /// Version de l'exécutable ; `None` s'il ne répond pas (ou n'écrit rien, selon la plateforme).
+/// Appel sans aucune configuration (`--no-config`) : il ne dépend pas du dossier de Larsen.
 pub async fn version(exe: &Path) -> Option<String> {
     let run = base(exe).args(["--no-config", "--version"]).stderr(Stdio::null()).output();
     let out = tokio::time::timeout(std::time::Duration::from_secs(4), run).await.ok()?.ok()?;
@@ -166,13 +306,15 @@ mod tests {
     fn launch_arguments() {
         let a = args(&opts());
         for want in [
-            "--no-config", "--idle=yes", "--force-window=immediate", "--osc=yes", "--ytdl=no", "--resume-playback=no",
+            "--idle=yes", "--force-window=immediate", "--osc=yes", "--ytdl=no", "--resume-playback=no",
             "--save-position-on-quit=no", "--vo=gpu-next", "--hwdec=auto-safe", "--target-colorspace-hint=yes", "--sub-auto=no",
-            "--really-quiet", r"--input-ipc-server=\\.\pipe\larsen-mpv-1-abc",
+            "--input-media-keys=no", "--msg-level=all=fatal", r"--input-ipc-server=\\.\pipe\larsen-mpv-1-abc",
         ] {
             assert!(a.iter().any(|x| x == want), "argument manquant : {want}");
         }
         assert!(a.iter().any(|x| x.starts_with("--config-dir=") && x.ends_with("mpv")));
+        // `--no-config` annulerait `--config-dir` ; `--really-quiet` masquerait la cause d'un arrêt.
+        assert!(!a.iter().any(|x| x == "--no-config" || x == "--really-quiet"));
         // Sans réglage : ni passthrough ni langues.
         assert!(!a.iter().any(|x| x.starts_with("--audio-spdif") || x.starts_with("--alang") || x.starts_with("--slang")));
 
@@ -192,7 +334,9 @@ mod tests {
                 assert!(!x.contains("://"), "URL dans les arguments : {x}");
                 assert!(!x.to_ascii_lowercase().contains("http"), "URL dans les arguments : {x}");
                 assert!(!x.contains("/api/player/"), "URL de flux dans les arguments : {x}");
-                assert!(!x.starts_with("--log-file") && !x.starts_with("--dump-stats") && !x.starts_with("--msg-level"), "journal : {x}");
+                assert!(!x.starts_with("--log-file") && !x.starts_with("--dump-stats"), "journal : {x}");
+                // Niveau de messages : seulement « fatal » (rien sur la lecture).
+                assert!(!x.starts_with("--msg-level") || x == "--msg-level=all=fatal", "messages : {x}");
             }
         }
     }
@@ -224,6 +368,54 @@ mod tests {
         assert_eq!(find_with(&root.join("absent").join(EXE).to_string_lossy(), &env), Some(b.join(EXE)));
         // Nulle part.
         assert_eq!(find_with("", &|_| None), None);
+        // Un autre programme donné dans les Réglages n'est jamais rendu : le PATH prend le relais.
+        std::fs::write(a.join("autre.exe"), b"").unwrap();
+        assert_eq!(find_with(&a.join("autre.exe").to_string_lossy(), &env), Some(b.join(EXE)));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn settings_path_must_be_mpv() {
+        let root = std::env::temp_dir().join(format!("larsen-video-custom-{:x}", super::super::transport::nonce()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join(EXE), b"").unwrap();
+        std::fs::write(root.join("calc.exe"), b"").unwrap();
+        let s = |p: PathBuf| p.to_string_lossy().into_owned();
+        assert_eq!(custom_path(""), Ok(String::new()));
+        assert_eq!(custom_path("  \"\"  "), Ok(String::new()));
+        assert_eq!(custom_path(&s(root.join(EXE))), Ok(s(root.join(EXE))));
+        assert_eq!(custom_path(&format!("\"{}\"", s(root.join(EXE)))), Ok(s(root.join(EXE))));
+        // Un dossier qui contient mpv : ramené au fichier.
+        assert_eq!(custom_path(&s(root.clone())), Ok(s(root.join(EXE))));
+        // Autre programme, fichier absent : refusés.
+        assert!(custom_path(&s(root.join("calc.exe"))).is_err());
+        assert!(custom_path(&s(root.join("absent").join(EXE))).is_err());
+        assert!(is_mpv_name(Path::new("C:/x/MPV.EXE")) && is_mpv_name(Path::new("/usr/bin/mpv")));
+        assert!(!is_mpv_name(Path::new("/usr/bin/mpv.sh")) && !is_mpv_name(Path::new("/usr/bin/mpv2")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn relays_are_bypassed() {
+        let root = std::env::temp_dir().join(format!("larsen-video-relay-{:x}", super::super::transport::nonce()));
+        let (shims, real, plain) = (root.join("scoop").join("shims"), root.join("scoop").join("apps").join("mpv").join("current"), root.join("plain"));
+        for d in [&shims, &real, &plain] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        // Relais scoop sans installation derrière : gardé tel quel.
+        std::fs::write(shims.join("mpv.exe"), b"").unwrap();
+        assert_eq!(direct(shims.join("mpv.exe")), shims.join("mpv.exe"));
+        // Avec le vrai exécutable : c'est lui qui est rendu.
+        std::fs::write(real.join("mpv.exe"), b"").unwrap();
+        assert_eq!(direct(shims.join("mpv.exe")), real.join("mpv.exe"));
+        // mpv.com → mpv.exe voisin, s'il existe.
+        std::fs::write(plain.join("mpv.com"), b"").unwrap();
+        assert_eq!(direct(plain.join("mpv.com")), plain.join("mpv.com"));
+        std::fs::write(plain.join("mpv.exe"), b"").unwrap();
+        assert_eq!(direct(plain.join("mpv.com")), plain.join("mpv.exe"));
+        assert_eq!(custom_path(&plain.join("mpv.com").to_string_lossy()), Ok(plain.join("mpv.exe").to_string_lossy().into_owned()));
+        // Un mpv ordinaire ne bouge pas.
+        assert_eq!(direct(plain.join("mpv.exe")), plain.join("mpv.exe"));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

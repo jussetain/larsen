@@ -2,7 +2,8 @@
 //!
 //! Une erreur de lecture (fichier remplacé sur le serveur : le flux répond 410) donne droit à
 //! UN nouvel appel à /playback, puis à un rechargement à la dernière position ; une seconde
-//! erreur termine la séance.
+//! erreur termine la séance. Ce droit revient après quelques secondes de lecture réussie : un
+//! long film peut voir son fichier remplacé plus d'une fois.
 
 use crate::player::Event;
 
@@ -17,7 +18,12 @@ pub struct Session {
     position_ms: u64,
     loaded: bool,
     retried: bool,
+    /// Position au moment où le fichier en cours s'est ouvert.
+    loaded_at_ms: Option<u64>,
 }
+
+/// Durée de lecture après laquelle un rechargement réussi est oublié.
+const RETRY_AGAIN_AFTER_MS: u64 = 5_000;
 
 /// Suite à donner à un évènement.
 #[derive(Debug, Clone, PartialEq)]
@@ -31,7 +37,7 @@ pub enum Action {
 
 impl Session {
     pub fn new(kind: &str, id: i64, start_ms: u64) -> Self {
-        Self { kind: kind.to_string(), id, start_ms, position_ms: 0, loaded: false, retried: false }
+        Self { kind: kind.to_string(), id, start_ms, position_ms: 0, loaded: false, retried: false, loaded_at_ms: None }
     }
 
     /// Dernière position connue : celle de la lecture, sinon celle du départ.
@@ -41,9 +47,19 @@ impl Session {
 
     pub fn on_event(&mut self, ev: &Event) -> Action {
         match ev {
-            Event::Loaded => self.loaded = true,
+            Event::Loaded => {
+                self.loaded = true;
+                self.loaded_at_ms = None;
+            }
             // Avant l'ouverture du fichier, la position rendue est encore celle du précédent.
-            Event::State(s) if self.loaded => self.position_ms = s.position_ms,
+            Event::State(s) if self.loaded => {
+                self.position_ms = s.position_ms;
+                // Quelques secondes ont été lues depuis l'ouverture : le rechargement a réussi.
+                let from = *self.loaded_at_ms.get_or_insert(s.position_ms);
+                if self.retried && s.position_ms >= from + RETRY_AGAIN_AFTER_MS {
+                    self.retried = false;
+                }
+            }
             Event::Ended { reason, error } => match reason.as_str() {
                 "eof" => return Action::Finish { reason: "eof".into(), error: None },
                 "error" if !self.retried => {
@@ -98,6 +114,31 @@ mod tests {
         // Pendant le rechargement, une position à 0 ne remplace pas la dernière connue.
         s.on_event(&at(0));
         assert_eq!(s.position_ms(), 600_000);
+    }
+
+    #[test]
+    fn reload_allowed_again_after_some_playback() {
+        let mut s = Session::new("movie", 12, 0);
+        s.on_event(&Event::Loaded);
+        s.on_event(&at(600_000));
+        assert_eq!(s.on_event(&ended("error")), Action::Reload { position_ms: 600_000 });
+        // Rechargé, 2 s lues seulement : une nouvelle erreur termine la séance.
+        let mut early = s.clone();
+        early.on_event(&Event::Loaded);
+        early.on_event(&at(600_000));
+        early.on_event(&at(602_000));
+        assert!(matches!(early.on_event(&ended("error")), Action::Finish { .. }));
+        // Rechargé, lecture de plus de 5 s : l'erreur suivante donne droit à un nouveau rechargement.
+        s.on_event(&Event::Loaded);
+        s.on_event(&at(600_000));
+        s.on_event(&at(603_000));
+        s.on_event(&at(606_000));
+        assert_eq!(s.on_event(&ended("error")), Action::Reload { position_ms: 606_000 });
+        // Un déplacement en arrière ne compte pas comme de la lecture.
+        s.on_event(&Event::Loaded);
+        s.on_event(&at(606_000));
+        s.on_event(&at(10_000));
+        assert!(matches!(s.on_event(&ended("error")), Action::Finish { .. }));
     }
 
     #[test]

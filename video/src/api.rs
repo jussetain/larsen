@@ -7,6 +7,9 @@
 //!   se joignent à l'origine de l'adresse de la source, pas à l'adresse complète.
 //! - Ces URL portent un jeton signé dans leur chemin : [`mask_tokens`] le retire de tout
 //!   texte destiné à un journal ou à la page.
+//! - Les redirections ne sont pas suivies ([`http`]) : le secret ne part pas vers une adresse
+//!   que l'utilisateur n'a pas saisie, et un POST ne devient pas un GET en route. Une réponse
+//!   3xx donne une erreur qui nomme l'adresse à utiliser.
 //! - Les types tolèrent les champs absents (`serde(default)`) : un serveur plus ancien ou
 //!   plus récent ne casse pas la lecture d'une réponse.
 
@@ -241,6 +244,8 @@ pub enum ApiError {
     Decode,
     /// Adresse de la source invalide.
     Address,
+    /// 3xx : le serveur redirige vers cette adresse (sans jeton ni paramètres) ; vide si inconnue.
+    Redirect(String),
 }
 
 impl fmt::Display for ApiError {
@@ -258,6 +263,8 @@ impl fmt::Display for ApiError {
             Self::Network(m) => write!(f, "Serveur vidéo injoignable : {m}"),
             Self::Decode => f.write_str("Réponse inattendue du serveur vidéo"),
             Self::Address => f.write_str("Adresse du serveur vidéo invalide"),
+            Self::Redirect(to) if to.is_empty() => f.write_str("Adresse redirigée par le serveur vidéo"),
+            Self::Redirect(to) => write!(f, "Adresse redirigée : utiliser {to}"),
         }
     }
 }
@@ -293,6 +300,31 @@ pub fn origin(base: &str) -> Result<String, ApiError> {
         return Err(ApiError::Address);
     }
     Ok(u.origin().ascii_serialization())
+}
+
+/// L'adresse est-elle en `http://` vers un hôte qui n'est pas du réseau privé ? Le secret
+/// (« Bearer ») y circulerait en clair. Sont tenus pour privés : 10/8, 172.16/12, 192.168/16,
+/// 127/8, 169.254/16, 100.64/10 (Tailscale), `localhost`, `.local`, `.lan`, `.home.arpa`, et en
+/// IPv6 la boucle locale, fc00::/7 et fe80::/10.
+pub fn unencrypted(base: &str) -> bool {
+    let Ok(u) = reqwest::Url::parse(base.trim()) else { return false };
+    if u.scheme() != "http" {
+        return false;
+    }
+    let h = u.host_str().unwrap_or("").trim_matches(['[', ']']).to_ascii_lowercase();
+    if h == "localhost" || h.ends_with(".local") || h.ends_with(".lan") || h.ends_with(".home.arpa") {
+        return false;
+    }
+    if let Ok(ip) = h.parse::<std::net::Ipv4Addr>() {
+        let o = ip.octets();
+        let cgnat = o[0] == 100 && (o[1] & 0xc0) == 64;
+        return !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || cgnat);
+    }
+    if let Ok(ip) = h.parse::<std::net::Ipv6Addr>() {
+        let s0 = ip.segments()[0];
+        return !(ip.is_loopback() || (s0 & 0xfe00) == 0xfc00 || (s0 & 0xffc0) == 0xfe80);
+    }
+    true
 }
 
 /// Joint une URL donnée par le serveur à l'ORIGINE de la source. `https://hote/gregoarr` et
@@ -419,7 +451,38 @@ impl Playback {
     }
 }
 
+/// Adresse de source à saisir quand le serveur redirige vers `location` (en-tête `Location`,
+/// absolu ou relatif à `from`) : origine et préfixe de base, sans le chemin de l'API, sans
+/// paramètres, sans identifiants. Vide si l'en-tête est illisible.
+pub fn redirect_target(from: &reqwest::Url, location: &str) -> String {
+    let Ok(mut u) = from.join(location.trim()) else { return String::new() };
+    if !matches!(u.scheme(), "http" | "https") || u.host_str().is_none() {
+        return String::new();
+    }
+    let _ = u.set_username("");
+    let _ = u.set_password(None);
+    u.set_query(None);
+    u.set_fragment(None);
+    let path = u.path().to_string();
+    let base = match path.find(PREFIX) {
+        Some(i) => &path[..i],
+        None => "",
+    };
+    format!("{}{}", u.origin().ascii_serialization(), base.trim_end_matches('/'))
+}
+
 /* ───────────────────────── Client ───────────────────────── */
+
+/// Client HTTP de la vidéo : il ne suit AUCUNE redirection (voir l'en-tête du module). À
+/// passer à [`Client::new`] ; le client HTTP partagé du reste de l'application n'est pas touché.
+pub fn http() -> reqwest::Client {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(60))
+        .build()
+        .unwrap_or_default()
+}
 
 /// Client d'un serveur vidéo. Le secret ne sort pas : `Debug` ne l'affiche pas.
 #[derive(Clone)]
@@ -438,6 +501,7 @@ impl fmt::Debug for Client {
 
 impl Client {
     /// `base` : adresse de la source, préfixe de base compris (`https://hote/gregoarr`).
+    /// `http` : le client rendu par [`http`] (sans redirections).
     pub fn new(http: reqwest::Client, base: &str, secret: &str) -> Result<Self, ApiError> {
         let base = base.trim().trim_end_matches('/').to_string();
         Ok(Self { http, origin: origin(&base)?, base, secret: secret.to_string() })
@@ -461,6 +525,11 @@ impl Client {
         let net = |e: reqwest::Error| ApiError::Network(mask_tokens(&e.without_url().to_string()));
         let r = req.bearer_auth(&self.secret).header("Accept", "application/json").timeout(TIMEOUT).send().await.map_err(net)?;
         let status = r.status();
+        if status.is_redirection() {
+            // Jamais suivie (même avec un client HTTP qui les suivrait, il n'en reste pas ici).
+            let to = r.headers().get(reqwest::header::LOCATION).and_then(|h| h.to_str().ok()).map(|l| redirect_target(r.url(), l)).unwrap_or_default();
+            return Err(ApiError::Redirect(to));
+        }
         let body = r.bytes().await.map_err(net)?;
         if !status.is_success() {
             return Err(ApiError::from_response(status.as_u16(), &body));
@@ -595,7 +664,7 @@ mod tests {
         assert_eq!(origin("gregoarr"), Err(ApiError::Address));
         assert_eq!(origin("ftp://hote/x"), Err(ApiError::Address));
 
-        let c = Client::new(reqwest::Client::new(), "https://hote/gregoarr/", "secret").unwrap();
+        let c = Client::new(http(), "https://hote/gregoarr/", "secret").unwrap();
         assert_eq!(c.url("movies/12"), "https://hote/gregoarr/api/player/v1/movies/12");
         assert_eq!(c.absolute("/gregoarr/api/player/v1/subtitles/J/sub.fr.srt"), "https://hote/gregoarr/api/player/v1/subtitles/J/sub.fr.srt");
         assert!(!format!("{c:?}").contains("secret"));
@@ -689,7 +758,7 @@ mod tests {
     #[tokio::test]
     async fn client_sends_bearer_and_makes_urls_absolute() {
         let (base, h) = one_shot("200 OK", fixture("movies.json")).await;
-        let c = Client::new(reqwest::Client::new(), &base, "mot-de-passe-appli").unwrap();
+        let c = Client::new(http(), &base, "mot-de-passe-appli").unwrap();
         let v = c.get_value("movies", &[("sort".into(), "title".into()), ("limit".into(), "60".into())]).await.unwrap();
         let req = h.await.unwrap();
         assert!(req.starts_with("GET /gregoarr/api/player/v1/movies?sort=title&limit=60 HTTP/1.1"), "{req}");
@@ -703,7 +772,7 @@ mod tests {
     #[tokio::test]
     async fn client_playback_and_errors() {
         let (base, h) = one_shot("200 OK", fixture("playback_episode.json")).await;
-        let c = Client::new(reqwest::Client::new(), &base, "s").unwrap();
+        let c = Client::new(http(), &base, "s").unwrap();
         let p = c.playback("episode", 41).await.unwrap();
         let req = h.await.unwrap();
         assert!(req.starts_with("POST /gregoarr/api/player/v1/playback HTTP/1.1"));
@@ -712,17 +781,65 @@ mod tests {
         assert!(p.stream.unwrap().url.starts_with(&format!("{}/gregoarr/api/player/v1/stream/", c.origin())));
 
         let (base, _h) = one_shot("403 Forbidden", fixture("error_forbidden.json")).await;
-        let c = Client::new(reqwest::Client::new(), &base, "s").unwrap();
+        let c = Client::new(http(), &base, "s").unwrap();
         assert_eq!(c.server().await, Err(ApiError::Forbidden));
 
         let (base, _h) = one_shot("200 OK", "<html>pas l'API</html>".into()).await;
-        let c = Client::new(reqwest::Client::new(), &base, "s").unwrap();
+        let c = Client::new(http(), &base, "s").unwrap();
         assert_eq!(c.server().await, Err(ApiError::Decode));
 
         // Serveur injoignable : message sans adresse.
-        let c = Client::new(reqwest::Client::new(), "http://127.0.0.1:9/gregoarr", "s").unwrap();
+        let c = Client::new(http(), "http://127.0.0.1:9/gregoarr", "s").unwrap();
         let e = c.server().await.unwrap_err();
         assert!(matches!(e, ApiError::Network(_)));
         assert!(!e.to_string().contains("127.0.0.1"), "{e}");
+    }
+
+    #[test]
+    fn unencrypted_addresses() {
+        for public in ["http://demo.example.org/gregoarr", "http://8.8.8.8:8080", "http://100.128.0.1", "http://172.32.0.1", "http://[2001:db8::1]:80/x"] {
+            assert!(unencrypted(public), "{public}");
+        }
+        for fine in [
+            "https://demo.example.org", "http://10.1.2.3:8686", "http://172.16.0.9", "http://172.31.255.1", "http://192.168.1.20/gregoarr", "http://127.0.0.1:8686",
+            "http://localhost:8686", "http://nas.local", "http://100.64.0.1", "http://100.127.255.254:8686", "http://[::1]:8686", "http://[fd00::1]", "pas une adresse",
+        ] {
+            assert!(!unencrypted(fine), "{fine}");
+        }
+    }
+
+    #[test]
+    fn redirect_targets() {
+        let from = reqwest::Url::parse("http://hote:8080/gregoarr/api/player/v1/server").unwrap();
+        // Même hôte en https : l'adresse à saisir garde le préfixe de base, pas le chemin de l'API.
+        assert_eq!(redirect_target(&from, "https://hote/gregoarr/api/player/v1/server"), "https://hote/gregoarr");
+        assert_eq!(redirect_target(&from, "https://u:p@autre.example:8443/api/player/v1/server?jeton=abc#x"), "https://autre.example:8443");
+        // Relatif, ou vers une page de connexion : l'origine seule, jamais de paramètres.
+        assert_eq!(redirect_target(&from, "/login?next=%2Fgregoarr&token=abc"), "http://hote:8080");
+        assert_eq!(redirect_target(&from, "ftp://x/y"), "");
+        assert_eq!(ApiError::Redirect("https://hote/gregoarr".into()).to_string(), "Adresse redirigée : utiliser https://hote/gregoarr");
+        assert_eq!(ApiError::Redirect(String::new()).to_string(), "Adresse redirigée par le serveur vidéo");
+    }
+
+    #[tokio::test]
+    async fn redirects_are_not_followed() {
+        // La cible écoute : si la redirection était suivie, elle recevrait la requête (et le secret).
+        let (target, followed) = one_shot("200 OK", fixture("server.json")).await;
+        let location = format!("{target}/api/player/v1/server?jeton=abc");
+        let status: &'static str = Box::leak(format!("302 Found\r\nLocation: {location}").into_boxed_str());
+        let (base, h) = one_shot(status, String::new()).await;
+        let c = Client::new(http(), &base, "mot-de-passe-appli").unwrap();
+        let e = c.server().await.unwrap_err();
+        assert_eq!(e, ApiError::Redirect(target.clone()));
+        assert_eq!(e.to_string(), format!("Adresse redirigée : utiliser {target}"));
+        assert!(h.await.unwrap().to_ascii_lowercase().contains("authorization: bearer"));
+        // Le POST /playback non plus…
+        let (base, _h) = one_shot(status, String::new()).await;
+        let c = Client::new(http(), &base, "s").unwrap();
+        assert_eq!(c.playback("movie", 1).await, Err(ApiError::Redirect(target)));
+        // … et la cible n'a rien reçu.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!followed.is_finished());
+        followed.abort();
     }
 }

@@ -38,17 +38,31 @@ pub fn nonce() -> u64 {
     h.finish()
 }
 
+/// Message rendu quand mpv tourne mais n'ouvre pas son IPC dans le délai.
+pub const NO_IPC: &str = "mpv ne répond pas (IPC non ouverte)";
+
 /// Se connecte à l'IPC de mpv, en réessayant pendant `wait` (≈ 5 s après un lancement).
 pub async fn connect(path: &str, wait: Duration) -> Result<BoxStream, String> {
     let deadline = Instant::now() + wait;
     loop {
         match open(path).await {
             Ok(s) => return Ok(s),
-            Err(e) if Instant::now() >= deadline => return Err(format!("Connexion à mpv impossible : {e}")),
+            // L'erreur du système (« fichier introuvable ») ne dit rien d'utile : le tube n'existe pas.
+            Err(_) if Instant::now() >= deadline => return Err(NO_IPC.to_string()),
             // Tube pas encore créé (introuvable) ou occupé : on réessaie.
             Err(_) => tokio::time::sleep(RETRY_EVERY).await,
         }
     }
+}
+
+/// Une tentative de connexion, sans réessai (la boucle de lancement surveille aussi le processus).
+pub async fn try_connect(path: &str) -> Option<BoxStream> {
+    open(path).await.ok()
+}
+
+/// Intervalle entre deux tentatives de connexion.
+pub const fn retry_every() -> Duration {
+    RETRY_EVERY
 }
 
 #[cfg(windows)]
@@ -86,7 +100,7 @@ mod tests {
         // Rien n'écoute : l'échec arrive après le délai, pas avant.
         let t0 = Instant::now();
         let err = connect(&path, Duration::from_millis(350)).await.err().unwrap();
-        assert!(err.starts_with("Connexion à mpv impossible"), "{err}");
+        assert_eq!(err, NO_IPC);
         assert!(t0.elapsed() >= Duration::from_millis(350));
         // Le socket apparaît en retard (mpv démarre) : la connexion finit par passer.
         let p2 = path.clone();

@@ -49,6 +49,8 @@ pub enum Command {
     Mute(bool),
     Chapter(i64),
     Fullscreen(bool),
+    /// Message affiché sur l'image pendant `ms` millisecondes.
+    Osd { text: String, ms: u64 },
     Stop,
 }
 
@@ -165,6 +167,8 @@ struct Shared {
     /// Un fichier est ouvert (entre `file-loaded` et `end-file`).
     loaded: AtomicBool,
     closed: AtomicBool,
+    /// `quit` a été envoyé : mpv se ferme, il ne doit plus recevoir de lecture.
+    quitting: AtomicBool,
 }
 
 impl Shared {
@@ -238,8 +242,23 @@ impl MpvIpc {
             }
             let _ = std::fs::remove_file(p);
         }
-        let mut child = process::spawn(exe, &opts).map_err(|e| format!("Lancement de mpv impossible : {e}"))?;
-        let stream = match transport::connect(&opts.ipc_path, transport::CONNECT_WAIT).await {
+        let (mut child, output) = process::spawn(exe, &opts).map_err(|e| format!("Lancement de mpv impossible : {e}"))?;
+        // Connexion à l'IPC, retentée ≈ 5 s. Si mpv sort entre-temps (option inconnue d'une
+        // vieille version…), l'échec est immédiat et dit ce que mpv a écrit.
+        let deadline = tokio::time::Instant::now() + transport::CONNECT_WAIT;
+        let stream = loop {
+            if let Some(s) = transport::try_connect(&opts.ipc_path).await {
+                break Ok(s);
+            }
+            if let Some(why) = process::exited(&mut child, &output).await {
+                break Err(why);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                break Err(transport::NO_IPC.to_string());
+            }
+            tokio::time::sleep(transport::retry_every()).await;
+        };
+        let stream = match stream {
             Ok(s) => s,
             Err(e) => {
                 let _ = child.start_kill();
@@ -249,6 +268,8 @@ impl MpvIpc {
                 return Err(e);
             }
         };
+        // Lancé : plus aucune ligne de mpv n'est gardée.
+        output.discard();
         Self::attach(stream, Some(child), socket, opts.surface).await
     }
 
@@ -262,6 +283,7 @@ impl MpvIpc {
             subs: Mutex::new(Vec::new()),
             loaded: AtomicBool::new(false),
             closed: AtomicBool::new(false),
+            quitting: AtomicBool::new(false),
         });
         let (tx, rx) = mpsc::unbounded_channel();
         tokio::spawn(pump(ipc.clone(), shared.clone(), events, tx.clone()));
@@ -287,8 +309,14 @@ impl MpvIpc {
         process::parse_version(v.as_str()?)
     }
 
-    /// Tue le processus tout de suite (sortie de l'application) et efface le socket. Sans attente.
+    /// Ferme mpv tout de suite (sortie de l'application) et efface le socket. Sans attente.
+    ///
+    /// `quit` part d'abord par l'IPC : si l'exécutable lancé n'est qu'un relais (scoop, mpv.com),
+    /// tuer le processus ne tuerait que lui, pas le mpv qu'il a lancé. À la sortie de
+    /// l'application, laisser ≈ 150 ms après cet appel pour que la ligne parte.
     pub fn kill(&self) {
+        self.shared.quitting.store(true, Ordering::SeqCst);
+        self.ipc.post(vec![json!("quit")]);
         self.shared.closed.store(true, Ordering::SeqCst);
         if let Some(mut c) = self.child.lock().unwrap().take() {
             let _ = c.start_kill();
@@ -336,9 +364,11 @@ impl MpvIpc {
             Command::Mute(on) => self.set("mute", json!(on)).await,
             Command::Chapter(i) => self.set("chapter", json!(i)).await,
             Command::Fullscreen(on) => self.set("fullscreen", json!(on)).await,
+            Command::Osd { text, ms } => self.run(vec![json!("show-text"), json!(text), json!(ms)]).await,
             Command::Stop => match self.surface {
                 // Fenêtre séparée : arrêter ferme mpv et sa fenêtre (pas de fenêtre noire au repos).
-                Surface::Window => match self.run(vec![json!("quit")]).await {
+                // Dès maintenant, ce lecteur compte comme fermé : une nouvelle lecture en lance un autre.
+                Surface::Window | Surface::Hidden => match { self.shared.quitting.store(true, Ordering::SeqCst); self.run(vec![json!("quit")]).await } {
                     // mpv peut fermer la connexion avant d'avoir répondu : c'est un arrêt réussi.
                     Err(_) if self.ipc.is_closed() => Ok(()),
                     other => other,
@@ -356,7 +386,7 @@ impl VideoPlayer for MpvIpc {
         self.shared.state.lock().unwrap().clone()
     }
     fn is_closed(&self) -> bool {
-        self.shared.closed.load(Ordering::SeqCst) || self.ipc.is_closed()
+        self.shared.closed.load(Ordering::SeqCst) || self.shared.quitting.load(Ordering::SeqCst) || self.ipc.is_closed()
     }
 }
 
@@ -425,14 +455,15 @@ async fn pump(ipc: Arc<Ipc>, shared: Arc<Shared>, mut events: mpsc::UnboundedRec
                 shared.loaded.store(true, Ordering::SeqCst);
                 let _ = tx.send(Event::Loaded);
                 // Sous-titres externes : ajoutés sans être choisis (« auto »), hors de cette boucle
-                // (mpv va les chercher sur le réseau).
+                // et en commande asynchrone (mpv va les chercher sur le réseau : les autres
+                // commandes ne l'attendent pas).
                 let subs = std::mem::take(&mut *shared.subs.lock().unwrap());
                 if !subs.is_empty() {
                     let (ipc, shared, tx) = (ipc.clone(), shared.clone(), tx.clone());
                     tokio::spawn(async move {
                         for s in subs {
                             let cmd = vec![json!("sub-add"), json!(s.url), json!("auto"), json!(s.title), json!(s.lang)];
-                            if let Err(e) = ipc.command(cmd).await {
+                            if let Err(e) = ipc.command_async(cmd).await {
                                 if ipc.is_closed() {
                                     break;
                                 }
@@ -535,7 +566,7 @@ impl VideoPlayer for FakePlayer {
                     Command::Mute(on) => st.muted = *on,
                     Command::Chapter(i) => st.chapter = Some(*i),
                     Command::Fullscreen(on) => st.fullscreen = *on,
-                    Command::Stop => {}
+                    Command::Osd { .. } | Command::Stop => {}
                 }
                 (*st != before).then(|| st.clone())
             };
@@ -859,6 +890,9 @@ mod mpv_tests {
         let adds: Vec<Value> = f.commands().into_iter().filter(|x| x[0] == "sub-add").collect();
         assert_eq!(adds[0], json!(["sub-add", "https://hote/gregoarr/api/player/v1/subtitles/JETON-SUB/sub.fr.srt", "auto", "Français", "fr"]));
         assert_eq!(adds[1][4], "en");
+        // Commandes asynchrones pour mpv : elles ne retiennent pas les suivantes.
+        assert!(f.seen.lock().unwrap().iter().filter(|v| v["command"][0] == "sub-add").all(|v| v["async"] == json!(true)));
+        assert!(f.seen.lock().unwrap().iter().filter(|v| v["command"][0] != "sub-add").all(|v| v.get("async").is_none()));
         // time-pos : lu une fois par seconde, jamais observé.
         loop {
             if let Event::State(s) = next(&mut rx).await {
@@ -942,5 +976,132 @@ mod mpv_tests {
         let (_p, mut rx) = connect(&f).await;
         f.event(json!({ "event": "shutdown" }));
         assert_eq!(next(&mut rx).await, Event::Closed);
+    }
+
+    #[tokio::test]
+    async fn stopping_player_counts_as_closed_and_kill_sends_quit() {
+        // « Arrêter » : dès l'envoi de `quit`, le lecteur compte comme fermé (une nouvelle
+        // lecture ne doit pas partir vers un mpv qui se ferme), avant même la réponse.
+        let f = FakeMpv::start(Duration::ZERO);
+        let (p, _rx) = connect(&f).await;
+        f.mute.lock().unwrap().insert("quit");
+        let p = Arc::new(p);
+        let p2 = p.clone();
+        let stopping = tokio::spawn(async move { p2.send(Command::Stop).await });
+        until(&f, |c| c.contains(&json!(["quit"]))).await;
+        assert!(p.is_closed());
+        stopping.abort();
+        // Sortie de l'application : `quit` part par l'IPC avant que le processus soit tué.
+        let f = FakeMpv::start(Duration::ZERO);
+        let (p, _rx) = connect(&f).await;
+        assert!(!p.is_closed());
+        p.kill();
+        assert!(p.is_closed());
+        until(&f, |c| c.contains(&json!(["quit"]))).await;
+        // Message sur l'image.
+        let f = FakeMpv::start(Duration::ZERO);
+        let (p, _rx) = connect(&f).await;
+        p.send(Command::Osd { text: "Épisode suivant dans 10 s".into(), ms: 10_000 }).await.unwrap();
+        assert!(f.commands().contains(&json!(["show-text", "Épisode suivant dans 10 s", 10_000])));
+    }
+
+    fn script(dir: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(dir).unwrap();
+        let exe = dir.join("mpv");
+        std::fs::write(&exe, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        exe
+    }
+
+    #[tokio::test]
+    async fn launch_failure_is_immediate_and_says_why() {
+        let dir = std::env::temp_dir().join(format!("larsen-video-launch-{:x}", transport::nonce()));
+        let opts = || Options { config_dir: dir.join("cfg"), ..Default::default() };
+        // mpv sort tout de suite (option inconnue) : pas d'attente de 5 s, et sa dernière ligne.
+        let exe = script(&dir, "echo 'Error parsing option input-media-keys (option not found)'\necho 'Setting commandline option --input-media-keys=no failed.'\nexit 1");
+        let t0 = std::time::Instant::now();
+        let err = MpvIpc::launch(&exe, opts()).await.err().unwrap();
+        assert_eq!(err, "mpv s'est arrêté au lancement : Setting commandline option --input-media-keys=no failed.");
+        assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
+        // Sortie d'erreur, et un jeton éventuel masqué.
+        let exe = script(&dir, "echo 'bad https://h/api/player/v1/stream/JETON/x.mkv' >&2\nexit 2");
+        let err = MpvIpc::launch(&exe, opts()).await.err().unwrap();
+        assert_eq!(err, "mpv s'est arrêté au lancement : bad https://h/api/player/v1/stream/…/x.mkv");
+        // Rien d'écrit : le code de sortie.
+        let exe = script(&dir, "exit 3");
+        let err = MpvIpc::launch(&exe, opts()).await.err().unwrap();
+        assert_eq!(err, "mpv s'est arrêté au lancement (code 3)");
+        // Exécutable absent.
+        let err = MpvIpc::launch(&dir.join("absent"), opts()).await.err().unwrap();
+        assert!(err.starts_with("Lancement de mpv impossible"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Essai contre un vrai mpv, sans écran ni son : seulement si `LARSEN_TEST_MPV` donne son
+    /// chemin (`LARSEN_TEST_MPV=/usr/bin/mpv cargo test -p larsen-video real_mpv`).
+    #[tokio::test]
+    async fn real_mpv() {
+        let Ok(exe) = std::env::var("LARSEN_TEST_MPV") else { return };
+        let dir = std::env::temp_dir().join(format!("larsen-video-real-{:x}", transport::nonce()));
+        std::fs::create_dir_all(dir.join("mpv")).unwrap();
+        // Le dossier de configuration de Larsen est lu : ce mpv.conf met le volume à 37.
+        std::fs::write(dir.join("mpv").join("mpv.conf"), "volume=37\n").unwrap();
+        // 4 s de silence en WAV (8 kHz, mono, 8 bits).
+        let n: u32 = 8000 * 4;
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + n).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&8000u32.to_le_bytes());
+        wav.extend_from_slice(&8000u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&8u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&n.to_le_bytes());
+        wav.extend(std::iter::repeat(128u8).take(n as usize));
+        let file = dir.join("silence.wav");
+        std::fs::write(&file, wav).unwrap();
+
+        let (p, mut rx) = MpvIpc::launch(Path::new(&exe), Options { config_dir: dir.clone(), surface: Surface::Hidden, ..Default::default() }).await.expect("lancement de mpv");
+        assert!(p.version().await.is_some());
+        p.send(Command::Load { url: file.to_string_lossy().into_owned(), title: "Silence".into(), start_ms: 2_000, subs: vec![] }).await.unwrap();
+        let (mut loaded, mut duration, mut position, mut eof, mut volume) = (false, 0, 0, false, 0.0);
+        let end = tokio::time::Instant::now() + Duration::from_secs(15);
+        while !eof {
+            let ev = tokio::time::timeout_at(end, rx.recv()).await.expect("fin de fichier attendue").expect("canal fermé");
+            match ev {
+                Event::Loaded => loaded = true,
+                Event::State(s) => {
+                    duration = duration.max(s.duration_ms);
+                    volume = s.volume;
+                    if loaded {
+                        position = position.max(s.position_ms);
+                    }
+                }
+                Event::Ended { reason, .. } => eof = reason == "eof",
+                Event::Closed => panic!("mpv fermé avant la fin"),
+                _ => {}
+            }
+        }
+        assert!(loaded);
+        assert_eq!(volume, 37.0);
+        assert!((3_900..=4_100).contains(&duration), "durée {duration}");
+        // Départ à 2 s : la position lue ne repart pas de 0.
+        assert!((2_000..=4_100).contains(&position), "position {position}");
+        // Au repos après la fin (`--idle=yes`) : le lecteur reste utilisable, puis s'arrête.
+        assert!(!p.is_closed());
+        p.send(Command::Osd { text: "Suite".into(), ms: 1000 }).await.unwrap();
+        p.send(Command::Stop).await.unwrap();
+        assert!(p.is_closed());
+        loop {
+            if tokio::time::timeout_at(end, rx.recv()).await.expect("fermeture attendue") == Some(Event::Closed) {
+                break;
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

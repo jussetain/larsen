@@ -38,6 +38,8 @@ const EVENT: &str = "onde://video";
 const MPV_MISSING: &str = "mpv introuvable";
 const NO_SESSION: &str = "Aucune lecture vidéo en cours.";
 const IMPOSSIBLE: &str = "Lecture impossible sur cet appareil";
+/// Attente à la sortie de Larsen, après l'envoi de `quit` à mpv.
+const QUIT_WAIT: Duration = Duration::from_millis(150);
 
 /// Source gregoarr sondée : sert-elle la vidéo à ce compte ?
 #[derive(Clone, Serialize)]
@@ -52,6 +54,11 @@ pub struct Detected {
     pub error: String,
     pub version: String,
     pub username: String,
+    /// Adresse en `http://` hors réseau privé : le mot de passe d'application circule en clair.
+    pub unencrypted: bool,
+    /// Le dernier essai a échoué sur le réseau (serveur injoignable).
+    #[serde(skip)]
+    network: bool,
 }
 
 /// Lecture en cours : la séance, ce que la page en sait, et le dernier état du lecteur.
@@ -70,6 +77,8 @@ struct Live {
 pub struct Video {
     /// Dossier de configuration de l'application (dossier de mpv, socket de l'IPC).
     dir: PathBuf,
+    /// Client HTTP de la vidéo : sans redirections (le client partagé de l'application les suit).
+    http: reqwest::Client,
     servers: Mutex<Vec<Detected>>,
     checked: Mutex<Option<Instant>>,
     /// Un seul lancement de lecture à la fois.
@@ -84,6 +93,7 @@ impl Video {
     pub fn new(dir: PathBuf) -> Self {
         Self {
             dir,
+            http: api::http(),
             servers: Default::default(),
             checked: Default::default(),
             gate: Default::default(),
@@ -93,16 +103,34 @@ impl Video {
         }
     }
 
+    /// Le lecteur utilisable : ni fermé, ni en train de se fermer (`quit` envoyé).
     fn current(&self) -> Option<Arc<MpvIpc>> {
         self.player.lock().unwrap().clone().filter(|p| !p.is_closed())
     }
 
-    /// Tue mpv tout de suite (sans attente : appelable à la sortie de l'application).
-    fn kill(&self) {
+    /// Ferme mpv tout de suite (sortie de l'application) : `quit` par l'IPC, puis le processus
+    /// est tué. `true` s'il y avait un lecteur.
+    fn kill(&self) -> bool {
         *self.live.lock().unwrap() = None;
-        if let Some(p) = self.player.lock().unwrap().take() {
-            p.kill();
+        match self.player.lock().unwrap().take() {
+            Some(p) => {
+                p.kill();
+                true
+            }
+            None => false,
         }
+    }
+
+    /// Le lecteur `player` est fermé : s'il est encore le lecteur courant, il est retiré avec sa
+    /// séance, sous le même verrou que la comparaison (un lecteur lancé entre-temps n'est pas touché).
+    fn release(&self, player: &Arc<MpvIpc>) -> bool {
+        let mut cur = self.player.lock().unwrap();
+        if !cur.as_ref().is_some_and(|p| Arc::ptr_eq(p, player)) {
+            return false;
+        }
+        *cur = None;
+        *self.live.lock().unwrap() = None;
+        true
     }
 }
 
@@ -110,7 +138,10 @@ impl Video {
 /// de la zone de notification, redémarrage après mise à jour) : mpv ne survit pas à Larsen.
 pub fn shutdown(app: &AppHandle) {
     if let Some(v) = app.try_state::<Video>() {
-        v.kill();
+        if v.kill() {
+            // Le temps que `quit` parte par l'IPC (un relais tué ne ferme pas le mpv qu'il a lancé).
+            std::thread::sleep(QUIT_WAIT);
+        }
     }
 }
 
@@ -121,32 +152,37 @@ fn emit(handle: &AppHandle, payload: Value) {
 /* ───────────────────────── Serveurs ───────────────────────── */
 
 /// Sonde `/server` sur chaque source gregoarr active.
-async fn detect(app: &App) -> Vec<Detected> {
-    let jobs = subsonic::of_type(app, SERVER_TYPE).into_iter().map(|(id, name)| async move {
-        let mut d = Detected { source: id.clone(), name, available: false, forbidden: false, error: String::new(), version: String::new(), username: String::new() };
-        let res = match client_of(app, &id).await {
-            Ok(c) => c.server().await.map_err(|e| (matches!(e, ApiError::Forbidden), e.to_string())),
-            Err(e) => Err((false, e)),
-        };
-        match res {
-            Ok(s) => {
-                d.available = true;
-                d.version = s.version;
-                d.username = s.user.username;
+async fn detect(app: &App, v: &Video) -> Vec<Detected> {
+    let urls = app.snapshot().sources;
+    let jobs = subsonic::of_type(app, SERVER_TYPE).into_iter().map(|(id, name)| {
+        let unencrypted = urls.iter().find(|s| s.id == id).is_some_and(|s| api::unencrypted(&s.url));
+        async move {
+            let mut d = Detected { source: id.clone(), name, available: false, forbidden: false, error: String::new(), version: String::new(), username: String::new(), unencrypted, network: false };
+            let res = match client_of(app, v, &id).await {
+                Ok(c) => c.server().await.map_err(|e| (matches!(e, ApiError::Forbidden), matches!(e, ApiError::Network(_)), e.to_string())),
+                Err(e) => Err((false, false, e)),
+            };
+            match res {
+                Ok(s) => {
+                    d.available = true;
+                    d.version = s.version;
+                    d.username = s.user.username;
+                }
+                Err((forbidden, network, e)) => {
+                    d.forbidden = forbidden;
+                    d.network = network;
+                    d.error = e;
+                }
             }
-            Err((forbidden, e)) => {
-                d.forbidden = forbidden;
-                d.error = e;
-            }
+            d
         }
-        d
     });
     futures::future::join_all(jobs).await
 }
 
-async fn client_of(app: &App, source: &str) -> Result<Client, String> {
+async fn client_of(app: &App, v: &Video, source: &str) -> Result<Client, String> {
     let (url, secret) = subsonic::access(app, source, SERVER_TYPE).await?;
-    Client::new(app.http.clone(), &url, &secret).map_err(String::from)
+    Client::new(v.http.clone(), &url, &secret).map_err(String::from)
 }
 
 /// Serveur vidéo actif : celui des Réglages s'il répond, sinon le premier qui répond.
@@ -170,8 +206,19 @@ async fn servers(app: &App, v: &Video, refresh: bool) -> Vec<Detected> {
             && cached.iter().all(|d| known.iter().any(|(id, _)| *id == d.source))
     };
     if !fresh {
-        let found = detect(app).await;
-        *v.servers.lock().unwrap() = found;
+        let mut found = detect(app, v).await;
+        let mut cached = v.servers.lock().unwrap();
+        // Serveur injoignable cette fois-ci : s'il servait la vidéo, elle ne disparaît pas de
+        // l'application (ses vues diront qu'il est injoignable).
+        for d in found.iter_mut().filter(|d| d.network) {
+            if let Some(old) = cached.iter().find(|o| o.source == d.source && o.available) {
+                d.available = true;
+                d.version = old.version.clone();
+                d.username = old.username.clone();
+            }
+        }
+        *cached = found;
+        drop(cached);
         *v.checked.lock().unwrap() = Some(Instant::now());
     }
     v.servers.lock().unwrap().clone()
@@ -180,13 +227,14 @@ async fn servers(app: &App, v: &Video, refresh: bool) -> Vec<Detected> {
 async fn active_client(app: &App, v: &Video) -> Result<(String, Client), String> {
     let list = servers(app, v, false).await;
     let source = active(app, &list).ok_or("Aucun serveur vidéo.")?;
-    let c = client_of(app, &source).await?;
+    let c = client_of(app, v, &source).await?;
     Ok((source, c))
 }
 
 /* ───────────────────────── mpv ───────────────────────── */
 
-/// État de mpv pour les Réglages : trouvé ou non, chemin, version.
+/// État de mpv pour les Réglages : trouvé ou non, chemin, version. Le seul programme exécuté
+/// ici est un fichier nommé `mpv` ou `mpv.exe` (`process::find` ne rend rien d'autre), avec `--version`.
 async fn mpv_info(app: &App, v: &Video) -> Value {
     let custom = app.snapshot().video.mpv_path;
     let Some(path) = process::find(&custom) else {
@@ -204,7 +252,7 @@ async fn mpv_info(app: &App, v: &Video) -> Value {
         }
     };
     // `custom` : le chemin des Réglages est celui utilisé (sinon il ne désigne rien, ou est vide).
-    let from_settings = !custom.trim().is_empty() && process::find_with(&custom, &|_| None).is_some();
+    let from_settings = process::custom_path(&custom).is_ok_and(|p| !p.is_empty());
     json!({ "found": true, "path": path.to_string_lossy(), "version": version, "custom": from_settings })
 }
 
@@ -232,6 +280,7 @@ fn subs_of(pb: &Playback) -> Vec<SubSpec> {
 /// Suit les évènements d'un lecteur jusqu'à sa fermeture : les relaie à la page et applique
 /// la séance (rechargement unique après une erreur de flux, fin de lecture).
 async fn pump(handle: AppHandle, player: Arc<MpvIpc>, mut rx: UnboundedReceiver<Event>) {
+    // Un autre lecteur a pris la place (celui-ci se fermait) : ses évènements ne comptent plus.
     let mine = |v: &Video| v.player.lock().unwrap().as_ref().is_some_and(|p| Arc::ptr_eq(p, &player));
     while let Some(ev) = rx.recv().await {
         let v = handle.state::<Video>();
@@ -275,10 +324,7 @@ async fn pump(handle: AppHandle, player: Arc<MpvIpc>, mut rx: UnboundedReceiver<
             break;
         }
     }
-    let v = handle.state::<Video>();
-    if mine(&v) {
-        *v.player.lock().unwrap() = None;
-        *v.live.lock().unwrap() = None;
+    if handle.state::<Video>().release(&player) {
         emit(&handle, json!({ "type": "closed" }));
     }
     player.kill();
@@ -302,7 +348,7 @@ async fn reload(handle: &AppHandle, player: &MpvIpc, position_ms: u64) -> Result
         let l = live.as_ref().ok_or(NO_SESSION)?;
         (l.session.kind.clone(), l.session.id, l.source.clone(), l.title.clone())
     };
-    let c = client_of(&app, &source).await?;
+    let c = client_of(&app, &v, &source).await?;
     let pb = c.playback(&kind, id).await.map_err(String::from)?;
     let url = pb.stream.as_ref().filter(|_| pb.method == "direct").map(|s| s.url.clone()).ok_or(IMPOSSIBLE)?;
     player.send(Command::Load { url, title, start_ms: position_ms, subs: subs_of(&pb) }).await
@@ -354,8 +400,9 @@ pub struct PlayArgs {
     #[serde(rename = "type")]
     kind: String,
     id: i64,
-    /// Position de départ ; absente : celle que le serveur propose (`resume`).
-    start_ms: Option<u64>,
+    /// Position de départ ; absente : celle que le serveur propose (`resume`). Un nombre à
+    /// virgule est accepté (la page calcule des positions) : il est arrondi.
+    start_ms: Option<f64>,
 }
 
 /// Lance la lecture d'un film ou d'un épisode dans mpv. La page ne reçoit que `media`,
@@ -378,7 +425,10 @@ pub async fn video_play(args: PlayArgs, handle: AppHandle, app: State<'_, App>, 
     };
     let item = item.unwrap_or(Value::Null);
     let title = serde_json::from_value::<Item>(item.clone()).map(|i| i.display_title()).ok().filter(|t| !t.is_empty()).unwrap_or_else(|| "Vidéo".into());
-    let start_ms = args.start_ms.unwrap_or(pb.resume.position_ms.max(0) as u64);
+    let start_ms = match args.start_ms.filter(|s| s.is_finite()) {
+        Some(s) => s.max(0.0).round() as u64,
+        None => pb.resume.position_ms.max(0) as u64,
+    };
     let info = json!({
         "type": args.kind, "id": args.id, "title": title, "item": item,
         "method": pb.method, "reasons": pb.reasons, "media": pb.media, "resume": pb.resume, "next": pb.next,
@@ -396,6 +446,12 @@ pub async fn video_play(args: PlayArgs, handle: AppHandle, app: State<'_, App>, 
     });
     if let Err(e) = player.send(Command::Load { url, title, start_ms, subs: subs_of(&pb) }).await {
         *v.live.lock().unwrap() = None;
+        // mpv n'a pas pris la vidéo. S'il lisait encore la précédente, elle n'a plus de séance
+        // (ni suivi, ni barre) : le lecteur est fermé plutôt que laissé sans suivi. La page
+        // reçoit « closed » quand il l'est.
+        if player.send(Command::Stop).await.is_err() {
+            player.kill();
+        }
         return Err(format!("mpv : {}", player.scrub(&e)));
     }
     Ok(info)
@@ -427,9 +483,15 @@ pub fn video_state(v: State<Video>) -> Value {
 
 /// Réglages de la vidéo : `{ source?, off?, mpv_path?, passthrough?, alang?, slang? }`. Rend le
 /// nouvel état (comme `video_status`). Passthrough et langues valent au prochain lancement de mpv.
+/// `mpv_path` : vide, ou un fichier existant nommé `mpv` ou `mpv.exe` — sinon erreur, rien n'est
+/// enregistré (ce chemin est exécuté : la page ne peut pas y mettre un autre programme).
 #[tauri::command]
 pub async fn video_set(patch: Value, app: State<'_, App>, v: State<'_, Video>) -> Result<Value, String> {
     let text = |k: &str| patch[k].as_str().map(|s| s.trim().to_string());
+    let mpv_path = match text("mpv_path") {
+        Some(p) => Some(process::custom_path(&p)?),
+        None => None,
+    };
     app.update(|c| {
         let cfg = &mut c.video;
         if let Some(s) = text("source") {
@@ -438,8 +500,8 @@ pub async fn video_set(patch: Value, app: State<'_, App>, v: State<'_, Video>) -
         if let Some(b) = patch["off"].as_bool() {
             cfg.off = b;
         }
-        if let Some(s) = text("mpv_path") {
-            cfg.mpv_path = s.trim_matches('"').to_string();
+        if let Some(p) = mpv_path {
+            cfg.mpv_path = p;
         }
         if let Some(b) = patch["passthrough"].as_bool() {
             cfg.passthrough = b;

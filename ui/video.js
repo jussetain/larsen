@@ -24,6 +24,9 @@
   const musicPh = $('#search').placeholder;
 
   /* ───────────────────────── État et appels ───────────────────────── */
+  // Tout ce qui vient du serveur est échappé (`esc`) ou ramené à un nombre (`int`) avant d'entrer
+  // dans du HTML, y compris les champs censés être numériques : `video_get` rend le JSON tel quel.
+  const int = (v) => { const n = Math.trunc(Number(v)); return Number.isFinite(n) ? n : 0; };
   let ST = null;
   const on = () => !!ST?.active;
   const hasServer = () => !!ST?.servers?.some((s) => s.available);
@@ -36,8 +39,20 @@
     window.OndeSources?.paint();
     return on();
   }
-  // Le type de serveur des sources vient de leur ping (sources_list) : la détection passe après.
+  // Le type de serveur des sources vient de leur ping (sources_list) : la détection passe après
+  // chaque chargement des sources (subsonic.js rappelle `refresh`).
   const first = (async () => { try { await window.OndeSub?.load(false); } catch { /* */ } return refresh(false); })();
+  // Serveur hors ligne au démarrage : tant qu'aucun serveur vidéo n'est connu, les sources hors
+  // ligne sont testées à nouveau chaque minute (Films et Séries apparaissent sans redémarrer).
+  // Rien n'est fait quand toutes les sources répondent et qu'aucune n'est un serveur vidéo.
+  setInterval(async () => {
+    if (hasServer() || document.hidden) return;
+    const offline = (window.OndeSub?.list() || []).some((x) => x.enabled && S.servers[x.id]?.status !== 'online');
+    try {
+      if (offline) await window.OndeSub.load(true);
+      else if (ST?.servers?.length) await refresh(true);
+    } catch { /* prochain essai dans une minute */ }
+  }, 60_000);
 
   /* ───────────────────────── Libellés ───────────────────────── */
   const langName = (() => {
@@ -78,7 +93,7 @@
   function posterCard(it) {
     const show = it.type === 'show';
     const sub = show ? [it.year || ''].filter(Boolean).join(' · ') : [it.year || '', techLine(it.media)].filter(Boolean).join(' · ');
-    return `<div class="card v-card" data-go="${show ? 'show' : 'movie'}" data-id="${it.id}">
+    return `<div class="card v-card" data-go="${show ? 'show' : 'movie'}" data-id="${int(it.id)}">
       <div class="cover v-poster">${pic(it.poster)}<span class="ph">${I[show ? 'tv' : 'film']}</span></div>
       <div class="card-title" title="${esc(it.title)}">${esc(it.title)}</div>
       <div class="card-sub">${esc(sub)}</div></div>`;
@@ -86,9 +101,9 @@
   function episodeRow(it, { showTitle = false } = {}) {
     const title = showTitle ? fullTitle(it) : it.title || `Épisode ${it.episode ?? ''}`;
     const sub = [runtime(it), dateFr(it.airDate), techLine(it.media), codecName(it.media?.videoCodec)].filter(Boolean).join(' · ');
-    return `<div class="v-ep${it.available ? '' : ' off'}"${it.available ? ` data-act="v-play" data-type="episode" data-id="${it.id}" title="Lire"` : ' title="Fichier indisponible"'}>
+    return `<div class="v-ep${it.available ? '' : ' off'}"${it.available ? ` data-act="v-play" data-type="episode" data-id="${int(it.id)}" title="Lire"` : ' title="Fichier indisponible"'}>
       <div class="v-still">${pic(it.still || it.backdrop)}<span class="ph">${I.tv}</span>${it.available ? `<span class="v-ep-play">${I.play}</span>` : ''}</div>
-      <div class="v-ep-main"><div class="v-ep-t">${!showTitle && it.episode != null ? `<span class="v-ep-n">${it.episode}</span>` : ''}<span>${esc(title)}</span></div>
+      <div class="v-ep-main"><div class="v-ep-t">${!showTitle && it.episode != null ? `<span class="v-ep-n">${int(it.episode)}</span>` : ''}<span>${esc(title)}</span></div>
         <div class="v-ep-sub">${esc(sub || (it.available ? '' : 'Fichier indisponible'))}</div>
         ${it.overview ? `<p class="v-ep-o">${esc(it.overview)}</p>` : ''}</div></div>`;
   }
@@ -123,8 +138,8 @@
     const r = await get(endpoint, { ...q, offset: 0 });
     const list = r.items || [], total = r.total ?? list.length;
     return {
-      html: `<div class="page"><div class="page-head"><h1 class="page-title">${esc(title)}<span class="count">${total}</span></h1>
-        <div class="v-tools">${head}${seg('v-sort', SORTS, sort, ` data-k="${key}"`)}</div></div>
+      html: `<div class="page"><div class="page-head"><h1 class="page-title">${esc(title)}<span class="count">${int(total)}</span></h1>
+        <div class="v-tools">${head}${seg('v-sort', SORTS, sort, ` data-k="${esc(key)}"`)}</div></div>
         ${list.length ? `<div class="grid v-grid">${list.map(posterCard).join('')}</div>${list.length < total ? '<div class="lib-sentinel"></div>' : ''}` : emptyState(empty)}</div>`,
       after: (root) => pager(root, { total, load: async (offset) => (await get(endpoint, { ...q, offset })).items || [] }),
     };
@@ -151,7 +166,7 @@
       const sub = [it.year || '', seasons.length ? plural(seasons.filter((s) => s.number > 0).length || seasons.length, 'saison') : '', it.originalTitle || ''].filter(Boolean);
       const cur = seasonOf(it.id, seasons);
       const body = seasons.length
-        ? `${seasons.length > 1 ? `<div class="v-seasons">${seg('v-season', seasons.map((s) => [String(s.number), seasonName(s.number)]), String(cur?.number), ` data-show="${it.id}"`)}</div>` : `<h2 class="section-title">${esc(seasonName(seasons[0].number))}</h2>`}
+        ? `${seasons.length > 1 ? `<div class="v-seasons">${seg('v-season', seasons.map((s) => [String(s.number), seasonName(s.number)]), String(cur?.number), ` data-show="${int(it.id)}"`)}</div>` : `<h2 class="section-title">${esc(seasonName(seasons[0].number))}</h2>`}
           <div class="v-eps">${episodesHtml(cur)}</div>`
         : emptyState('Aucun épisode');
       return {
@@ -180,8 +195,8 @@
   const episodesHtml = (season) => (season?.episodes?.length ? season.episodes.map((e) => episodeRow(e)).join('') : emptyState('Aucun épisode'));
   function playButtons(it) {
     if (!it.available) return '<div class="v-missing">Fichier indisponible</div>';
-    const attrs = `data-act="v-play" data-type="${esc(it.type)}" data-id="${it.id}"`;
-    const pos = it.state && !it.state.watched ? it.state.positionMs || 0 : 0;
+    const attrs = `data-act="v-play" data-type="${esc(it.type)}" data-id="${int(it.id)}"`;
+    const pos = it.state && !it.state.watched ? int(it.state.positionMs) : 0;
     return `<div class="hero-actions">${pos > 0
       ? `<button class="btn-primary" ${attrs} data-start="${pos}">${I.play}Reprendre à ${fmt(pos)}</button><button class="btn-pill" ${attrs} data-start="0">Lire depuis le début</button>`
       : `<button class="btn-primary" ${attrs}>${I.play}Lire</button>`}</div>`;
@@ -304,11 +319,25 @@
   }
 
   function mpvMissing() {
-    const hint = ST?.windows ? 'Installation : « winget install mpv » dans un terminal, ou chemin de mpv.exe dans Réglages › Vidéo.'
-      : 'Installation : paquet « mpv » de la distribution, ou chemin de mpv dans Réglages › Vidéo.';
+    const hint = ST?.windows ? 'Installer mpv (mpv.io) ou indiquer le chemin de mpv.exe dans Réglages › Vidéo.'
+      : 'Installer le paquet « mpv » de la distribution ou indiquer le chemin de mpv dans Réglages › Vidéo.';
     const dlg = window.OndePlaylists?.dialog;
     if (!dlg) return toast(`mpv introuvable. ${hint}`);
     dlg({ title: 'mpv introuvable', text: hint, ok: 'Réglages' }).then((ok) => { if (ok) go('settings', 'video'); });
+  }
+
+  // Relit la séance côté Rust. Plus de séance (terminée entre-temps) : la barre s'en va. Sinon,
+  // pistes, chapitres et état sont repris : un évènement arrivé avant la réponse de `video_play`
+  // (liste des pistes) n'est pas perdu.
+  async function sync() {
+    let s;
+    try { s = await invoke('video_state'); } catch { return; }
+    if (!SES) return;
+    if (!s) return end();
+    SES.tracks = s.tracks || [];
+    SES.chapters = s.chapters || [];
+    if (s.state) SES.state = s.state;
+    paint();
   }
 
   async function play({ type, id, startMs = null }) {
@@ -324,9 +353,11 @@
         state: { volume: 100, muted: false, fullscreen: false, ...prev, positionMs: startMs ?? info.resume?.positionMs ?? 0, durationMs: info.media?.durationMs || 0, paused: false, buffering: false, aid: null, sid: null, chapter: null },
       };
       show();
+      sync();
     } catch (e) {
       const m = String(e);
       if (m.includes('mpv introuvable')) mpvMissing(); else toast(m);
+      sync(); // la séance précédente a pu être fermée par cet échec
     }
     starting = false;
   }
@@ -342,7 +373,7 @@
       if (was !== p.state.paused || Date.now() - lastSmtc > 5000) smtc();
     } else if (p.type === 'tracks') SES.tracks = p.tracks || [];
     else if (p.type === 'chapters') { SES.chapters = p.chapters || []; paint(); }
-    else if (p.type === 'loaded') smtc(true);
+    else if (p.type === 'loaded') { smtc(true); sync(); }
     else if (p.type === 'error') toast(p.message);
     else if (p.type === 'ended') { if (p.reason === 'error') toast(`Lecture interrompue${p.error ? ` : ${p.error}` : ''}`); end(); }
     else if (p.type === 'closed') end();
@@ -360,7 +391,7 @@
     const lang = t.lang ? langName(LANG3[t.lang.toLowerCase()] || t.lang) : '';
     const tech = [t.codec ? t.codec.toUpperCase().replace('HDMV_PGS_SUBTITLE', 'PGS').replace('SUBRIP', 'SRT').replace('DVD_SUBTITLE', 'VOBSUB') : '', CHANNELS[t.channels] || ''].filter(Boolean).join(' ');
     const title = t.title && t.title.toLowerCase() !== lang.toLowerCase() ? t.title : '';
-    return [lang, title, t.forced ? 'forcés' : '', tech].filter(Boolean).join(' · ') || `Piste ${t.id}`;
+    return [lang, title, t.forced ? 'forcés' : '', tech].filter(Boolean).join(' · ') || `Piste ${int(t.id)}`;
   }
   function menuEntries(kind) {
     const st = SES.state;
@@ -420,8 +451,8 @@
   function settingsBody() {
     const s = ST?.settings || {}, m = ST?.mpv || {};
     const servers = (ST?.servers || []).filter((x) => x.available);
-    const install = ST?.windows ? 'Installation : <code class="sel-text">winget install mpv</code> dans un terminal, ou chemin de mpv.exe ci-dessous.'
-      : 'Installation : paquet <code class="sel-text">mpv</code> de la distribution, ou chemin de mpv ci-dessous.';
+    const install = ST?.windows ? 'Installer mpv (<span class="sel-text">mpv.io</span>) ou indiquer le chemin de mpv.exe ci-dessous.'
+      : 'Installer le paquet <code class="sel-text">mpv</code> de la distribution ou indiquer le chemin de mpv ci-dessous.';
     const mpvState = m.found
       ? `<span class="set-dot local"></span><span>mpv${m.version ? ` ${esc(m.version)}` : ''} trouvé</span><code class="sel-text">${esc(m.path)}</code>`
       : `<span class="set-dot off"></span><span>mpv introuvable</span>`;
@@ -434,7 +465,7 @@
           <div class="vid-state">${mpvState}</div>
           <div class="lf-form vid-form"><input class="field set-field" id="vidMpv" placeholder="${ST?.windows ? 'Chemin de mpv.exe (vide : recherche automatique)' : 'Chemin de mpv (vide : recherche automatique)'}" spellcheck="false" autocomplete="off" value="${esc(s.mpv_path || '')}">
             <div class="lf-actions"><button class="btn-pill set-btn primary" data-vset="mpv_path">${I.check || ''}Enregistrer</button></div></div>
-          ${s.mpv_path && m.found && !m.custom ? '<p class="set-faint">Ce chemin ne désigne pas mpv : celui trouvé automatiquement est utilisé.</p>' : ''}</div></div>
+          ${s.mpv_path && m.found && !m.custom ? '<p class="set-faint">mpv absent de ce chemin : celui trouvé automatiquement est utilisé.</p>' : ''}</div></div>
       ${setRow('Passthrough audio', 'Le son Dolby et DTS part tel quel vers l’ampli (HDMI, S/PDIF). Pris en compte au prochain lancement de mpv.', swBtn('passthrough', s.passthrough, 'Passthrough audio'))}
       ${setRow('Langues audio préférées', 'Codes séparés par des virgules, par ordre de préférence. Vide : piste par défaut du fichier.', `<input class="field set-field vid-lang" data-vset="alang" placeholder="fr,en" spellcheck="false" autocomplete="off" value="${esc(s.alang || '')}">`)}
       ${setRow('Langues de sous-titres préférées', 'Vide : aucun sous-titre choisi d’office.', `<input class="field set-field vid-lang" data-vset="slang" placeholder="fr,en" spellcheck="false" autocomplete="off" value="${esc(s.slang || '')}">`)}`;
@@ -448,7 +479,8 @@
       const box = document.getElementById('vidSet');
       if (box) box.innerHTML = settingsBody();
       if (done) toast(done);
-    } catch (e) { toast(String(e)); }
+      return true;
+    } catch (e) { toast(String(e)); return false; }
   }
   document.addEventListener('click', (e) => {
     const b = e.target.closest('#vidSet button[data-vset]');
@@ -458,7 +490,7 @@
     if (k === 'off') setVideo({ off: b.getAttribute('aria-checked') === 'true' });
     else if (k === 'passthrough') setVideo({ passthrough: b.getAttribute('aria-checked') !== 'true' });
     else if (k === 'source') { hasAnime = null; setVideo({ source: b.dataset.v }); }
-    else if (k === 'mpv_path') setVideo({ mpv_path: document.getElementById('vidMpv')?.value || '' }).then(() => toast(ST?.mpv?.found ? `mpv${ST.mpv.version ? ` ${ST.mpv.version}` : ''} trouvé` : 'mpv introuvable'));
+    else if (k === 'mpv_path') setVideo({ mpv_path: document.getElementById('vidMpv')?.value || '' }).then((ok) => ok && toast(ST?.mpv?.found ? `mpv${ST.mpv.version ? ` ${ST.mpv.version}` : ''} trouvé` : 'mpv introuvable'));
   }, true);
   document.addEventListener('change', (e) => {
     const f = e.target.closest?.('#vidSet input[data-vset]');
@@ -478,8 +510,12 @@
   // Réglages › Sources : ligne « Vidéo » de la carte d'une source gregoarr.
   function sourceRow(id) {
     const s = ST?.servers?.find((x) => x.source === id);
-    if (!s || (!s.available && !s.forbidden)) return '';
-    return `<dt>Vidéo</dt><dd${s.available ? '' : ' class="src-err"'}>${s.available ? 'Films et séries disponibles' : 'Compte sans permission vidéo'}</dd>`;
+    if (!s) return '';
+    // Adresse en http hors réseau privé : le mot de passe d'application circule en clair.
+    const plain = s.unencrypted ? '<span class="src-err">Connexion non chiffrée</span>' : '';
+    const state = s.forbidden ? '<span class="src-err">Compte sans permission vidéo</span>' : !s.available ? '' : s.error ? '<span class="src-err">Serveur vidéo injoignable</span>' : 'Films et séries disponibles';
+    const parts = [state, plain].filter(Boolean);
+    return parts.length ? `<dt>Vidéo</dt><dd>${parts.join(' · ')}</dd>` : '';
   }
 
   window.OndeVideo = {
