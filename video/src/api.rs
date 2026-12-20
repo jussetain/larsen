@@ -577,7 +577,7 @@ mod tests {
     #[test]
     fn fixtures_deserialize() {
         let s: ServerInfo = serde_json::from_str(&fixture("server.json")).unwrap();
-        assert_eq!((s.name.as_str(), s.api, s.user.username.as_str()), ("gregoarr", 1, "justin"));
+        assert_eq!((s.name.as_str(), s.api, s.user.username.as_str()), ("gregoarr", 1, "demo"));
         assert_eq!(s.features, ["direct"]);
 
         let l: List = serde_json::from_str(&fixture("movies.json")).unwrap();
