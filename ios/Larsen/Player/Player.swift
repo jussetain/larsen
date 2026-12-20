@@ -8,6 +8,7 @@
 // construite par le cœur Rust au moment de la charger.
 
 import AVFoundation
+import Network
 import MediaPlayer
 import Observation
 import SwiftUI
@@ -88,6 +89,10 @@ final class Player {
     @ObservationIgnored private var lastTick: Double?
     @ObservationIgnored private var scrobbled = false
     @ObservationIgnored private var lastReport = Date.distantPast
+    /// Titres déjà rechargés après une erreur (une seule nouvelle tentative chacun).
+    @ObservationIgnored private var retried: Set<String> = []
+    /// Changements de réseau (Wi-Fi ↔ données mobiles) : adresses Plex à revérifier.
+    @ObservationIgnored private let pathMonitor = NWPathMonitor()
     @ObservationIgnored private var lastSave = Date.distantPast
     @ObservationIgnored private var lastState: PlaybackState = .stopped
 
@@ -113,6 +118,13 @@ final class Player {
             let item = n.object as? TrackItem
             MainActor.assumeIsolated { self?.didFinish(item) }
         })
+        // Lecture interrompue avant la fin (flux coupé, fichier illisible) : sans cela, le lecteur
+        // restait figé sur un titre mort.
+        notes.append(nc.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] n in
+            let item = n.object as? TrackItem
+            let message = (n.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription
+            MainActor.assumeIsolated { self?.failedToEnd(item, message) }
+        })
         notes.append(nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in
             let type = n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
             let options = n.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt
@@ -125,6 +137,10 @@ final class Player {
         notes.append(nc.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.configureSession() }
         })
+        pathMonitor.pathUpdateHandler = { [weak self] _ in
+            Task { @MainActor in self?.core.networkChanged() }
+        }
+        pathMonitor.start(queue: .global(qos: .utility))
         setupRemoteCommands()
         prefetch.onReady = { [weak self] uid in self?.prefetched(uid) }
         // La file enregistrée est relue après le premier affichage (RootView → restoreQueue).
@@ -181,9 +197,16 @@ final class Player {
 
     func resume() {
         guard current != nil else { return }
-        if engine.currentItem == nil {
+        guard let item = engine.currentItem else {
             // File restaurée au lancement, ou fin de file : on recharge le titre.
             load(index, autoplay: true, at: pendingSeek)
+            return
+        }
+        // Titre en échec ou arrivé au bout : relire le même titre sur l'élément mort ne fait
+        // rien, on le recharge (au début s'il était fini).
+        let ended = duration > 1 && position >= duration - 0.5
+        if item.status == .failed || ended {
+            load(index, autoplay: true, at: ended ? 0 : position)
             return
         }
         activateSession()
@@ -442,7 +465,9 @@ final class Player {
     /// Titre suivant : `auto` = fin naturelle du titre (répéter un titre : pas de suivant).
     private func nextIndex(auto: Bool) -> Int? {
         guard !queue.isEmpty else { return nil }
-        if auto && repeatMode == .one { return nil }
+        // Répéter un titre : le « suivant » est le même titre, préparé d'avance comme un suivant
+        // (enchaînement sans blanc, sans dépendre d'un rechargement au dernier moment).
+        if auto && repeatMode == .one { return index }
         if index + 1 < queue.count { return index + 1 }
         return repeatMode == .all ? 0 : nil
     }
@@ -497,6 +522,14 @@ final class Player {
     private func failed(_ message: String) {
         // Réseau perdu mais titre préchargé entre-temps : on reprend depuis l'iPhone, au même endroit.
         if let t = current, prefetch.localURL(t) != nil, (engine.currentItem as? TrackItem)?.local != true {
+            load(index, autoplay: true, at: position)
+            return
+        }
+        // Première erreur sur ce titre : l'adresse du serveur a pu changer (Wi-Fi → 4G) ; on la
+        // fait revérifier et on recharge au même endroit, une fois.
+        if let t = current, !retried.contains(t.uid) {
+            retried.insert(t.uid)
+            core.networkChanged()
             load(index, autoplay: true, at: position)
             return
         }
@@ -641,6 +674,7 @@ final class Player {
         switch item.status {
         case .readyToPlay:
             guard item === engine.currentItem else { return }
+            retried.remove(item.uid)
             let d = seconds(item.duration)
             // Fichier préchargé : la durée du serveur fait foi (voir makeItem).
             if d > 0, !((item as? TrackItem)?.local == true && (current?.durationMs ?? 0) > 0) { duration = d }
@@ -681,6 +715,11 @@ final class Player {
         } else {
             reachedEnd()
         }
+    }
+
+    private func failedToEnd(_ item: TrackItem?, _ message: String?) {
+        guard let item, item === engine.currentItem else { return }
+        failed(message ?? "lecture interrompue")
     }
 
     private func interrupted(type: UInt?, options: UInt?) {

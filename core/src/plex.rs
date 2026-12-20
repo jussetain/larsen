@@ -190,7 +190,7 @@ pub async fn resources(http: &Client, cid: &str, account_token: &str) -> Result<
     parse_resources(&b)
 }
 
-async fn probe(http: &Client, cid: &str, uri: &str, token: &str) -> bool {
+pub async fn probe(http: &Client, cid: &str, uri: &str, token: &str) -> bool {
     match req(http, Method::GET, &format!("{uri}/identity"), cid, Some(token)).timeout(PROBE_TIMEOUT).send().await {
         Ok(r) => r.status().is_success(),
         Err(_) => false,

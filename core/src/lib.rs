@@ -122,6 +122,9 @@ struct Inner {
     sizes: Mutex<HashMap<String, (u64, Instant)>>,
     /// Index local de la bibliothèque commune (index.rs).
     index: index::IndexState,
+    /// Connexions Plex vérifiées récemment (serveur → heure) : le flux confié au lecteur part
+    /// sur une adresse qui répond (l'adresse locale enregistrée en Wi-Fi est morte en 4G).
+    live: Mutex<HashMap<String, Instant>>,
 }
 
 /// Cœur de Larsen, un seul par application.
@@ -158,6 +161,7 @@ impl LarsenCore {
             flushing: AtomicBool::new(false),
             alts: Mutex::new(HashMap::new()),
             sizes: Mutex::new(HashMap::new()),
+            live: Mutex::new(HashMap::new()),
             index: Default::default(),
         });
         if fresh {
@@ -555,7 +559,7 @@ impl LarsenCore {
         on_rt(async move {
             let br = i.cfg().max_bitrate;
             if let Some(m) = plex::machine_of(&track.source_id) {
-                let c = i.plex_conn(m)?;
+                let c = i.plex_live(m).await?;
                 let session = uuid::Uuid::new_v4().to_string();
                 Ok(plex::stream(&c, &i.cfg().client_id, &track, br, &session)?)
             } else {
@@ -573,7 +577,7 @@ impl LarsenCore {
         on_rt(async move {
             let br = i.cfg().max_bitrate;
             if let Some(m) = plex::machine_of(&track.source_id) {
-                let c = i.plex_conn(m)?;
+                let c = i.plex_live(m).await?;
                 let cid = i.cfg().client_id;
                 let session = uuid::Uuid::new_v4().to_string();
                 let d = plex::download(&c, &cid, &track, br, &session)?;
@@ -590,6 +594,12 @@ impl LarsenCore {
         .await
     }
 
+    /// Réseau changé (Wi-Fi ↔ données mobiles) ou lecture en échec : les adresses Plex seront
+    /// revérifiées avant le prochain flux.
+    pub fn network_changed(&self) {
+        self.inner.live.lock().unwrap().clear();
+    }
+
     /// Pochette (octets JPEG/PNG) d'une clé `artwork`, carrée, `size` pixels de côté.
     pub async fn artwork(&self, key: String, size: u32) -> Res<Vec<u8>> {
         let i = self.inner.clone();
@@ -599,7 +609,7 @@ impl LarsenCore {
                 if !path.starts_with('/') {
                     return Err(CoreError::msg("Pochette invalide."));
                 }
-                plex::photo_url(&i.plex_conn(m)?, path, size)
+                plex::photo_url(&i.plex_live(m).await?, path, size)
             } else {
                 subsonic::cover_url(&i.ss_conn(src)?, check_id(path)?, size)?
             };
@@ -933,6 +943,20 @@ impl Inner {
         .ok_or("Serveur Plex inconnu : actualise les bibliothèques.")?;
         let token = self.secrets.get(&key_plex_server(machine)).ok_or("Jeton du serveur introuvable : reconnecte-toi à Plex.")?;
         Ok(plex::Conn { machine_id: srv.machine_id, uri: srv.uri, token })
+    }
+
+    /// Connexion dont l'adresse répond, vérifiée au plus toutes les 30 s ; sinon nouvelle
+    /// découverte (distante ou relais quand l'adresse locale ne répond plus). Pour les URL confiées
+    /// à AVPlayer, qui ne repasse pas par `plex_send` et ses reconnexions.
+    async fn plex_live(&self, machine: &str) -> Res<plex::Conn> {
+        let c = self.plex_conn(machine)?;
+        let fresh = self.live.lock().unwrap().get(machine).is_some_and(|t| t.elapsed() < Duration::from_secs(30));
+        if fresh {
+            return Ok(c);
+        }
+        let c = if plex::probe(&self.http, &self.cfg().client_id, &c.uri, &c.token).await { c } else { self.reconnect(machine).await? };
+        self.live.lock().unwrap().insert(machine.to_string(), Instant::now());
+        Ok(c)
     }
 
     /// L'adresse du serveur a changé (ou il était hors ligne) : nouvelle découverte de ses connexions.
