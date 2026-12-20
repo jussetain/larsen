@@ -99,6 +99,8 @@ final class Player {
     @ObservationIgnored private var retried: Set<String> = []
     /// Changements de réseau (Wi-Fi ↔ données mobiles) : adresses Plex à revérifier.
     @ObservationIgnored private let pathMonitor = NWPathMonitor()
+    /// Type de réseau actuel (Wi-Fi, données mobiles…), pour ignorer les signaux sans changement.
+    @ObservationIgnored private var networkKind: String?
     @ObservationIgnored private var lastSave = Date.distantPast
     @ObservationIgnored private var lastState: PlaybackState = .stopped
 
@@ -143,10 +145,21 @@ final class Player {
         notes.append(nc.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.configureSession() }
         })
-        pathMonitor.pathUpdateHandler = { [weak self] _ in
+        // iOS signale aussi des mises à jour sans vrai changement (des dizaines en Wi-Fi) : on ne
+        // réagit qu'au passage Wi-Fi ↔ données mobiles ↔ filaire, ou à un réseau perdu ou retrouvé.
+        // Sinon chaque signal faisait revérifier l'adresse Plex, parfois au mauvais moment.
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let kind = path.status != .satisfied ? "aucun"
+                : path.usesInterfaceType(.wifi) ? "Wi-Fi"
+                : path.usesInterfaceType(.cellular) ? "données mobiles"
+                : path.usesInterfaceType(.wiredEthernet) ? "filaire" : "autre"
             Task { @MainActor in
-                self?.core.networkChanged()
-                self?.log("Réseau changé")
+                guard let self, kind != self.networkKind else { return }
+                let first = self.networkKind == nil
+                self.networkKind = kind
+                if first { return }
+                self.core.networkChanged()
+                self.log("Réseau changé : \(kind)")
             }
         }
         pathMonitor.start(queue: .global(qos: .utility))

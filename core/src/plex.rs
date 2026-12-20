@@ -17,6 +17,11 @@ use std::time::Duration;
 pub const PRODUCT: &str = "Larsen";
 pub const LIBRARY_ID: &str = "com.plexapp.plugins.library";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
+/// Second essai, plus patient, des adresses locales avant de se rabattre sur un relais Plex
+/// (un Wi-Fi qui vient de se réveiller peut rater le premier essai).
+const LOCAL_RETRY_TIMEOUT: Duration = Duration::from_secs(8);
+/// Adresse publique ou relais : on retente une meilleure adresse au plus à ce rythme.
+pub const UPGRADE_EVERY: Duration = Duration::from_secs(120);
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Serveur Plex mémorisé (config.json). Le jeton est dans le trousseau, pas ici.
@@ -191,7 +196,11 @@ pub async fn resources(http: &Client, cid: &str, account_token: &str) -> Result<
 }
 
 pub async fn probe(http: &Client, cid: &str, uri: &str, token: &str) -> bool {
-    match req(http, Method::GET, &format!("{uri}/identity"), cid, Some(token)).timeout(PROBE_TIMEOUT).send().await {
+    probe_within(http, cid, uri, token, PROBE_TIMEOUT).await
+}
+
+async fn probe_within(http: &Client, cid: &str, uri: &str, token: &str, timeout: Duration) -> bool {
+    match req(http, Method::GET, &format!("{uri}/identity"), cid, Some(token)).timeout(timeout).send().await {
         Ok(r) => r.status().is_success(),
         Err(_) => false,
     }
@@ -202,17 +211,42 @@ pub fn sort_connections(conns: &mut [ResConn]) {
     conns.sort_by_key(|c| (c.relay, !c.local, !c.uri.starts_with("https")));
 }
 
+/// Meilleure connexion qui a répondu (`ok` suit l'ordre de `conns`, déjà triées).
+pub fn best(ok: &[bool]) -> Option<usize> {
+    ok.iter().position(|&b| b)
+}
+
+/// Adresses locales à réessayer plus longtemps : seulement si rien n'a répondu ou si la
+/// meilleure réponse vient d'un relais (lent, et qui ne sert pas les conversions HLS).
+pub fn local_retries(conns: &[ResConn], winner: Option<usize>) -> Vec<usize> {
+    if winner.is_some_and(|w| !conns[w].relay) {
+        return Vec::new();
+    }
+    conns.iter().enumerate().filter(|(i, c)| c.local && !c.relay && Some(*i) != winner).map(|(i, _)| i).collect()
+}
+
+/// Adresse enregistrée à remplacer si possible : publique (« remote ») ou relais, et dernier
+/// essai de remplacement absent ou plus vieux que `UPGRADE_EVERY`.
+pub fn upgrade_due(kind: &str, since_last_try: Option<Duration>) -> bool {
+    matches!(kind, "remote" | "relay") && since_last_try.map_or(true, |d| d >= UPGRADE_EVERY)
+}
+
 /// Teste toutes les connexions d'un serveur en parallèle et garde la meilleure qui répond.
 /// Jamais le jeton du compte : sans jeton propre au serveur, on n'y va pas.
 pub async fn connect(http: &Client, cid: &str, res: &Resource) -> Option<(Server, String)> {
     let token = res.access_token.clone().filter(|t| !t.is_empty())?;
     let mut conns = res.connections.clone();
     sort_connections(&mut conns);
-    let checks = conns.iter().map(|c| {
-        let token = token.as_str();
-        async move { probe(http, cid, &c.uri, token).await.then(|| c.clone()) }
-    });
-    let c = join_all(checks).await.into_iter().flatten().next()?;
+    let ok = join_all(conns.iter().map(|c| probe(http, cid, &c.uri, &token))).await;
+    let mut winner = best(&ok);
+    let retry = local_retries(&conns, winner);
+    if !retry.is_empty() {
+        let again = join_all(retry.iter().map(|&i| probe_within(http, cid, &conns[i].uri, &token, LOCAL_RETRY_TIMEOUT))).await;
+        if let Some(k) = best(&again) {
+            winner = Some(retry[k]);
+        }
+    }
+    let c = conns[winner?].clone();
     let kind = if c.relay { "relay" } else if c.local { "local" } else { "remote" };
     Some((
         Server { machine_id: res.client_identifier.clone(), name: res.name.clone(), uri: c.uri, owned: res.owned, kind: kind.into() },
@@ -764,6 +798,35 @@ mod tests {
         sort_connections(&mut conns);
         assert!(conns[0].local && conns[0].uri.starts_with("https"));
         assert!(conns.last().unwrap().relay);
+    }
+
+    #[test]
+    fn connection_choice() {
+        let c = |local: bool, relay: bool| ResConn { uri: String::new(), local, relay };
+        // Triées : locale, publique, relais.
+        let conns = [c(true, false), c(false, false), c(false, true)];
+        assert_eq!(best(&[true, true, true]), Some(0));
+        assert_eq!(best(&[false, true, true]), Some(1));
+        assert_eq!(best(&[false, false, false]), None);
+        // Adresse publique qui répond : on la prend sans attendre plus l'adresse locale.
+        assert!(local_retries(&conns, Some(1)).is_empty());
+        assert!(local_retries(&conns, Some(0)).is_empty());
+        // Seul le relais répond, ou rien : l'adresse locale a droit à un second essai plus long.
+        assert_eq!(local_retries(&conns, Some(2)), vec![0]);
+        assert_eq!(local_retries(&conns, None), vec![0]);
+        // Pas d'adresse locale : rien à réessayer.
+        assert!(local_retries(&[c(false, false), c(false, true)], Some(1)).is_empty());
+    }
+
+    #[test]
+    fn upgrade_schedule() {
+        let s = Duration::from_secs;
+        assert!(!upgrade_due("local", None), "adresse locale : rien à améliorer");
+        assert!(!upgrade_due("manual", None), "adresse saisie à la main : gardée");
+        assert!(upgrade_due("remote", None));
+        assert!(upgrade_due("relay", None));
+        assert!(!upgrade_due("relay", Some(s(30))), "au plus toutes les 2 minutes");
+        assert!(upgrade_due("remote", Some(s(120))));
     }
 
     #[test]

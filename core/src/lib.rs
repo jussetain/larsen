@@ -125,6 +125,8 @@ struct Inner {
     /// Connexions Plex vérifiées récemment (serveur → heure) : le flux confié au lecteur part
     /// sur une adresse qui répond (l'adresse locale enregistrée en Wi-Fi est morte en 4G).
     live: Mutex<HashMap<String, Instant>>,
+    /// Dernier essai de remplacement d'une adresse publique ou d'un relais, par serveur.
+    upgraded: Mutex<HashMap<String, Instant>>,
 }
 
 /// Cœur de Larsen, un seul par application.
@@ -162,6 +164,7 @@ impl LarsenCore {
             alts: Mutex::new(HashMap::new()),
             sizes: Mutex::new(HashMap::new()),
             live: Mutex::new(HashMap::new()),
+            upgraded: Mutex::new(HashMap::new()),
             index: Default::default(),
         });
         if fresh {
@@ -598,6 +601,8 @@ impl LarsenCore {
     /// revérifiées avant le prochain flux.
     pub fn network_changed(&self) {
         self.inner.live.lock().unwrap().clear();
+        // Nouveau réseau : une meilleure adresse peut être joignable tout de suite.
+        self.inner.upgraded.lock().unwrap().clear();
     }
 
     /// Pochette (octets JPEG/PNG) d'une clé `artwork`, carrée, `size` pixels de côté.
@@ -953,6 +958,17 @@ impl Inner {
         let fresh = self.live.lock().unwrap().get(machine).is_some_and(|t| t.elapsed() < Duration::from_secs(30));
         if fresh {
             return Ok(c);
+        }
+        // Adresse publique ou relais (choisis faute de mieux à un moment) : on retente la
+        // découverte, qui préfère l'adresse locale, au plus toutes les 2 minutes.
+        let kind = self.cfg().plex_servers.iter().find(|s| s.machine_id == machine).map(|s| s.kind.clone()).unwrap_or_default();
+        let last = self.upgraded.lock().unwrap().get(machine).map(|t| t.elapsed());
+        if plex::upgrade_due(&kind, last) {
+            self.upgraded.lock().unwrap().insert(machine.to_string(), Instant::now());
+            if let Ok(better) = self.reconnect(machine).await {
+                self.live.lock().unwrap().insert(machine.to_string(), Instant::now());
+                return Ok(better);
+            }
         }
         let c = if plex::probe(&self.http, &self.cfg().client_id, &c.uri, &c.token).await { c } else { self.reconnect(machine).await? };
         self.live.lock().unwrap().insert(machine.to_string(), Instant::now());
