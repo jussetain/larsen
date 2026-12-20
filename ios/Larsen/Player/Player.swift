@@ -484,8 +484,6 @@ final class Player {
     /// Titre suivant : `auto` = fin naturelle du titre (répéter un titre : pas de suivant).
     private func nextIndex(auto: Bool) -> Int? {
         guard !queue.isEmpty else { return nil }
-        // Répéter un titre : le « suivant » est le même titre, préparé d'avance comme un suivant
-        // (enchaînement sans blanc, sans dépendre d'un rechargement au dernier moment).
         if auto && repeatMode == .one { return index }
         if index + 1 < queue.count { return index + 1 }
         return repeatMode == .all ? 0 : nil
@@ -495,7 +493,8 @@ final class Player {
     /// Le suivant prévu a-t-il changé (répétition, arrêt après le titre) ? Sinon on garde le
     /// préchargement : chaque nouveau flux peut lancer une conversion côté Plex.
     private func refreshPreload() {
-        let wanted = stopAfterTrack ? nil : nextIndex(auto: true)
+        updateEndAction()
+        let wanted = preloadTarget
         let have = preloaded == nil ? nil : preloadedIndex
         if wanted != have { preloadNext() }
     }
@@ -505,7 +504,8 @@ final class Player {
         let token = preloadToken
         if let p = preloaded, p !== engine.currentItem { engine.remove(p) }
         preloaded = nil
-        guard engine.currentItem != nil, !stopAfterTrack, let ni = nextIndex(auto: true) else { return }
+        updateEndAction()
+        guard engine.currentItem != nil, let ni = preloadTarget else { return }
         let track = queue[ni]
         Task {
             guard let item = try? await makeItem(track) else { return }
@@ -514,6 +514,21 @@ final class Player {
             preloaded = item
             preloadedIndex = ni
         }
+    }
+
+    /// Titre à précharger derrière le titre en cours. Rien quand on répète un titre : on revient
+    /// au début du même élément (voir restartInPlace). Un second flux du même titre ferait
+    /// demander à Plex une deuxième conversion du même morceau pendant la première, et
+    /// « Lecture impossible : ressource indisponible » (Opus converti en HLS, 21.5).
+    private var preloadTarget: Int? {
+        stopAfterTrack || repeatMode == .one ? nil : nextIndex(auto: true)
+    }
+
+    /// Répéter un titre : le lecteur garde l'élément fini (en pause) pour le relire du début ;
+    /// sinon il passe au suivant préchargé, ou se vide en fin de file.
+    private func updateEndAction() {
+        let action: AVPlayer.ActionAtItemEnd = repeatMode == .one && !stopAfterTrack ? .pause : .advance
+        if engine.actionAtItemEnd != action { engine.actionAtItemEnd = action }
     }
 
     /// Fenêtre de préchargement : titres à suivre dans l'ordre de lecture (avec la répétition
@@ -737,12 +752,42 @@ final class Player {
             return
         }
         if repeatMode == .one {
-            load(index, autoplay: true)
+            if engine.currentItem === item, item.status == .readyToPlay {
+                restartInPlace(item)
+            } else {
+                load(index, autoplay: true)
+            }
         } else if let n = nextIndex(auto: false) {
             load(n, autoplay: true)
         } else {
             reachedEnd()
         }
+    }
+
+    /// Répéter un titre : retour au début du même élément, sans nouveau flux. Si le serveur
+    /// ne sert plus le début (conversion terminée et effacée), on recharge le titre.
+    private func restartInPlace(_ item: TrackItem) {
+        log("Répétition : retour au début du même élément")
+        finishListen()
+        if let t = current { startListen(t) }
+        pendingSeek = 0
+        position = 0
+        let token = loadToken
+        engine.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] done in
+            Task { @MainActor in
+                guard let self, token == self.loadToken, self.engine.currentItem === item else { return }
+                if done {
+                    self.activateSession()
+                    self.engine.play()
+                } else {
+                    self.log("Retour au début impossible : rechargement du titre")
+                    self.load(self.index, autoplay: true)
+                }
+            }
+        }
+        report(.playing)
+        updateNowPlaying()
+        persist()
     }
 
     func log(_ text: String) {
