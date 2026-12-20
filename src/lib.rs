@@ -288,7 +288,7 @@ pub fn run() {
             app.manage(index::Index::default());
             app.manage(update::Pending::default());
             #[cfg(desktop)]
-            app.manage(video::Video::new());
+            app.manage(video::Video::new(app.path().app_config_dir()?));
             let listens = listens::Listens::new(app.path().app_config_dir()?, http_l.clone());
             app.manage(reco::Reco::new(app.path().app_config_dir()?, http_l.clone(), &listens));
             // Recherche hors bibliothèque (Service musical branché + interrupteur) : voir acquire/mod.rs.
@@ -382,8 +382,23 @@ pub fn run() {
             #[cfg(desktop)]
             video::video_status,
             #[cfg(desktop)]
-            video::video_get
+            video::video_get,
+            #[cfg(desktop)]
+            video::video_play,
+            #[cfg(desktop)]
+            video::video_ctl,
+            #[cfg(desktop)]
+            video::video_state,
+            #[cfg(desktop)]
+            video::video_set
         ])
-        .run(tauri::generate_context!())
-        .expect("erreur au lancement de Larsen");
+        .build(tauri::generate_context!())
+        .expect("erreur au lancement de Larsen")
+        .run(|_app, _event| {
+            // Sortie de Larsen, quel qu'en soit le chemin : mpv (vidéo) ne lui survit pas.
+            #[cfg(desktop)]
+            if let tauri::RunEvent::Exit = _event {
+                video::shutdown(_app);
+            }
+        });
 }

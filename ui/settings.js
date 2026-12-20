@@ -624,6 +624,7 @@
     ['lecture', 'Lecture', 'play'], ['apparence', 'Apparence', 'palette'], ['bibliotheque', 'Bibliothèque', 'disc'],
     ...(window.OndeMulti ? [['commune', 'Bibliothèque commune', 'users']] : []),
     ['systeme', 'Système', 'monitor'], ['integrations', 'Intégrations', 'plug'], ['recommandations', 'Recommandations', 'sparkle'], ['sources', 'Sources', 'server'],
+    ['video', 'Vidéo', 'film'], // affichée seulement si un serveur vidéo répond (video.js)
     ['raccourcis', 'Raccourcis', 'keyboard'], ['apropos', 'À propos', 'info'],
   ];
   const fmtHz = (f) => (f >= 1000 ? `${f / 1000}k` : String(f));
@@ -633,6 +634,7 @@
     ['Q', 'File d’attente'], ['F', 'Écran « En lecture »'], ['Échap', 'Fermer l’écran « En lecture » ou un menu'],
     ['Ctrl F', 'Rechercher'], ['Retour arrière · Alt ←', 'Page précédente'], ['~Boutons latéraux de la souris', 'Page précédente / suivante'],
     ['Ctrl ,', 'Réglages'], ['~Touches multimédia du clavier', 'Lecture, pause, titre suivant / précédent (via Windows)'],
+    ['~Pendant une vidéo', 'Espace : lecture / pause · ← / → : 10 s · M : muet · F : plein écran · Échap : quitter le plein écran'],
   ];
   const kb = (s) => (s.startsWith('~') ? `<span class="kb-txt">${esc(s.slice(1))}</span>`
     : s.split(' ').map((w) => (/^(·|\/)$/.test(w) ? `<span class="set-faint">${w}</span>` : `<kbd>${esc(w)}</kbd>`)).join(' '));
@@ -644,7 +646,7 @@
     return `<div class="page set-page">
       <nav class="set-nav" aria-label="Sections des réglages">
         <h1 class="page-title">Réglages</h1>
-        ${SECTIONS.map(([id, l, ic]) => `<button data-sec="${id}">${I[ic]}<span>${l}</span></button>`).join('')}
+        ${SECTIONS.filter(([id]) => id !== 'video' || window.OndeVideo?.hasServer()).map(([id, l, ic]) => `<button data-sec="${id}">${I[ic]}<span>${l}</span></button>`).join('')}
       </nav>
       <div class="set-body">
 
@@ -742,6 +744,8 @@
         ${row(null, 'Actualiser l’affichage', 'Recharge les listes depuis le serveur sans attendre l’expiration du cache.', btn('reload-ui', 'Actualiser', 'refresh', 'sm'))}
         ${row(null, 'Vider les caches', 'Réponses du serveur, couleurs des pochettes et flux transcodés gardés en mémoire.', btn('clear-cache', 'Vider', 'trash', 'sm'))}
       </section>
+
+      ${window.OndeVideo?.settingsSection() || ''}
 
       <section class="set-sec" id="set-raccourcis" aria-labelledby="h-raccourcis">
         <h2 id="h-raccourcis">Raccourcis</h2>

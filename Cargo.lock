@@ -2422,6 +2422,7 @@ dependencies = [
 name = "larsen-video"
 version = "0.1.0"
 dependencies = [
+ "futures",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -5086,6 +5087,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",

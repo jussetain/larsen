@@ -154,6 +154,7 @@ fn quit_app(app: &AppHandle) {
     let h = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(600));
+        crate::video::shutdown(&h); // mpv (vidéo) ne survit pas à Larsen
         h.exit(0);
     });
 }
@@ -230,6 +231,7 @@ pub fn desktop_set_close_to_tray(on: bool, d: State<Desktop>) {
 
 #[tauri::command]
 pub fn desktop_quit(app: AppHandle) {
+    crate::video::shutdown(&app); // mpv (vidéo) ne survit pas à Larsen
     app.exit(0);
 }
 

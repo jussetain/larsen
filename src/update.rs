@@ -65,5 +65,6 @@ pub async fn update_install(app: AppHandle, pending: State<'_, Pending>) -> Resu
     )
     .await
     .map_err(|e| format!("Installation impossible : {e}"))?;
+    crate::video::shutdown(&app); // mpv (vidéo) ne survit pas au redémarrage
     app.restart();
 }

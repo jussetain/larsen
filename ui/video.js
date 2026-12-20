@@ -8,6 +8,12 @@
      (saisons, épisodes), vsearch (le champ du haut cherche dans la vidéo sur ces vues).
    • Les images viennent directement du serveur (URL à jeton rendues absolues par Rust),
      sans en-tête Referer.
+   • Lecture : mpv dans sa propre fenêtre, lancé et piloté par Rust (`video_play`, `video_ctl`).
+     La page n'a jamais l'URL de flux ; elle suit l'évènement Tauri « onde://video ». Tant
+     qu'une séance est active, une barre vidéo remplace le pied lecteur ; le clavier et les
+     touches multimédia vont à la vidéo (crochets dans app.js et nowplaying.js) ; lancer une
+     vidéo met la musique en pause, et inversement.
+   • Réglages › Vidéo : chemin de mpv, passthrough audio, langues préférées.
    Chargé après sources.js. API : window.OndeVideo (absente sur mobile). */
 (() => {
   if (window.LARSEN_MOBILE || document.documentElement.classList.contains('ios')) return;
@@ -203,7 +209,262 @@
     },
     'v-play': (el) => play({ type: el.dataset.type, id: +el.dataset.id, startMs: el.dataset.start != null ? +el.dataset.start : null }),
   });
-  function play() { toast('Lecture vidéo indisponible dans cette version'); }
+
+  /* ───────────────────────── Lecture (mpv) ───────────────────────── */
+  I.stop = I.stop || solid('<rect x="6" y="6" width="12" height="12" rx="2.2"/>');
+  I.back10 = stroke('<path d="M4.5 12a7.5 7.5 0 1 0 2.6-5.7"/><path d="M4 4.5v4h4"/><path d="M9.6 10.2l1.2-.8v5.4M13.6 12c0-1.5.6-2.5 1.5-2.5s1.5 1 1.5 2.5-.6 2.5-1.5 2.5-1.5-1-1.5-2.5z" stroke-width="1.5"/>');
+  I.fwd10 = stroke('<path d="M19.5 12a7.5 7.5 0 1 1-2.6-5.7"/><path d="M20 4.5v4h-4"/><path d="M8.1 10.2l1.2-.8v5.4M12.1 12c0-1.5.6-2.5 1.5-2.5s1.5 1 1.5 2.5-.6 2.5-1.5 2.5-1.5-1-1.5-2.5z" stroke-width="1.5"/>');
+  const T = window.__TAURI__;
+  let SES = null;      // séance : { info, state, tracks, chapters }
+  let starting = false, dragging = false, lastSmtc = 0;
+
+  const bar = document.createElement('footer');
+  bar.className = 'vbar';
+  bar.hidden = true;
+  bar.innerHTML = `<div class="vb-left"><div class="vb-ic">${I.film}</div>
+      <div class="pb-meta"><div class="pb-title" id="vbTitle"></div><div class="pb-artist" id="vbSub"></div></div></div>
+    <div class="vb-center">
+      <div class="controls">
+        <button class="ctl" data-act="v-ctl" data-cmd="seek-by" data-value="-10000" title="Reculer de 10 s (←)">${I.back10}</button>
+        <button class="play-btn" id="vbToggle" data-act="v-ctl" data-cmd="toggle" title="Lecture / pause (Espace)">${I.pause}</button>
+        <button class="ctl" data-act="v-ctl" data-cmd="seek-by" data-value="10000" title="Avancer de 10 s (→)">${I.fwd10}</button>
+        <button class="ctl" id="vbNext" data-act="v-next" title="Épisode suivant" hidden>${I.next}</button>
+      </div>
+      <div class="seekrow"><span class="vt-cur">0:00</span>
+        <div class="slider vseek"><div class="track"><div class="fill"></div></div><div class="knob"></div></div>
+        <span class="vt-dur">0:00</span></div>
+    </div>
+    <div class="vb-right">
+      <button class="vb-menu" data-act="v-menu" data-m="audio">Audio</button>
+      <button class="vb-menu" data-act="v-menu" data-m="subtitle">Sous-titres</button>
+      <button class="vb-menu" id="vbChap" data-act="v-menu" data-m="chapters" hidden>Chapitres</button>
+      <button class="ctl" id="vbMute" data-act="v-ctl" data-cmd="mute" title="Muet (M)">${I.volume}</button>
+      <div class="slider vvol"><div class="track"><div class="fill"></div></div><div class="knob"></div></div>
+      <button class="ctl" id="vbFull" data-act="v-ctl" data-cmd="fullscreen" title="Plein écran (F)">${I.expand}</button>
+      <button class="ctl" data-act="v-ctl" data-cmd="stop" title="Arrêter">${I.stop}</button>
+    </div>`;
+  document.body.append(bar);
+  const q = (sel) => bar.querySelector(sel);
+
+  const ctl = (cmd, value) => invoke('video_ctl', { cmd: value === undefined ? { cmd } : { cmd, value } }).catch((e) => { if (SES) toast(String(e)); });
+  const durationMs = () => SES?.state?.durationMs || SES?.info?.media?.durationMs || 0;
+
+  function paint() {
+    if (!SES) return;
+    const st = SES.state, d = durationMs();
+    q('#vbToggle').innerHTML = st.paused ? I.play : I.pause;
+    q('#vbMute').innerHTML = st.muted || st.volume === 0 ? I.mute : st.volume < 50 ? I.volumeLow : I.volume;
+    q('#vbFull').classList.toggle('on', !!st.fullscreen);
+    q('.vvol').style.setProperty('--v', clamp((st.volume ?? 100) / 100, 0, 1));
+    bar.classList.toggle('buffering', !!st.buffering);
+    if (!dragging) {
+      q('.vseek').style.setProperty('--v', d ? clamp(st.positionMs / d, 0, 1) : 0);
+      q('.vt-cur').textContent = fmt(st.positionMs);
+    }
+    q('.vt-dur').textContent = fmt(d);
+    q('#vbChap').hidden = (SES.chapters?.length || 0) < 2;
+  }
+  function paintInfo() {
+    const it = SES.info.item || {};
+    q('#vbTitle').textContent = it.type === 'episode' ? it.title || SES.info.title : SES.info.title || it.title || 'Vidéo';
+    q('#vbSub').textContent = it.type === 'episode' ? [it.show?.title, epCode(it)].filter(Boolean).join(' · ') : [it.year || '', techLine(it.media)].filter(Boolean).join(' · ');
+    q('#vbNext').hidden = !SES.info.next;
+    q('#vbNext').title = SES.info.next ? `Épisode suivant : ${fullTitle(SES.info.next)}` : 'Épisode suivant';
+  }
+  function show() {
+    bar.hidden = false;
+    document.body.classList.add('video-on');
+    paintInfo(); paint(); smtc(true);
+  }
+  function end() {
+    if (!SES) return;
+    SES = null;
+    bar.hidden = true;
+    document.body.classList.remove('video-on');
+    closeMenu();
+    restoreMusic();
+  }
+
+  /* SMTC (menu volume de Windows, touches multimédia) et zone de notification : le titre de la vidéo. */
+  const desk = (cmd, args) => invoke(cmd, args).catch(() => {});
+  function smtc(meta = false) {
+    if (!SES) return;
+    const it = SES.info.item || {};
+    if (meta) desk('desktop_now_playing', { title: it.type === 'episode' ? fullTitle(it) : SES.info.title || it.title || 'Vidéo', artist: it.type === 'episode' ? it.show?.title || '' : '', album: '', cover: null, durationMs: durationMs() || null });
+    lastSmtc = Date.now();
+    desk('desktop_playback', { playing: !SES.state.paused, stopped: false, positionMs: Math.round(SES.state.positionMs || 0) });
+  }
+  // Fin de la vidéo : le système retrouve le titre de musique en cours (ou plus rien).
+  function restoreMusic() {
+    const t = P.cur;
+    if (!t) return desk('desktop_playback', { playing: false, stopped: true, positionMs: null });
+    const thumb = trackThumb(t);
+    desk('desktop_now_playing', { title: t.title || '', artist: trackArtist(t), album: t.parentTitle || '', cover: thumb && isPlex(t) ? art(thumb, 512, srvOf(t)) : null, durationMs: t.duration ? Math.round(t.duration) : null });
+    desk('desktop_playback', { playing: !audio.paused, stopped: false, positionMs: Math.round(audio.currentTime * 1000) });
+  }
+
+  function mpvMissing() {
+    const hint = ST?.windows ? 'Installation : « winget install mpv » dans un terminal, ou chemin de mpv.exe dans Réglages › Vidéo.'
+      : 'Installation : paquet « mpv » de la distribution, ou chemin de mpv dans Réglages › Vidéo.';
+    const dlg = window.OndePlaylists?.dialog;
+    if (!dlg) return toast(`mpv introuvable. ${hint}`);
+    dlg({ title: 'mpv introuvable', text: hint, ok: 'Réglages' }).then((ok) => { if (ok) go('settings', 'video'); });
+  }
+
+  async function play({ type, id, startMs = null }) {
+    if (starting) return;
+    starting = true;
+    try {
+      const info = await invoke('video_play', { args: { type, id, startMs } });
+      // La vidéo démarre : la musique se met en pause.
+      if (!audio.paused) audio.pause();
+      const prev = SES?.state || {};
+      SES = {
+        info, tracks: [], chapters: [],
+        state: { volume: 100, muted: false, fullscreen: false, ...prev, positionMs: startMs ?? info.resume?.positionMs ?? 0, durationMs: info.media?.durationMs || 0, paused: false, buffering: false, aid: null, sid: null, chapter: null },
+      };
+      show();
+    } catch (e) {
+      const m = String(e);
+      if (m.includes('mpv introuvable')) mpvMissing(); else toast(m);
+    }
+    starting = false;
+  }
+
+  function onEvent(p) {
+    if (!p || !SES) return;
+    if (p.type === 'state') {
+      const was = SES.state.paused;
+      SES.state = p.state;
+      // La vidéo reprend : la musique se met en pause.
+      if (!p.state.paused && !audio.paused) audio.pause();
+      paint();
+      if (was !== p.state.paused || Date.now() - lastSmtc > 5000) smtc();
+    } else if (p.type === 'tracks') SES.tracks = p.tracks || [];
+    else if (p.type === 'chapters') { SES.chapters = p.chapters || []; paint(); }
+    else if (p.type === 'loaded') smtc(true);
+    else if (p.type === 'error') toast(p.message);
+    else if (p.type === 'ended') { if (p.reason === 'error') toast(`Lecture interrompue${p.error ? ` : ${p.error}` : ''}`); end(); }
+    else if (p.type === 'closed') end();
+  }
+  T?.event?.listen?.('onde://video', ({ payload }) => onEvent(payload));
+  // La musique reprend : la vidéo se met en pause.
+  audio.addEventListener('play', () => { if (SES && !SES.state.paused) ctl('pause', true); });
+  // Page rechargée pendant une lecture : la barre revient.
+  invoke('video_state').then((s) => { if (s && !SES) { SES = s; SES.tracks ||= []; SES.chapters ||= []; show(); } }).catch(() => {});
+
+  /* Menus « Audio », « Sous-titres », chapitres */
+  const LANG3 = { fre: 'fr', fra: 'fr', eng: 'en', ger: 'de', deu: 'de', spa: 'es', ita: 'it', jpn: 'ja', por: 'pt', dut: 'nl', nld: 'nl', rus: 'ru', chi: 'zh', zho: 'zh', kor: 'ko', ara: 'ar', swe: 'sv', dan: 'da', nor: 'no', fin: 'fi', pol: 'pl', tur: 'tr', gre: 'el', ell: 'el', cze: 'cs', ces: 'cs', hun: 'hu', rum: 'ro', ron: 'ro', heb: 'he', hin: 'hi', tha: 'th', ukr: 'uk', vie: 'vi' };
+  const CHANNELS = { 1: 'mono', 2: 'stéréo', 6: '5.1', 8: '7.1' };
+  function trackLabel(t) {
+    const lang = t.lang ? langName(LANG3[t.lang.toLowerCase()] || t.lang) : '';
+    const tech = [t.codec ? t.codec.toUpperCase().replace('HDMV_PGS_SUBTITLE', 'PGS').replace('SUBRIP', 'SRT').replace('DVD_SUBTITLE', 'VOBSUB') : '', CHANNELS[t.channels] || ''].filter(Boolean).join(' ');
+    const title = t.title && t.title.toLowerCase() !== lang.toLowerCase() ? t.title : '';
+    return [lang, title, t.forced ? 'forcés' : '', tech].filter(Boolean).join(' · ') || `Piste ${t.id}`;
+  }
+  function menuEntries(kind) {
+    const st = SES.state;
+    if (kind === 'chapters') return SES.chapters.map((c, i) => ({ label: c.title || `Chapitre ${i + 1}`, badge: fmt(c.startMs), on: i === st.chapter, run: () => ctl('chapter', i) }));
+    const audioMenu = kind === 'audio';
+    const list = SES.tracks.filter((t) => t.kind === kind).map((t) => ({ label: trackLabel(t), on: t.id === (audioMenu ? st.aid : st.sid), run: () => ctl(kind, t.id) }));
+    if (audioMenu) return list.length ? list : [{ label: 'Aucune piste audio', disabled: true, run: () => {} }];
+    return [{ label: 'Aucun', on: st.sid == null, run: () => ctl('subtitle', null) }, ...list];
+  }
+
+  bindSlider(q('.vseek'), {
+    onInput: (f) => { dragging = true; q('.vt-cur').textContent = fmt(f * durationMs()); },
+    onCommit: (f) => { dragging = false; if (SES && durationMs()) { SES.state.positionMs = f * durationMs(); ctl('seek-to', Math.round(SES.state.positionMs)); } },
+  });
+  bindSlider(q('.vvol'), { onInput: (f) => { if (SES) { SES.state.volume = f * 100; if (SES.state.muted) ctl('mute', false); ctl('volume', Math.round(f * 100)); } } });
+  q('.vvol').addEventListener('wheel', (e) => { e.preventDefault(); if (SES) ctl('volume', clamp(Math.round((SES.state.volume ?? 100) - Math.sign(e.deltaY) * 5), 0, 100)); }, { passive: false });
+
+  Object.assign(ACTIONS, {
+    'v-ctl': (el) => { if (SES) ctl(el.dataset.cmd, el.dataset.value != null ? +el.dataset.value : undefined); },
+    'v-next': () => { const n = SES?.info?.next; if (n) play({ type: 'episode', id: n.id, startMs: 0 }); },
+    'v-menu': (el) => {
+      if (!SES) return;
+      const entries = menuEntries(el.dataset.m), r = el.getBoundingClientRect();
+      openMenu(r.left, r.top - 14 - Math.min(entries.length, 12) * 36, entries);
+    },
+  });
+
+  /* Clavier et touches multimédia pendant une séance (appelés en tête des gestionnaires de app.js
+     et de nowplaying.js) : rendent `true` quand la vidéo a pris la commande. */
+  function key(e) {
+    if (!SES || e.ctrlKey || e.altKey || e.metaKey) return false;
+    const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    if (k === ' ') ctl('toggle');
+    else if (k === 'ArrowRight') ctl('seek-by', 10000);
+    else if (k === 'ArrowLeft') ctl('seek-by', -10000);
+    else if (k === 'm') ctl('mute');
+    else if (k === 'f') ctl('fullscreen');
+    else if (k === 'Escape' && SES.state.fullscreen) ctl('fullscreen', false);
+    else return false;
+    e.preventDefault();
+    return true;
+  }
+  function media(a) {
+    if (!SES) return false;
+    if (a && typeof a === 'object' && 'seek' in a) { ctl('seek-to', Math.max(0, Math.round(+a.seek * 1000))); return true; }
+    ({
+      play: () => ctl('pause', false), pause: () => ctl('pause', true), toggle: () => ctl('toggle'), stop: () => ctl('stop'),
+      next: () => ACTIONS['v-next'](), prev: () => ctl('seek-to', 0),
+      'seek-fwd': () => ctl('seek-by', 10000), 'seek-back': () => ctl('seek-by', -10000),
+    })[a]?.();
+    return true;
+  }
+
+  /* ───────────────────────── Réglages › Vidéo ───────────────────────── */
+  const swBtn = (k, on, label) => `<button class="sw" role="switch" aria-checked="${!!on}" data-vset="${k}" aria-label="${esc(label)}"><i></i></button>`;
+  const setRow = (title, hint, control, cls = '') => `<div class="set-row${cls}"><div class="set-lbl"><div class="set-t">${esc(title)}</div>${hint ? `<p>${hint}</p>` : ''}</div><div class="set-ctl">${control}</div></div>`;
+  function settingsBody() {
+    const s = ST?.settings || {}, m = ST?.mpv || {};
+    const servers = (ST?.servers || []).filter((x) => x.available);
+    const install = ST?.windows ? 'Installation : <code class="sel-text">winget install mpv</code> dans un terminal, ou chemin de mpv.exe ci-dessous.'
+      : 'Installation : paquet <code class="sel-text">mpv</code> de la distribution, ou chemin de mpv ci-dessous.';
+    const mpvState = m.found
+      ? `<span class="set-dot local"></span><span>mpv${m.version ? ` ${esc(m.version)}` : ''} trouvé</span><code class="sel-text">${esc(m.path)}</code>`
+      : `<span class="set-dot off"></span><span>mpv introuvable</span>`;
+    return `${servers.length > 1 ? setRow('Serveur vidéo', 'Source gregoarr dont viennent les films et les séries.',
+        `<div class="seg set-seg">${servers.map((x) => `<button class="${x.source === ST.active || (!ST.active && x.source === s.source) ? 'on' : ''}" data-vset="source" data-v="${esc(x.source)}">${esc(x.name)}</button>`).join('')}</div>`) : ''}
+      ${setRow('Films et séries', 'Entrées « Films » et « Séries » du rail.', swBtn('off', !s.off, 'Films et séries'))}
+      <h3 class="set-group">Lecteur</h3>
+      <div class="set-row vid-mpv"><div class="set-lbl"><div class="set-t">mpv</div>
+          <p>La vidéo est lue par mpv, dans sa propre fenêtre.${m.found ? '' : ` ${install}`}</p>
+          <div class="vid-state">${mpvState}</div>
+          <div class="lf-form vid-form"><input class="field set-field" id="vidMpv" placeholder="${ST?.windows ? 'Chemin de mpv.exe (vide : recherche automatique)' : 'Chemin de mpv (vide : recherche automatique)'}" spellcheck="false" autocomplete="off" value="${esc(s.mpv_path || '')}">
+            <div class="lf-actions"><button class="btn-pill set-btn primary" data-vset="mpv_path">${I.check || ''}Enregistrer</button></div></div>
+          ${s.mpv_path && m.found && !m.custom ? '<p class="set-faint">Ce chemin ne désigne pas mpv : celui trouvé automatiquement est utilisé.</p>' : ''}</div></div>
+      ${setRow('Passthrough audio', 'Le son Dolby et DTS part tel quel vers l’ampli (HDMI, S/PDIF). Pris en compte au prochain lancement de mpv.', swBtn('passthrough', s.passthrough, 'Passthrough audio'))}
+      ${setRow('Langues audio préférées', 'Codes séparés par des virgules, par ordre de préférence. Vide : piste par défaut du fichier.', `<input class="field set-field vid-lang" data-vset="alang" placeholder="fr,en" spellcheck="false" autocomplete="off" value="${esc(s.alang || '')}">`)}
+      ${setRow('Langues de sous-titres préférées', 'Vide : aucun sous-titre choisi d’office.', `<input class="field set-field vid-lang" data-vset="slang" placeholder="fr,en" spellcheck="false" autocomplete="off" value="${esc(s.slang || '')}">`)}`;
+  }
+  // Section entière des Réglages ; vide sans serveur vidéo (rien ne change alors dans l'application).
+  const settingsSection = () => (hasServer() ? `<section class="set-sec" id="set-video" aria-labelledby="h-video"><h2 id="h-video">Vidéo</h2><div id="vidSet">${settingsBody()}</div></section>` : '');
+  async function setVideo(patch, done = '') {
+    try {
+      ST = await invoke('video_set', { patch });
+      $$('.nav-item[data-go="movies"], .nav-item[data-go="shows"]').forEach((n) => { n.hidden = !on(); });
+      const box = document.getElementById('vidSet');
+      if (box) box.innerHTML = settingsBody();
+      if (done) toast(done);
+    } catch (e) { toast(String(e)); }
+  }
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('#vidSet button[data-vset]');
+    if (!b) return;
+    e.stopPropagation();
+    const k = b.dataset.vset;
+    if (k === 'off') setVideo({ off: b.getAttribute('aria-checked') === 'true' });
+    else if (k === 'passthrough') setVideo({ passthrough: b.getAttribute('aria-checked') !== 'true' });
+    else if (k === 'source') { hasAnime = null; setVideo({ source: b.dataset.v }); }
+    else if (k === 'mpv_path') setVideo({ mpv_path: document.getElementById('vidMpv')?.value || '' }).then(() => toast(ST?.mpv?.found ? `mpv${ST.mpv.version ? ` ${ST.mpv.version}` : ''} trouvé` : 'mpv introuvable'));
+  }, true);
+  document.addEventListener('change', (e) => {
+    const f = e.target.closest?.('#vidSet input[data-vset]');
+    if (f) setVideo({ [f.dataset.vset]: f.value }, 'Langues enregistrées');
+  });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.id === 'vidMpv') { e.preventDefault(); $('#vidSet [data-vset="mpv_path"]')?.click(); } });
 
   /* ───────────────────────── Intégration ───────────────────────── */
   // Appelé par render() (app.js) : sélecteur de bibliothèque masqué, champ de recherche et rail.
@@ -223,6 +484,6 @@
 
   window.OndeVideo = {
     ready: () => first, refresh, active: on, hasServer, isView: (name) => VIEW_NAMES.has(name), onRender, sourceRow,
-    labels: { langName, fullTitle, epCode },
+    play, key, media, playing: () => !!SES, settingsSection,
   };
 })();

@@ -1054,6 +1054,8 @@ $('#search').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.ta
 
 /* Clavier */
 document.addEventListener('keydown', (e) => {
+  // Séance vidéo (video.js) : Espace, flèches, M, F et Échap pilotent la vidéo.
+  if (!e.target.closest('input, textarea') && window.OndeVideo?.key(e)) return;
   if (e.target.closest('input, textarea') || !S.section) return;
   const k = e.key;
   if (k === ' ') { e.preventDefault(); toggle(); }
@@ -1079,8 +1081,9 @@ document.addEventListener('mouseup', (e) => { if (e.button === 3) back(); if (e.
 
 if ('mediaSession' in navigator) {
   const ms = navigator.mediaSession;
-  ms.setActionHandler('play', () => audio.play());
-  ms.setActionHandler('pause', () => audio.pause());
+  // Séance vidéo (video.js) : lecture et pause vont à la vidéo.
+  ms.setActionHandler('play', () => { if (!window.OndeVideo?.media('play')) audio.play(); });
+  ms.setActionHandler('pause', () => { if (!window.OndeVideo?.media('pause')) audio.pause(); });
   ms.setActionHandler('nexttrack', next);
   ms.setActionHandler('previoustrack', prev);
 }

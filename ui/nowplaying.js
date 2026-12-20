@@ -472,6 +472,7 @@
   }
   if (T?.event?.listen) {
     T.event.listen('onde://media', ({ payload: a }) => {
+      if (window.OndeVideo?.media(a)) return; // séance vidéo (video.js) : les touches multimédia la pilotent
       if (a && typeof a === 'object' && 'seek' in a) return PL.seek(+a.seek);
       ({
         play: PL.play, pause: PL.pause, toggle: PL.toggle, next: PL.next, prev: PL.prev, stop: PL.pause,

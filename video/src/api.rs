@@ -369,10 +369,38 @@ pub fn absolutize_images(v: &mut Value, origin: &str) {
 }
 
 impl Item {
+    /// Titre affiché par le lecteur (fenêtre, barre de lecture) : « Dune (2021) »,
+    /// « Dark · S01E01 · Secrets ».
+    pub fn display_title(&self) -> String {
+        if self.kind == "episode" {
+            let code = match (self.season, self.episode) {
+                (Some(s), Some(e)) => format!("S{s:02}E{e:02}"),
+                _ => String::new(),
+            };
+            let show = self.show.as_ref().map(|s| s.title.as_str()).unwrap_or("");
+            let parts: Vec<&str> = [show, code.as_str(), self.title.as_str()].into_iter().filter(|p| !p.is_empty()).collect();
+            return parts.join(" · ");
+        }
+        if self.year > 0 && !self.title.is_empty() {
+            return format!("{} ({})", self.title, self.year);
+        }
+        self.title.clone()
+    }
+
     fn absolutize(&mut self, origin: &str) {
         for u in [&mut self.poster, &mut self.backdrop, &mut self.still] {
             *u = join_origin(origin, u);
         }
+    }
+}
+
+impl Subtitle {
+    /// Libellé d'un fichier de sous-titres dans le menu du lecteur : « FR · forcés · SRT ».
+    pub fn label(&self) -> String {
+        let lang = self.language.to_uppercase();
+        let codec = self.codec.to_uppercase();
+        let parts: Vec<&str> = [lang.as_str(), if self.forced { "forcés" } else { "" }, if self.sdh { "SDH" } else { "" }, codec.as_str()].into_iter().filter(|p| !p.is_empty()).collect();
+        if parts.is_empty() { "Sous-titres".into() } else { parts.join(" · ") }
     }
 }
 
@@ -539,6 +567,20 @@ mod tests {
         let p: Playback = serde_json::from_str(r#"{"method":"direct","stream":{"url":"/x"},"future":{"a":1}}"#).unwrap();
         assert_eq!(p.stream.unwrap().url, "/x");
         assert_eq!(p.resume.position_ms, 0);
+    }
+
+    #[test]
+    fn titles_and_labels() {
+        let m: Item = serde_json::from_str(&fixture("movie.json")).unwrap();
+        assert_eq!(m.display_title(), "Dune (2021)");
+        let e: Item = serde_json::from_str(&fixture("episode.json")).unwrap();
+        assert_eq!(e.display_title(), "Dark · S01E01 · Secrets");
+        assert_eq!(Item { kind: "episode".into(), title: "Pilote".into(), ..Default::default() }.display_title(), "Pilote");
+        assert_eq!(Item::default().display_title(), "");
+        let p: Playback = serde_json::from_str(&fixture("playback_episode.json")).unwrap();
+        assert_eq!(p.external_subtitles[0].label(), "FR · SRT");
+        assert_eq!(p.external_subtitles[1].label(), "EN · forcés · ASS");
+        assert_eq!(Subtitle::default().label(), "Sous-titres");
     }
 
     #[test]
