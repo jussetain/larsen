@@ -56,7 +56,8 @@ async fn call(http: &Client, url: &str, key: &str, method: Method, path: &str, b
     Err(match (status, msg) {
         (401 | 403, _) => "Clé d'API refusée.".into(),
         (_, Some(m)) => m,
-        (502, None) => "Le catalogue en ligne est injoignable.".into(),
+        // Sans corps JSON : réponse d'un intermédiaire (Cloudflare, proxy), le service est hors d'atteinte.
+        (502..=504, None) => "Le service musical est injoignable pour l'instant.".into(),
         (s, None) => format!("Le service a répondu {s}."),
     })
 }
@@ -189,7 +190,7 @@ impl LarsenCore {
             if !video_ids.is_empty() {
                 body["videoIds"] = json!(video_ids);
             }
-            let v = call(&i.http, &url, &key, Method::POST, "/api/music/albums", Some(body), 60).await?.unwrap_or(Value::Null);
+            let v = call(&i.http, &url, &key, Method::POST, "/api/music/albums", Some(body), 30).await?.unwrap_or(Value::Null);
             parse_request(&v).ok_or_else(|| CoreError::msg("Réponse du service illisible."))
         })
         .await
