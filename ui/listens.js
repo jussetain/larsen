@@ -93,14 +93,14 @@
     ['enabled', 'Envoyer mes écoutes',
       'Chaque morceau écouté dans Larsen, quelle que soit sa source, est envoyé au service, y compris les morceaux passés, utiles aux recommandations. S’il est injoignable, les écoutes attendent sur ce PC et partent plus tard. Quand c’est activé, Larsen ne scrobble plus lui-même sur Last.fm : le service s’en charge.'],
     ['daily', 'Découvertes du jour',
-      'La playlist que le service prépare chaque jour, à l’accueil dans « Pour toi », avec « Garder ».'],
+      'La playlist que le service prépare chaque jour, à l’accueil dans « Pour vous », avec « Garder ».'],
     ['acquire', 'Recherche et téléchargements',
-      'La recherche propose aussi des albums et des titres absents de tes serveurs, que le service peut télécharger ; une fois importés dans Plex, ils s’écoutent comme les autres. Tes recherches sont alors envoyées au service, qui interroge YouTube Music ; les pochettes viennent des serveurs d’images de Google.'],
+      'La recherche propose aussi des albums et des titres absents de vos serveurs, que le service peut télécharger ; une fois importés dans Plex, ils s’écoutent comme les autres. Vos recherches sont alors envoyées au service, qui interroge YouTube Music ; les pochettes viennent des serveurs d’images de Google.'],
   ];
   const when = (s) => (s ? new Date(s * 1000).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'jamais');
   function plugHtml() {
     if (!ST) return '<p class="set-faint">Indisponible.</p>';
-    if (!ST.plugged) return `<div class="lst-state"><span class="set-dot"></span><span>Non branché : renseigne l’adresse et la clé${ST.url && !ST.has_key ? ' (clé manquante)' : ''}. Les réglages ci-dessous s’appliqueront dès qu’il le sera.</span></div>`;
+    if (!ST.plugged) return `<div class="lst-state"><span class="set-dot"></span><span>Non branché : renseignez l’adresse et la clé${ST.url && !ST.has_key ? ' (clé manquante)' : ''}. Les réglages ci-dessous s’appliqueront dès qu’il le sera.</span></div>`;
     return `<div class="lst-state"><span class="set-dot local"></span><span>Branché à ${esc(kindOf(ST.kind)[1])} · ${esc(ST.url)}</span></div>`;
   }
   function sendHtml() {
@@ -124,7 +124,7 @@
     const swRow = ([k, title, hint]) => `<div class="set-row"><div class="set-lbl"><div class="set-t">${title}</div><p>${hint}</p>${k === 'enabled' ? `<div data-lst="status">${sendHtml()}</div>` : ''}</div>
         <div class="set-ctl"><button class="sw" role="switch" aria-checked="${!!s[k]}" data-lst="sw" data-opt="${k}" aria-label="${esc(title)}"><i></i></button></div></div>`;
     return `<h3 class="set-group">Service musical</h3>
-      <p class="set-note set-faint">Branche Larsen à ton service musical auto-hébergé : il peut recevoir tes écoutes, te préparer des découvertes et télécharger ce qui manque à ta bibliothèque. Chaque usage se coupe séparément.</p>
+      <p class="set-note set-faint">Branchez Larsen à votre service musical auto-hébergé : il peut recevoir vos écoutes, vous préparer des découvertes et télécharger ce qui manque à votre bibliothèque. Chaque usage se coupe séparément.</p>
       <div class="set-row"><div class="set-lbl"><div class="set-t">Logiciel</div></div>
         <div class="set-ctl"><select class="sel" id="lstKind" aria-label="Logiciel du service musical">${KINDS.map(([v, l]) => `<option value="${esc(v)}"${v === kind[0] ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></div></div>
       <div class="lf-form lst-form">
@@ -150,7 +150,7 @@
     BUSY = true;
     try {
       if (b.dataset.lst === 'test') {
-        if (!url) return toast('Saisis l’adresse du service');
+        if (!url) return toast('Saisissez l’adresse du service');
         await call('listens_test', { url, key: keyIn || null });
         toast('Connexion réussie : adresse et clé acceptées');
       } else if (b.dataset.lst === 'sw') {
@@ -160,7 +160,7 @@
         toast(`${label} : ${v ? 'activé' : 'coupé'}${v && !ST?.plugged ? ' (dès que le service sera branché)' : ''}`);
         notifyOthers();
       } else {
-        if (url && !keyIn && !ST?.has_key) return toast('Saisis la clé d’API');
+        if (url && !keyIn && !ST?.has_key) return toast('Saisissez la clé d’API');
         ST = await call('listens_configure', { kind, url, key: keyIn || null });
         const k = document.getElementById('lstKey'); if (k) { k.value = ''; k.placeholder = ST?.has_key ? 'Clé enregistrée (laisser vide pour la garder)' : kindOf(kind)[2]; }
         toast(!url ? 'Service musical débranché' : ST?.plugged ? 'Service musical branché' : 'Service musical enregistré');

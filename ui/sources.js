@@ -85,7 +85,7 @@
      le navigateur du système, attend l'autorisation, puis range la clé de l'appareil dans le
      trousseau. Ni cette clé ni le code secret de l'attente ne viennent dans la page. */
   I.gregoarr = stroke('<rect x="3.5" y="5" width="17" height="14" rx="3.5"/><path d="M10.2 9.4v5.2l4.4-2.6z"/>');
-  const GL_NOTE = 'Larsen ouvre gregoarr dans ton navigateur : tu t’y connectes comme d’habitude, puis tu autorises cet ordinateur. Aucun mot de passe n’est saisi dans Larsen, et l’accès se retire à tout moment dans gregoarr › Compte › Appareils connectés.';
+  const GL_NOTE = 'Larsen ouvre gregoarr dans votre navigateur : vous vous y connectez comme d’habitude, puis vous autorisez cet ordinateur. Aucun mot de passe n’est saisi dans Larsen, et l’accès se retire à tout moment dans gregoarr › Compte › Appareils connectés.';
   // box : conteneur vide. id : source à reconnecter (pas de champ d'adresse). onDone(source) ; onCancel() en reconnexion.
   // preset : adresse déjà connue (lien « Lire dans Larsen ») : la demande de code part sans formulaire.
   function bindLink(box, { id = null, preset = '', onDone, onCancel }) {
@@ -115,22 +115,22 @@
       let s;
       try { s = await invoke('gregoarr_link_start', { url, id }); } catch (err) { if (!gone()) failed(String(err)); return; }
       if (gone()) return cancel();
-      box.innerHTML = `<div class="gl-wait"><p class="gl-lead">Autorise Larsen dans la page qui vient de s’ouvrir dans ton navigateur.</p>
+      box.innerHTML = `<div class="gl-wait"><p class="gl-lead">Autorisez Larsen dans la page qui vient de s’ouvrir dans votre navigateur.</p>
         <div class="gl-code sel-text" aria-label="Code de connexion">${esc(s.user_code)}</div>
-        <p class="gl-alt">Ou ouvre <span class="sel-text">${esc(s.link_url)}</span> et saisis ce code.</p>
-        ${wait('En attente de ton autorisation…')}
+        <p class="gl-alt">Ou ouvrez <span class="sel-text">${esc(s.link_url)}</span> et saisissez ce code.</p>
+        ${wait('En attente de votre autorisation…')}
         <div class="ss-actions"><button type="button" class="btn-pill" data-gl="open">Rouvrir la page</button><button type="button" class="btn-pill" data-gl="cancel">Annuler</button></div></div>`;
       const until = Date.now() + s.expires_in * 1000;
       let every = Math.max(1, s.interval || 2);
       const tick = async () => {
         if (gone()) return cancel();
-        if (Date.now() > until) { cancel(); return failed('Le code a expiré. Recommence pour en obtenir un nouveau.'); }
+        if (Date.now() > until) { cancel(); return failed('Le code a expiré. Recommencez pour en obtenir un nouveau.'); }
         let r;
         try { r = await invoke('gregoarr_link_poll'); } catch (err) { if (!gone()) failed(String(err)); return; }
         if (r.status === 'granted') return onDone?.(r.source);
         if (gone()) return cancel();
         if (r.status === 'denied') return failed('Accès refusé dans gregoarr.');
-        if (r.status === 'expired') return failed('Le code a expiré. Recommence pour en obtenir un nouveau.');
+        if (r.status === 'expired') return failed('Le code a expiré. Recommencez pour en obtenir un nouveau.');
         every = Math.max(1, r.interval || every);
         timer = setTimeout(tick, every * 1000);
       };
@@ -150,10 +150,10 @@
 
   /* ───────────────────────── Premier lancement ───────────────────────── */
   function welcome(box, msg = '') {
-    box.innerHTML = `${msg}<h2 class="auth-h">Ajoute ta première source</h2>
+    box.innerHTML = `${msg}<h2 class="auth-h">Ajoutez votre première source</h2>
       <div class="src-choices">
-        <button class="src-choice" data-auth="plex"><span class="src-ic">${I.plexMark}</span><span><b>Plex</b><small>Connexion avec ton compte, dans le navigateur</small></span>${I.fwd}</button>
-        <button class="src-choice" data-auth="gregoarr"><span class="src-ic">${I.gregoarr}</span><span><b>gregoarr</b><small>Musique, films et séries : connexion avec ton compte, dans le navigateur</small></span>${I.fwd}</button>
+        <button class="src-choice" data-auth="plex"><span class="src-ic">${I.plexMark}</span><span><b>Plex</b><small>Connexion avec votre compte, dans le navigateur</small></span>${I.fwd}</button>
+        <button class="src-choice" data-auth="gregoarr"><span class="src-ic">${I.gregoarr}</span><span><b>gregoarr</b><small>Musique, films et séries : connexion avec votre compte, dans le navigateur</small></span>${I.fwd}</button>
         <button class="src-choice" data-auth="subsonic"><span class="src-ic">${I.subsonic}</span><span><b>Subsonic / OpenSubsonic</b><small>Navidrome, Gonic, Airsonic… adresse et identifiants</small></span>${I.fwd}</button>
       </div>
       <button class="link" data-auth="manual">Plex : connexion manuelle (adresse + token)</button>`;
@@ -204,7 +204,7 @@
       <div class="mc-head"><span class="set-dot ${state[0]}"></span><span class="src-ic sm">${I.plexMark}</span><b>Plex</b><span class="set-faint">${esc(p.name || 'compte Plex')}${p.has_account ? ' · compte plex.tv' : ''}</span>
         <span class="mc-sp"></span><span class="mc-st">${esc(state[1])}</span>${sw('data-src="toggle" data-id="plex"', p.enabled, 'Activer Plex')}</div>
       <dl class="srv-dl src-dl">${p.uri ? `<dt>Adresse</dt><dd><code class="sel-text">${esc(p.uri)}</code></dd>` : ''}
-        <dt>Fonctions</dt><dd class="set-faint">Toutes les fonctions Plex : stations, mixes, analyse sonique, forme d’onde, nivellement Plex, bibliothèques partagées par tes amis.</dd></dl>
+        <dt>Fonctions</dt><dd class="set-faint">Toutes les fonctions Plex : stations, mixes, analyse sonique, forme d’onde, nivellement Plex, bibliothèques partagées par vos amis.</dd></dl>
       <div class="set-actions">${isHome ? btn('data-src="plex-ping"', 'Tester', 'clock', 'sm ghost') : ''}${p.has_account ? btn('data-src="plex-server"', 'Changer de serveur', 'server') : ''}${btn('data-src="plex-logout"', 'Se déconnecter', 'logout')}</div></div>`;
   }
   function subCard(s) {
@@ -267,8 +267,8 @@
   function addDialog() {
     const plex = OndeSub.sources().plex;
     const m = modal('Ajouter une source', `<div class="src-choices">
-      ${plex?.configured ? '' : `<button class="src-choice" data-add="plex"><span class="src-ic">${I.plexMark}</span><span><b>Plex</b><small>Connexion avec ton compte, dans le navigateur</small></span>${I.fwd}</button>`}
-      <button class="src-choice" data-add="gregoarr"><span class="src-ic">${I.gregoarr}</span><span><b>gregoarr</b><small>Musique, films et séries : connexion avec ton compte, dans le navigateur</small></span>${I.fwd}</button>
+      ${plex?.configured ? '' : `<button class="src-choice" data-add="plex"><span class="src-ic">${I.plexMark}</span><span><b>Plex</b><small>Connexion avec votre compte, dans le navigateur</small></span>${I.fwd}</button>`}
+      <button class="src-choice" data-add="gregoarr"><span class="src-ic">${I.gregoarr}</span><span><b>gregoarr</b><small>Musique, films et séries : connexion avec votre compte, dans le navigateur</small></span>${I.fwd}</button>
       <button class="src-choice" data-add="subsonic"><span class="src-ic">${I.subsonic}</span><span><b>Subsonic / OpenSubsonic</b><small>Navidrome, Gonic, Airsonic… adresse et identifiants</small></span>${I.fwd}</button></div>`);
     m.body.addEventListener('click', (e) => {
       const b = e.target.closest('[data-add]');
@@ -287,8 +287,8 @@
   function connectDialog({ host, server, insecure, onDone }) {
     const m = modal('Connecter ce serveur ?', `<p class="gl-lead">Ce lien veut ouvrir un contenu d’un serveur auquel Larsen n’est pas connecté :</p>
       <div class="oc-host">${esc(host)}</div>
-      ${insecure ? '<div class="ss-result err">Cette adresse est en http, hors de ton réseau local : la connexion ne serait pas chiffrée.</div>' : ''}
-      <p class="ss-note">Ne connecte qu’un serveur que tu connais. Rien n’est lu tant que tu ne l’as pas autorisé dans ton navigateur.</p>
+      ${insecure ? '<div class="ss-result err">Cette adresse est en http, hors de votre réseau local : la connexion ne serait pas chiffrée.</div>' : ''}
+      <p class="ss-note">Ne connectez qu’un serveur que vous connaissez. Rien n’est lu tant que vous ne l’avez pas autorisé dans votre navigateur.</p>
       <div class="ss-actions"><button type="button" class="btn-primary" data-oc="yes">Connecter</button></div>`);
     $('[data-oc="yes"]', m.body).addEventListener('click', () => {
       m.body.innerHTML = '<div class="gl-box"></div>';
@@ -368,7 +368,7 @@
     if (a === 'plex-server') { pauseForAuth(); return chooseServer(); }
     if (a === 'plex-logout') {
       const ok = await window.OndePlaylists?.dialog({ title: 'Se déconnecter de Plex ?', ok: 'Se déconnecter', danger: true,
-        text: OndeSub.list().length ? 'Larsen continuera avec tes sources Subsonic.' : 'Tu pourras te reconnecter ou ajouter une autre source.' });
+        text: OndeSub.list().length ? 'Larsen continuera avec vos sources Subsonic.' : 'Vous pourrez vous reconnecter ou ajouter une autre source.' });
       if (ok) logout();
     }
   }, true);

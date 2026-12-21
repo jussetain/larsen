@@ -206,7 +206,7 @@
     // 3) texte simple du serveur, ou rien
     if (plex) return showLyrics(plex, src);
     if (plexErr) { LYR.rk = null; return lyrMsg(`Paroles indisponibles (${esc(String(plexErr))}).`); }
-    lyrMsg(window.OndePrefs?.get('lrclib') ? 'Pas de paroles pour ce titre.' : 'Pas de paroles pour ce titre. Tu peux activer LRCLIB dans Réglages › Lecture › Paroles.');
+    lyrMsg(window.OndePrefs?.get('lrclib') ? 'Pas de paroles pour ce titre.' : 'Pas de paroles pour ce titre. Vous pouvez activer LRCLIB dans Réglages › Lecture › Paroles.');
   }
   // Activer ou couper LRCLIB recharge les paroles affichées
   window.OndePrefs?.on((patch) => { if ('lrclib' in patch && tab === 'lyrics') loadLyrics(true); });

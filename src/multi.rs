@@ -232,7 +232,7 @@ async fn reconnect(app: &App, id: &str) -> Result<Remote, String> {
         .await?
         .into_iter()
         .find(|r| r.client_identifier == id)
-        .ok_or("Ce serveur n'est plus partagé avec ton compte.")?;
+        .ok_or("Ce serveur n'est plus partagé avec votre compte.")?;
     let mut s = connect_res(&app.http, &c.client_id, &res).await;
     let mut m = app.reg.map.lock().unwrap();
     if let Some(old) = m.get(id) {

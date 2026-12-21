@@ -153,7 +153,7 @@
     const dur = ok.reduce((a, t) => a + (t.duration || 0), 0);
     return `${plural(n, 'titre')}${dur ? `, ${fmtLong(dur)}` : ''}${wait ? ' · recherche…' : ok.length < n ? ` · ${n - ok.length} introuvable${n - ok.length > 1 ? 's' : ''}` : ''}`;
   };
-  const kicker = (p) => (isDaily(p) ? 'Pour toi, aujourd’hui' : `Pour toi · ${esc(p.sourceName)}`);
+  const kicker = (p) => (isDaily(p) ? 'Pour vous, aujourd’hui' : `Pour vous · ${esc(p.sourceName)}`);
   // Accueil, une seule playlist : grande carte.
   function bigCard(p) {
     return `<section class="daily-feature reco-home" data-go="reco" data-id="${esc(p.uid)}" title="Ouvrir « ${esc(plTitle(p))} »">
@@ -175,7 +175,7 @@
     const list = shown();
     if (!list.length) return '';
     if (list.length === 1) return bigCard(list[0]);
-    return `<section class="reco-row reco-home"><div class="shelf-head"><h2>Pour toi</h2>
+    return `<section class="reco-row reco-home"><div class="shelf-head"><h2>Pour vous</h2>
       <div class="shelf-nav"><button class="icon-btn" data-act="shelf" data-dir="-1">${I.back}</button><button class="icon-btn" data-act="shelf" data-dir="1">${I.fwd}</button></div></div>
       <div class="shelf-row">${list.map(smallCard).join('')}</div></section>`;
   }
@@ -200,7 +200,7 @@
       const artist = t ? trackArtist(t) : d.artist;
       const sub = `${t ? `<a data-go="artist" data-id="${ref(t.grandparentRatingKey, t._srv)}">${esc(artist)}</a>` : esc(artist)}${because ? ` · ${because}` : ''}`;
       const attrs = r.state === 'ok' ? `data-act="play-track" data-list="${lid}" data-i="${i}" data-rk="${esc(trackKey(t))}"`
-        : `title="${r.state === 'wait' ? 'Recherche dans tes sources…' : 'Introuvable dans tes sources'}"`;
+        : `title="${r.state === 'wait' ? 'Recherche dans vos sources…' : 'Introuvable dans vos sources'}"`;
       const keepBtn = !keepCol ? '' : d.keepable
         ? `<button class="daily-keep${d.kept ? ' on' : ''}" data-act="reco-keep" data-pos="${d.position}" aria-pressed="${!!d.kept}" title="${keepTitle(p, d.kept)}">${I.pin}</button>`
         : '<span></span>';
@@ -217,7 +217,7 @@
   function emptyPage() {
     if (lastErr) return emptyState('Recommandations indisponibles', lastErr);
     if (ERRS.length && !PLS.length) return emptyState('Recommandations indisponibles', ERRS.map((e) => `${e.name} : ${e.error}`).join(' · '));
-    return emptyState('Rien à te proposer pour l’instant', 'Branche un service musical (Réglages › Intégrations), ajoute une source de recommandations (ListenBrainz, adresse JSPF) dans Réglages › Recommandations, ou importe une playlist.');
+    return emptyState('Rien à vous proposer pour l’instant', 'Branchez un service musical (Réglages › Intégrations), ajoutez une source de recommandations (ListenBrainz, adresse JSPF) dans Réglages › Recommandations, ou importez une playlist.');
   }
   function page(uid) {
     const p = plOf(uid);
@@ -226,8 +226,8 @@
       const at = new Date(when(p.availableAt)).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
       return emptyState(`« ${plTitle(p)} » arrive bientôt`, `Disponible à ${at}.`);
     }
-    const kick = p.sourceKind === 'import' ? 'Playlist importée' : isDaily(p) ? `Playlist du jour · ${esc(p.sourceName)}` : `Pour toi · ${esc(p.sourceName)}`;
-    const note = p.canKeep ? `<p class="daily-note">${I.pin}${isDaily(p) ? 'Garde les titres qui te plaisent : les autres sont retirés au bout de 7 jours.' : 'Garde les titres qui te plaisent : la source en tient compte.'}</p>` : '';
+    const kick = p.sourceKind === 'import' ? 'Playlist importée' : isDaily(p) ? `Playlist du jour · ${esc(p.sourceName)}` : `Pour vous · ${esc(p.sourceName)}`;
+    const note = p.canKeep ? `<p class="daily-note">${I.pin}${isDaily(p) ? 'Gardez les titres qui vous plaisent : les autres sont retirés au bout de 7 jours.' : 'Gardez les titres qui vous plaisent : la source en tient compte.'}</p>` : '';
     return `<div class="page daily-page"><div class="page-tint"></div>
       <div class="album-head">
         <div class="album-cover daily-cover">${mosaic(p, 300)}</div>
@@ -311,7 +311,7 @@
     if (!visible(p)) return toast('Cette playlist n’est pas encore disponible');
     await waitPending(uid);
     const list = okTracks(uid);
-    if (!list.length) return toast('Aucun titre trouvé dans tes sources');
+    if (!list.length) return toast('Aucun titre trouvé dans vos sources');
     playTracks(list, 0, shuffle);
   }
   async function keep(uid, pos) {
@@ -344,7 +344,7 @@
     const all = okTracks(uid);
     const mine = all.filter((t) => (t._srv || S.home) === S.home);
     const keys = [...new Set(mine.map((t) => String(t.ratingKey)).filter(Boolean))];
-    const where = isSubSrv(S.home) ? srvName(S.home) : (S.server?.name || 'ton serveur');
+    const where = isSubSrv(S.home) ? srvName(S.home) : (S.server?.name || 'votre serveur');
     if (!keys.length) return toast(`Aucun de ces titres n’est sur « ${where} » : une playlist ne peut pas mélanger plusieurs serveurs.`);
     const left = all.length - mine.length;
     const text = left
@@ -439,7 +439,7 @@
         <button class="sw" role="switch" aria-checked="${!!s.enabled}" data-reco="toggle" data-id="${esc(s.id)}" aria-label="Activer « ${esc(s.name)} »"><i></i></button></div></div>`}`;
   }
   const HINT = {
-    listenbrainz: 'Les playlists que ListenBrainz prépare pour toi (Weekly Jams, Weekly Exploration…). Le jeton est facultatif : ces playlists sont publiques.',
+    listenbrainz: 'Les playlists que ListenBrainz prépare pour vous (Weekly Jams, Weekly Exploration…). Le jeton est facultatif : ces playlists sont publiques.',
     url: 'Toute adresse qui renvoie une playlist (ou une liste de playlists) au format JSPF. L’en-tête d’authentification est facultatif (ex. <code>Authorization</code> avec <code>Bearer …</code>, ou <code>X-Api-Key</code>).',
   };
   function formHtml() {
@@ -462,7 +462,7 @@
   function boxHtml() {
     const list = SRC == null ? '<p class="set-faint">Chargement…</p>'
       : SRC.length ? SRC.map(srcRow).join('') : '<p class="set-faint">Aucune source pour l’instant.</p>';
-    return `<p class="set-faint reco-intro">Larsen affiche à l’accueil, dans « Pour toi », les playlists que te proposent tes services de recommandations. Chaque titre est retrouvé dans tes sources (Plex, amis, Subsonic) ; ceux qui n’y sont pas sont grisés. N’importe quel service peut s’y brancher avec le format ouvert JSPF : <a data-set="url" data-url="${DOC_URL}" tabindex="0">documentation</a>.</p>
+    return `<p class="set-faint reco-intro">Larsen affiche à l’accueil, dans « Pour vous », les playlists que vous proposent vos services de recommandations. Chaque titre est retrouvé dans vos sources (Plex, amis, Subsonic) ; ceux qui n’y sont pas sont grisés. N’importe quel service peut s’y brancher avec le format ouvert JSPF : <a data-set="url" data-url="${DOC_URL}" tabindex="0">documentation</a>.</p>
       <div class="reco-srcs">${list}</div>
       ${FORM ? formHtml() : `<div class="reco-add"><button class="btn-pill set-btn" data-reco="add">${I.plus}Ajouter une source</button><button class="btn-pill set-btn ghost" data-reco="import">${I.fileIn}Importer une playlist…</button></div>`}`;
   }
@@ -511,7 +511,7 @@
         await after();
       }); break;
       case 'remove': if (s) {
-        const ok = await OndePlaylists.dialog({ title: `Retirer « ${s.name} » ?`, text: 'Ses playlists ne seront plus proposées et sa clé est effacée du trousseau. Les playlists que tu as enregistrées restent.', ok: 'Retirer', danger: true });
+        const ok = await OndePlaylists.dialog({ title: `Retirer « ${s.name} » ?`, text: 'Ses playlists ne seront plus proposées et sa clé est effacée du trousseau. Les playlists que vous avez enregistrées restent.', ok: 'Retirer', danger: true });
         if (ok) return run(async () => { await invoke('reco_remove', { id: s.id }); if (FORM?.id === s.id) FORM = null; toast(`« ${s.name} » retirée`); await after(); });
       } break;
     }

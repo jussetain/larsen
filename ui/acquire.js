@@ -435,15 +435,15 @@
       <div class="tracks acq-pv-tracks">${rows}</div></div>`;
   }
   function sectionHtml() {
-    const head = `<div class="acq-head"><div><div class="kicker">Hors bibliothèque · via ${esc(provName())}</div><h2 class="acq-title">Pas dans ta bibliothèque</h2></div>
+    const head = `<div class="acq-head"><div><div class="kicker">Hors bibliothèque · via ${esc(provName())}</div><h2 class="acq-title">Pas dans votre bibliothèque</h2></div>
       ${SR.busy ? '<span class="acq-busy acq-pulse">Recherche…</span>' : ''}</div>`;
-    if (SR.q.length < MIN_Q) return `${head}<p class="acq-note">Tape au moins ${MIN_Q} caractères.</p>`;
+    if (SR.q.length < MIN_Q) return `${head}<p class="acq-note">Tapez au moins ${MIN_Q} caractères.</p>`;
     if (SR.err) return `${head}<p class="acq-note err">${esc(SR.err)}</p>`;
     if (!SR.res) return head;
     const m = missing(SR.res);
     if (!m.albums.length && !m.tracks.length) {
       const all = (SR.res.albums?.length || 0) + (SR.res.tracks?.length || 0);
-      return `${head}<p class="acq-note">${all ? 'Tout ce que propose le catalogue est déjà dans tes sources.' : `Rien trouvé pour « ${esc(SR.q)} » dans le catalogue de ${esc(provName())}.`}</p>`;
+      return `${head}<p class="acq-note">${all ? 'Tout ce que propose le catalogue est déjà dans vos sources.' : `Rien trouvé pour « ${esc(SR.q)} » dans le catalogue de ${esc(provName())}.`}</p>`;
     }
     let h = head;
     if (m.albums.length) {
@@ -464,7 +464,7 @@
   const boxEl = () => $('#main [data-acq="box"]');
   // Section ajoutée à la page de recherche (et remise après chaque mise à jour de la page) :
   // résultats hors bibliothèque, ou la ligne vers les Réglages quand aucun service n'est branché.
-  const HINT_HTML = '<p><a data-acq="go-settings" tabindex="0">Pour chercher aussi hors de ta bibliothèque, branche un service musical dans Réglages</a></p>';
+  const HINT_HTML = '<p><a data-acq="go-settings" tabindex="0">Pour chercher aussi hors de votre bibliothèque, branchez un service musical dans Réglages</a></p>';
   function mount() {
     const b = boxEl();
     if ((!on() && !hint()) || !isSearch()) { b?.remove(); return; }
@@ -523,7 +523,7 @@
     const r = REQ.get(rid);
     if (!r) return;
     const ok = await (window.OndePlaylists?.dialog
-      ? OndePlaylists.dialog({ title: `Annuler « ${r.title || 'cette demande'} » ?`, text: r.done ? 'Les titres pas encore téléchargés sont retirés de la demande. Ceux déjà importés restent dans ta bibliothèque.' : `La demande est retirée de ${provName()}.`, ok: 'Annuler la demande', danger: true })
+      ? OndePlaylists.dialog({ title: `Annuler « ${r.title || 'cette demande'} » ?`, text: r.done ? 'Les titres pas encore téléchargés sont retirés de la demande. Ceux déjà importés restent dans votre bibliothèque.' : `La demande est retirée de ${provName()}.`, ok: 'Annuler la demande', danger: true })
       : Promise.resolve(true));
     if (!ok) return;
     try {

@@ -379,7 +379,7 @@
   }
   const HUB_FR = {
     'music.recent.played': 'Écouté récemment', 'music.recent.added': 'Ajouts récents', 'music.recent.played.artists': 'Artistes écoutés récemment',
-    'music.toprated': 'Les mieux notés', 'music.mixes': 'Mixes pour toi', 'music.stations': 'Stations', 'music.anniversary': 'Anniversaires',
+    'music.toprated': 'Les mieux notés', 'music.mixes': 'Mixes pour vous', 'music.stations': 'Stations', 'music.anniversary': 'Anniversaires',
   };
   function hubTitle(h) {
     const id = String(h.hubIdentifier || '').replace(/^hub\./, '').replace(/\.\d+$/, '');
@@ -477,7 +477,7 @@
     const [tracks, albums] = await Promise.all([get(10, 'lastRatedAt:desc'), get(9, 'lastRatedAt:desc').catch(() => [])]);
     const lid = `l${++listSeq}`;
     let html = `<div class="page"><div class="page-head"><h1 class="page-title">Titres aimés<span class="count">${tracks.length}</span></h1></div>`;
-    if (!tracks.length && !albums.length) return { html: html + emptyState('Rien pour l’instant', 'Note un titre 4 ou 5 étoiles (clic droit → J’aime) pour le retrouver ici.') + '</div>' };
+    if (!tracks.length && !albums.length) return { html: html + emptyState('Rien pour l’instant', 'Notez un titre 4 ou 5 étoiles (clic droit → J’aime) pour le retrouver ici.') + '</div>' };
     if (tracks.length) {
       html += `<div class="actions" style="margin-bottom:24px"><button class="btn-play-big" data-act="disc-playlist" data-list="${lid}">${I.play}</button>
         <button class="btn-pill" data-act="disc-playlist" data-shuffle="1" data-list="${lid}">${I.shuffle}Aléatoire</button></div>`;

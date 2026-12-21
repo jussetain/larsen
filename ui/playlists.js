@@ -168,7 +168,7 @@
   async function deletePlaylist(p) {
     const ok = await dialog({
       title: `Supprimer « ${p.title} » ?`, ok: 'Supprimer', danger: true,
-      text: `La playlist sera supprimée de ${isSub(p) ? `« ${srvName(p._srv)} »` : 'ton serveur Plex'}, pour tous tes appareils. Les titres eux-mêmes restent dans ta bibliothèque.`,
+      text: `La playlist sera supprimée de ${isSub(p) ? `« ${srvName(p._srv)} »` : 'votre serveur Plex'}, pour tous vos appareils. Les titres eux-mêmes restent dans votre bibliothèque.`,
     });
     if (!ok) return;
     try { if (isSub(p)) await OndeSub.PL.del(p._srv, p.ratingKey); else await send('DELETE', `/playlists/${p.ratingKey}`); } catch (e) { return toast(`Suppression impossible : ${e}`); }
@@ -375,7 +375,7 @@
     const target = P.queue.some((t) => targetOf(t) === S.home) ? S.home : targetOf(P.cur);
     const tracks = target ? P.queue.filter((t) => targetOf(t) === target) : [];
     const skipped = P.queue.length - tracks.length;
-    if (!tracks.length) return toast('Aucun titre de ta bibliothèque dans la file : une playlist ne peut pas mélanger les serveurs');
+    if (!tracks.length) return toast('Aucun titre de votre bibliothèque dans la file : une playlist ne peut pas mélanger les serveurs');
     const dur = tracks.reduce((s, t) => s + (t.duration || 0), 0);
     const d = new Date();
     newPlaylistFrom(async () => tracks, {
@@ -536,7 +536,7 @@
       after: (root) => {
         $('.page-head', root)?.insertAdjacentHTML('beforeend', `<button class="btn-pill" data-act="queue-save">${I.plus}Nouvelle playlist depuis la file</button>`);
         const p = $('.empty p', root);
-        if (p) p.textContent = 'Clic droit sur un titre ou un album → « Ajouter à la playlist », ou enregistre ta file d’attente.';
+        if (p) p.textContent = 'Clic droit sur un titre ou un album → « Ajouter à la playlist », ou enregistrez votre file d’attente.';
         out.after?.(root);
       },
     };

@@ -17,7 +17,7 @@
     let st = await invoke('video_status', { refresh: false });
     if (!st.servers?.some((s) => s.source === src.id)) st = await invoke('video_status', { refresh: true });
     const srv = st.servers?.find((s) => s.source === src.id);
-    if (!srv?.available) throw new Error(srv?.forbidden ? `Ton compte n’a pas accès aux films et séries de « ${src.name} ».` : `« ${src.name} » ne sert pas de films ni de séries.`);
+    if (!srv?.available) throw new Error(srv?.forbidden ? `Votre compte n’a pas accès aux films et séries de « ${src.name} ».` : `« ${src.name} » ne sert pas de films ni de séries.`);
     if (st.off) throw new Error('Les films et séries sont désactivés (Réglages › Vidéo).');
     if (st.active !== src.id) await invoke('video_set', { patch: { source: src.id } });
     await OndeVideo.refresh(false);

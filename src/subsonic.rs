@@ -647,7 +647,7 @@ async fn test_input(http: &Client, input: &SourceInput, id: &str, secret: &str) 
         return Err("Indique le nom d'utilisateur.".into());
     }
     if input.apikey && !extensions_anon(http, &base).await.iter().any(|e| e == "apiKeyAuthentication") {
-        return Err("Ce serveur n'annonce pas l'extension OpenSubsonic « apiKeyAuthentication » : utilise ton mot de passe.".into());
+        return Err("Ce serveur n'annonce pas l'extension OpenSubsonic « apiKeyAuthentication » : utilisez votre mot de passe.".into());
     }
     let user = if input.apikey { "" } else { input.username.trim() };
     let st = probe(http, &Conn::new(id, &base, user, secret, input.apikey)).await;

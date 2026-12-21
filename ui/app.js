@@ -446,7 +446,7 @@ const VIEWS = {
     const list = [...plex, ...remember(subs)].sort((a, b) => when(b) - when(a));
     return {
       html: `<div class="page"><div class="page-head"><h1 class="page-title">Playlists<span class="count">${list.length}</span></h1></div>
-        ${list.length ? `<div class="grid">${list.map(playlistCard).join('')}</div>` : emptyState('Aucune playlist', 'Crée des playlists sur ton serveur, elles apparaîtront ici.')}</div>`,
+        ${list.length ? `<div class="grid">${list.map(playlistCard).join('')}</div>` : emptyState('Aucune playlist', 'Créez des playlists sur votre serveur, elles apparaîtront ici.')}</div>`,
     };
   },
 
@@ -535,7 +535,7 @@ const VIEWS = {
   },
 
   async search(q) {
-    if (!q) return { html: emptyState('Recherche', 'Tape un artiste, un album ou un titre.') };
+    if (!q) return { html: emptyState('Recherche', 'Tapez un artiste, un album ou un titre.') };
     const mc = await api(`/hubs/search?query=${encodeURIComponent(q)}&limit=12&sectionId=${S.section.key}`);
     const hubs = mc.Hub || [];
     const get = (type) => remember(items(hubs.find((h) => h.type === type) || {}));
@@ -1113,11 +1113,11 @@ function showAuth(state, data) {
   } else if (state === 'loading') {
     b.innerHTML = `<div class="auth-wait"><div class="spinner"></div><p>${esc(data || 'Un instant…')}</p></div>`;
   } else if (state === 'waiting') {
-    b.innerHTML = `<div class="auth-wait"><div class="spinner"></div><p>Valide la connexion dans la page Plex qui vient de s’ouvrir dans ton navigateur.</p></div>
+    b.innerHTML = `<div class="auth-wait"><div class="spinner"></div><p>Validez la connexion dans la page Plex qui vient de s’ouvrir dans votre navigateur.</p></div>
       <button class="link" data-auth="cancel">Annuler</button>`;
   } else if (state === 'servers') {
-    b.innerHTML = `<p style="margin-bottom:16px">Choisis ton serveur :</p>${data.map((s) => `<button class="srv" data-auth="server" data-id="${esc(s.machine_id)}">
-      <span class="dot${s.online ? '' : ' off'}"></span><b>${esc(s.name)}</b><small>${s.owned ? 'à toi' : 'partagé'}${s.online ? '' : ' · hors ligne'}</small></button>`).join('')}
+    b.innerHTML = `<p style="margin-bottom:16px">Choisissez votre serveur :</p>${data.map((s) => `<button class="srv" data-auth="server" data-id="${esc(s.machine_id)}">
+      <span class="dot${s.online ? '' : ' off'}"></span><b>${esc(s.name)}</b><small>${s.owned ? 'à vous' : 'partagé'}${s.online ? '' : ' · hors ligne'}</small></button>`).join('')}
       <button class="link" data-auth="logout">Changer de compte</button>`;
   } else if (state === 'manual') {
     b.innerHTML = `${msg}<form id="manualForm"><input class="field" name="uri" placeholder="http://192.168.1.10:32400" required>
@@ -1161,7 +1161,7 @@ async function loginPlex() {
   } catch (e) { showAuth('start', String(e)); }
 }
 async function chooseServer() {
-  showAuth('loading', 'Recherche de tes serveurs…');
+  showAuth('loading', 'Recherche de vos serveurs…');
   try {
     const list = await invoke('list_servers');
     if (!list.length) return showAuth('start', 'Aucun serveur Plex trouvé sur ce compte.');
