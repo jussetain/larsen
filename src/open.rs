@@ -136,6 +136,25 @@ pub fn parse(url: &str) -> Result<Request, String> {
     Ok(Request { action, server, host, kind, id, t, sid, insecure })
 }
 
+/// Lien vers un élément d'une source (le sens inverse de `parse`). Rien de secret n'y entre :
+/// l'origine du serveur, le type, l'identifiant et l'identifiant d'instance s'il est connu.
+pub fn build(action: &str, url: &str, kind: &str, id: &str, sid: &str) -> Option<String> {
+    let server = origin(url)?;
+    if !matches!(action, "play" | "open") || !valid_id(kind, id) {
+        return None;
+    }
+    let mut link = reqwest::Url::parse(&format!("larsen://{action}")).ok()?;
+    {
+        let mut q = link.query_pairs_mut();
+        q.append_pair("server", &server).append_pair("type", kind).append_pair("id", id);
+        if valid_sid(sid) {
+            q.append_pair("sid", sid);
+        }
+    }
+    let link = link.to_string();
+    parse(&link).is_ok().then_some(link)
+}
+
 /// Source du lien : celle qui a annoncé le même identifiant d'instance, sinon celle de même
 /// origine ; à égalité, une source active d'abord, gregoarr de préférence.
 pub fn find_source(sources: &[subsonic::SubCfg], server: &str, sid: Option<&str>) -> Option<Source> {
@@ -185,6 +204,18 @@ mod tests {
 
     fn src(id: &str, url: &str, enabled: bool, gregoarr: bool) -> subsonic::SubCfg {
         subsonic::SubCfg { id: id.into(), name: id.into(), url: url.into(), enabled, gregoarr, ..Default::default() }
+    }
+
+    #[test]
+    fn builds_a_link_that_parses_back() {
+        let l = build("open", "https://Gregoarr.Exemple.FR/sous/chemin", "movie", "42", "abc-1").unwrap();
+        let r = parse(&l).unwrap();
+        assert_eq!((r.action.as_str(), r.server.as_str(), r.kind.as_str(), r.id.as_str()), ("open", "https://gregoarr.exemple.fr", "movie", "42"));
+        assert_eq!(r.sid.as_deref(), Some("abc-1"));
+        assert!(!build("play", "https://a.exemple.fr", "show", "7", "").unwrap().contains("sid="));
+        assert!(build("efface", "https://a.exemple.fr", "movie", "1", "").is_none());
+        assert!(build("open", "https://a.exemple.fr", "movie", "1 ou 2", "").is_none());
+        assert!(build("open", "pas une adresse", "movie", "1", "").is_none());
     }
 
     #[test]

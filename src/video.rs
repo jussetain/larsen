@@ -466,6 +466,15 @@ pub async fn video_get(endpoint: String, params: Option<Vec<(String, String)>>, 
     c.get_value(&endpoint, &params).await.map_err(String::from)
 }
 
+/// Lien `larsen://open` vers un film, une série ou un épisode du serveur vidéo actif, à copier.
+#[tauri::command]
+pub async fn video_link(kind: String, id: i64, app: State<'_, App>, v: State<'_, Video>) -> Result<String, String> {
+    let list = servers(&app, &v, false).await;
+    let source = active(&app, &list).ok_or("Aucun serveur vidéo.")?;
+    let cfg = app.snapshot().sources.into_iter().find(|s| s.id == source).ok_or("Source introuvable.")?;
+    crate::open::build("open", &cfg.url, &kind, &id.to_string(), &cfg.sid).ok_or_else(|| "Lien impossible pour cet élément.".to_string())
+}
+
 /// Position de départ bornée à la durée du média : une position au-delà (lien « Lire dans
 /// Larsen », reprise périmée) repart du début au lieu de finir la lecture aussitôt.
 fn bound_start(start_ms: u64, duration_ms: i64) -> u64 {

@@ -173,7 +173,7 @@
     async movie(id) {
       const it = await get(`movies/${+id}`);
       const sub = [it.year || '', runtime(it)].filter(Boolean);
-      return { html: detail(it, 'Film', sub, actions(it), details(it)), after: (root) => tint(it, root) };
+      return { html: detail(it, 'Film', sub, actions(it, '', it), details(it)), after: (root) => { tint(it, root); fitSummary(root); } };
     },
     async show(id) {
       const it = await get(`shows/${+id}`);
@@ -183,8 +183,8 @@
       const next = nextEpisode(seasons);
       const body = seasons.length ? `<div class="v-season" data-show="${int(it.id)}">${seasonBlock(it.id, seasons)}</div>` : emptyState('Aucun épisode');
       return {
-        html: detail(it, it.kind === 'anime' ? 'Animé' : 'Série', sub, next ? actions(next, [epCode(next), next.title].filter(Boolean).join(' · ')) : '', `${body}${details(it, seasons)}`),
-        after: (root) => { root.querySelector('.v-detail').__seasons = seasons; tint(it, root); },
+        html: detail(it, it.kind === 'anime' ? 'Animé' : 'Série', sub, actions(next, next ? [epCode(next), next.title].filter(Boolean).join(' · ') : '', it), `${body}${details(it, seasons)}`),
+        after: (root) => { root.querySelector('.v-detail').__seasons = seasons; tint(it, root); fitSummary(root); },
       };
     },
     // Même structure que la recherche de musique : meilleur résultat, étagères, liste.
@@ -254,14 +254,26 @@
     return list.slice(last + 1).find((e) => !seen(e)) || list.find((e) => !seen(e)) || list[0];
   }
   // Boutons de la fiche : grand bouton de lecture (reprend là où on s'était arrêté), « Depuis le début ».
-  function actions(it, label = '') {
-    if (!it.available) return '<div class="v-missing">Fichier indisponible</div>';
+  // `of` : la fiche affichée (film ou série), pour le menu « … » ; `it` : ce qui se lit (film, épisode).
+  function actions(it, label = '', of = null) {
+    const more = of ? `<button class="icon-btn v-more" data-act="v-more" data-type="${esc(of.type)}" data-id="${int(of.id)}" ${tip('Plus d’actions')}>${I.more}</button>` : '';
+    if (!it) return more ? `<div class="actions">${more}</div>` : '';
+    if (!it.available) return `<div class="v-missing">Fichier indisponible</div>${more ? `<div class="actions">${more}</div>` : ''}`;
     const attrs = `data-act="v-play" data-type="${esc(it.type)}" data-id="${int(it.id)}"`;
     const pos = resumeMs(it), left = leftText(it);
-    return `<div class="actions"><button class="btn-play-big" ${attrs} title="${pos ? `Reprendre à ${fmt(pos)}` : 'Lire'}">${I.play}</button>${pos ? `<button class="btn-pill" ${attrs} data-start="0">Depuis le début</button>` : ''}</div>
+    return `<div class="actions"><button class="btn-play-big" ${attrs} title="${pos ? `Reprendre à ${fmt(pos)}` : 'Lire'}">${I.play}</button>${pos ? `<button class="btn-pill" ${attrs} data-start="0">Depuis le début</button>` : ''}${more}</div>
       ${label || pos ? `<div class="v-next">${label ? `<div class="v-next-t" title="${esc(label)}">${esc(label)}</div>` : ''}${pos ? `${progBar(it)}<div class="v-next-s">Reprise à ${fmt(pos)}${left ? ` · ${esc(left)}` : ''}</div>` : ''}</div>` : ''}`;
   }
-  const overview = (it) => (it.overview ? `<p class="summary v-summary" data-act="expand">${esc(it.overview)}</p>` : '');
+  const overview = (it) => (it.overview ? `<p class="summary v-summary">${esc(it.overview)}</p><button class="link v-summary-more" data-act="v-summary" hidden>Plus</button>` : '');
+  // « Plus » n'apparaît que si le résumé est coupé.
+  function fitSummary(root) {
+    const p = $('.v-summary', root), b = $('.v-summary-more', root);
+    if (p && b) b.hidden = p.scrollHeight <= p.clientHeight + 4;
+  }
+  async function copyLink(type, id) {
+    try { await navigator.clipboard.writeText(await invoke('video_link', { kind: type, id })); toast('Lien copié'); }
+    catch (e) { toast(String(e)); }
+  }
   const dayFr = (iso) => { const t = iso ? new Date(iso) : null; return t && !isNaN(t) ? t.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' }) : ''; };
   // Section « Détails », au format de celle des albums.
   function details(it, seasons = null) {
@@ -313,6 +325,11 @@
       const box = el.closest('.v-season'), root = el.closest('.v-detail'), r = el.getBoundingClientRect();
       const cur = seasonOf(box.dataset.show, root.__seasons || []);
       openMenu(r.left, r.bottom + 6, (root.__seasons || []).map((s) => ({ label: seasonName(s.number), badge: plural(s.episodes?.length ?? int(s.episodeCount), 'épisode'), on: s === cur, run: () => setSeason(box, s.number) })));
+    },
+    'v-summary': (el) => { const open = el.previousElementSibling.classList.toggle('open'); el.textContent = open ? 'Moins' : 'Plus'; },
+    'v-more': (el) => {
+      const r = el.getBoundingClientRect(), type = el.dataset.type, id = +el.dataset.id;
+      openMenu(r.left, r.bottom + 6, [{ label: 'Copier le lien', run: () => copyLink(type, id) }]);
     },
     'v-play': (el) => play({ type: el.dataset.type, id: +el.dataset.id, startMs: el.dataset.start != null ? +el.dataset.start : null }),
   });

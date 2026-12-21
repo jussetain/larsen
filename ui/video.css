@@ -40,6 +40,9 @@ body.video-view #sectionPick { display: none; }
 .v-next-s { margin-top: 7px; color: var(--muted); font-size: var(--fs-sub); font-weight: var(--fw-sub); }
 .summary.v-summary { margin-top: 22px; max-width: 680px; -webkit-line-clamp: 3; }
 .summary.v-summary.open { -webkit-line-clamp: unset; }
+.summary.v-summary { cursor: default; }
+.v-summary-more:not([hidden]) { display: block; margin-top: 8px; color: var(--text); font-weight: 700; }
+.v-hero .actions .v-more { width: 44px; height: 44px; }
 .v-detail > .lib-details, .v-detail > .v-season { margin-top: 34px; padding-left: 26px; }
 
 /* ── Écran de lecture et incrustation (Windows : mpv dessine dans la fenêtre, sous la page) ──

@@ -393,6 +393,8 @@ pub fn run() {
             #[cfg(desktop)]
             video::video_get,
             #[cfg(desktop)]
+            video::video_link,
+            #[cfg(desktop)]
             video::video_play,
             #[cfg(desktop)]
             video::video_ctl,
