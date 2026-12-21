@@ -57,6 +57,19 @@ test('titres : durée à 2 s près, la plus proche l’emporte', () => {
   stable('track', [tr('a', 1), tr('b', 2, { duration: 202000 }), tr('c', 3, { duration: 204000 })]);
 });
 
+test('alignement sur la règle de l’index', () => {
+  // Artiste du titre d'abord (originalTitle), sinon celui de l'album.
+  assert.equal(D.textKey('track', { originalTitle: 'Beth Hirsch', grandparentTitle: 'Air', parentTitle: 'Moon Safari', title: 'You Make It Easy' }), 'beth hirsch|moon safari|you make it easy');
+  assert.equal(D.textKey('track', { originalTitle: ' ', grandparentTitle: 'Air', parentTitle: 'Moon Safari', title: 'Kelly' }), 'air|moon safari|kelly');
+  // Durée inconnue des deux côtés : réunis ; un titre très court face à une durée inconnue : séparés.
+  assert.deepEqual(stable('track', [tr('a', 1, { duration: 0 }), tr('b', 2, { duration: 0 })]), ['a:1+b:2']);
+  assert.deepEqual(stable('track', [tr('a', 1, { duration: 1500 }), tr('b', 2, { duration: 0 })]), ['a:1', 'b:2']);
+  // Durée de référence : celle du premier élément du groupe qui en a une (ici a:2, 200 s), pas celle de la racine d'origine.
+  const items = [tr('a', 1, { guid: 'plex://track/x', duration: 0, title: 'X' }), tr('a', 2, { _mbid: 'm', duration: 200000, title: 'Y' }),
+    tr('b', 5, { guid: 'plex://track/x', _mbid: 'm', duration: 230000, title: 'Z' }), tr('c', 9, { title: 'Y', duration: 201000 })];
+  assert.ok(stable('track', items).some((g) => g.includes('c:9') && g.includes('a:1')));
+});
+
 test('deux copies sur un même serveur : deux entrées, toutes deux atteignables', () => {
   // FLAC et MP3 du même album à la maison (même GUID), et une copie chez un ami.
   const items = [al('maison', 10, { guid: 'plex://album/x' }), al('maison', 11, { guid: 'plex://album/x' }), al('ami', 5, { guid: 'plex://album/x' })];
