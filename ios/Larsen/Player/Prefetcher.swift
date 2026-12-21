@@ -2,7 +2,8 @@
 // un par un, puis lus depuis l'iPhone. Plus de coupure dans les zones sans réseau (voiture,
 // métro) tant que les titres préchargés durent.
 //
-// Seuls les titres « à suivre » sont gardés (plus les derniers joués, pour « précédent ») :
+// Seuls le titre en cours et les titres « à suivre » sont gardés (plus les derniers joués, pour
+// « précédent ») :
 // les autres fichiers sont supprimés au fil de la lecture. Le fichier d'origine si possible :
 // l'Opus (Ogg), qu'AVPlayer ne lit pas, est recopié sans perte dans un CAF qu'il lit
 // (`oggOpusToCaf`, mêmes paquets, aucun réencodage). Sinon un MP3 entier converti par le serveur.
@@ -80,7 +81,13 @@ final class Prefetcher {
             recent.append(k)
             if recent.count > Self.keepRecent + 1 { recent.removeFirst(recent.count - Self.keepRecent - 1) }
         }
-        let next = Array(upcoming.prefix(count))
+        var next = Array(upcoming.prefix(count))
+        // Le titre en cours aussi, après les suivants : y revenir (« précédent », choix dans la
+        // file, répétition) le relit depuis l'iPhone, sans redemander de conversion au serveur.
+        // Jamais s'il faudrait une conversion Plex : elle gênerait celle du flux en cours.
+        if count > 0, let c = current, !next.contains(where: { $0.uid == c.uid }), !core.downloadConverts(track: c) {
+            next.append(c)
+        }
         guard next.map(\.uid) != wanted.map(\.uid) || worker == nil else {
             evict()
             return

@@ -697,14 +697,32 @@ pub fn download(c: &Conn, cid: &str, t: &Track, max_bitrate: u32, session: &str)
 }
 
 /// Chemin de la décision de conversion qui doit précéder un MP3 entier (`download`) : sans elle,
+/// Arrêt d'une conversion abandonnée : sans lui, Plex la garde ouverte, et une nouvelle
+/// conversion du même titre pour le même client échoue (« ressource indisponible »).
+pub fn stop_path(session: &str) -> Option<String> {
+    let ok = !session.is_empty() && session.len() <= 64 && session.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    ok.then(|| format!("/music/:/transcode/universal/stop?session={session}"))
+}
+
 /// Plex refuse le start.mp3 (« session lacking decision for transcode ») sauf au tout premier appel.
 pub fn decision_path(start_url: &str) -> Option<String> {
     let u = reqwest::Url::parse(start_url).ok()?;
     u.path().ends_with("/start.mp3").then(|| format!("/music/:/transcode/universal/decision?{}", u.query().unwrap_or_default()))
 }
 
+/// Fichier d'origine servi tel quel (sans conversion) ? `file` : préchargement (l'Opus est
+/// alors recopié sur l'iPhone), sinon flux.
+fn direct_part(t: &Track, max_bitrate: u32, file: bool) -> Option<&str> {
+    t.part_key.as_deref().filter(|_| max_bitrate == 0 && (native_codec(&t.codec) || (file && remux_codec(&t.codec))))
+}
+
+/// Le préchargement de ce titre demanderait-il une conversion au serveur ?
+pub fn download_converts(t: &Track, max_bitrate: u32) -> bool {
+    direct_part(t, max_bitrate, true).is_none()
+}
+
 fn media(c: &Conn, cid: &str, t: &Track, max_bitrate: u32, session: &str, file: bool) -> Result<StreamInfo, String> {
-    let direct = t.part_key.as_deref().filter(|_| max_bitrate == 0 && (native_codec(&t.codec) || (file && remux_codec(&t.codec))));
+    let direct = direct_part(t, max_bitrate, file);
     let mut url = match direct {
         Some(key) => reqwest::Url::parse(&format!("{}{}", c.uri, key)).map_err(|e| e.to_string())?,
         None => {
@@ -745,7 +763,7 @@ fn media(c: &Conn, cid: &str, t: &Track, max_bitrate: u32, session: &str, file: 
     .iter()
     .map(|(k, v)| (k.to_string(), v.to_string()))
     .collect();
-    Ok(StreamInfo { url: url.to_string(), headers, transcoded: direct.is_none() })
+    Ok(StreamInfo { url: url.to_string(), headers, transcoded: direct.is_none(), session: direct.is_none().then(|| session.to_string()) })
 }
 
 /// /:/timeline : « en cours de lecture » dans Plex.
@@ -936,6 +954,13 @@ mod tests {
         assert_eq!(d.headers.get("X-Plex-Token").map(String::as_str), Some("T"));
         let h = stream(&c, "cid", &t, 192, "s1").unwrap();
         assert!(h.transcoded && h.url.contains("start.m3u8") && h.url.contains("musicBitrate=192"));
+        assert_eq!(d.session, None, "flux direct : rien à fermer");
+        assert!(!download_converts(&t, 0), "fichier d'origine");
+        assert!(download_converts(&t, 192), "débit plafonné : conversion");
+        assert_eq!(h.session.as_deref(), Some("s1"), "conversion : session à fermer");
+        assert_eq!(stop_path("s1").as_deref(), Some("/music/:/transcode/universal/stop?session=s1"));
+        assert_eq!(stop_path("a&b=c"), None);
+        assert_eq!(stop_path(""), None);
         t.codec = "vorbis".into();
         assert!(stream(&c, "cid", &t, 0, "s1").unwrap().transcoded, "Vorbis : transcodé pour AVPlayer");
         t.codec = "opus".into();

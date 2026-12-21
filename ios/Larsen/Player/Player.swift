@@ -19,6 +19,9 @@ final class TrackItem: AVPlayerItem {
     var uid = ""
     /// Lu depuis un fichier préchargé (pas de réseau).
     var local = false
+    /// Conversion Plex en cours pour ce flux (à fermer quand le lecteur l'abandonne).
+    var sourceId = ""
+    var session: String?
     var statusObservation: NSKeyValueObservation?
 }
 
@@ -99,6 +102,8 @@ final class Player {
     @ObservationIgnored private var retried: Set<String> = []
     /// Changements de réseau (Wi-Fi ↔ données mobiles) : adresses Plex à revérifier.
     @ObservationIgnored private let pathMonitor = NWPathMonitor()
+    /// Éléments dont la conversion Plex est ouverte (voir closeAbandoned).
+    @ObservationIgnored private var converting: [TrackItem] = []
     /// Type de réseau actuel (Wi-Fi, données mobiles…), pour ignorer les signaux sans changement.
     @ObservationIgnored private var networkKind: String?
     @ObservationIgnored private var lastSave = Date.distantPast
@@ -204,6 +209,7 @@ final class Player {
         preloadToken += 1
         engine.pause()
         engine.removeAllItems()
+        closeAbandoned()
         queue = []
         original = []
         index = 0
@@ -439,6 +445,7 @@ final class Player {
         let token = loadToken
         preloadToken += 1
         engine.removeAllItems()
+        let closing = closeAbandoned()
         preloaded = nil
         pendingSeek = start
         position = start
@@ -447,8 +454,16 @@ final class Player {
         trackChanged()
         Task {
             do {
-                let item = try await makeItem(track)
+                // Conversions abandonnées fermées d'abord : Plex refuse une seconde conversion du
+                // même titre pour le même client tant que la première reste ouverte (retour sur
+                // un titre déjà joué, rechargement après une erreur).
+                await closing.value
                 guard token == loadToken else { return }
+                let item = try await makeItem(track)
+                guard token == loadToken else {
+                    close(item)
+                    return
+                }
                 engine.insert(item, after: nil)
                 if autoplay {
                     activateSession()
@@ -485,6 +500,9 @@ final class Player {
         }
         let item = TrackItem(asset: AVURLAsset(url: url, options: options))
         item.uid = t.uid
+        item.sourceId = t.sourceId
+        item.session = s.session
+        if s.session != nil { converting.append(item) }
         // Réserve large : le titre continue pendant un trou de réseau (0 laisserait le système
         // choisir, souvent bien moins).
         item.preferredForwardBufferDuration = 300
@@ -515,14 +533,20 @@ final class Player {
     private func preloadNext() {
         preloadToken += 1
         let token = preloadToken
-        if let p = preloaded, p !== engine.currentItem { engine.remove(p) }
+        if let p = preloaded, p !== engine.currentItem {
+            engine.remove(p)
+            close(p)
+        }
         preloaded = nil
         updateEndAction()
         guard engine.currentItem != nil, let ni = preloadTarget else { return }
         let track = queue[ni]
         Task {
             guard let item = try? await makeItem(track) else { return }
-            guard token == preloadToken, let cur = engine.currentItem, engine.canInsert(item, after: cur) else { return }
+            guard token == preloadToken, let cur = engine.currentItem, engine.canInsert(item, after: cur) else {
+                close(item)
+                return
+            }
             engine.insert(item, after: cur)
             preloaded = item
             preloadedIndex = ni
@@ -643,6 +667,7 @@ final class Player {
         engine.pause()
         // Plus d'élément fini dans le lecteur : « lecture » rechargera le titre au début.
         engine.removeAllItems()
+        closeAbandoned()
         preloaded = nil
         isPlaying = false
         deactivateSession()
@@ -707,6 +732,8 @@ final class Player {
     }
 
     private func itemChanged() {
+        // Titre fini et retiré par le lecteur : sa conversion Plex est fermée.
+        closeAbandoned()
         guard let item = engine.currentItem as? TrackItem, let p = preloaded, item === p else { return }
         // Passage automatique (ou « Suivant ») au titre préchargé.
         finishListen()
@@ -742,6 +769,7 @@ final class Player {
         case .failed:
             if item === preloaded {
                 engine.remove(item)
+                close(item)
                 preloaded = nil
             } else if item === engine.currentItem {
                 failed(item.error?.localizedDescription ?? "erreur inconnue")
@@ -801,6 +829,26 @@ final class Player {
         report(.playing)
         updateNowPlaying()
         persist()
+    }
+
+    /// Ferme la conversion Plex d'un élément abandonné (une seule fois).
+    @discardableResult
+    private func close(_ item: TrackItem) -> Task<Void, Never> {
+        converting.removeAll { $0 === item }
+        guard let session = item.session else { return Task {} }
+        item.session = nil
+        let core = self.core, source = item.sourceId
+        return Task { await core.streamStop(sourceId: source, session: session) }
+    }
+
+    /// Ferme les conversions des éléments que le lecteur ne contient plus. La tâche rendue se
+    /// termine quand Plex a répondu (ou après quelques secondes).
+    @discardableResult
+    private func closeAbandoned() -> Task<Void, Never> {
+        let kept = engine.items()
+        let gone = converting.filter { c in !kept.contains { $0 === c } }
+        let tasks = gone.map { close($0) }
+        return Task { for t in tasks { await t.value } }
     }
 
     func log(_ text: String) {

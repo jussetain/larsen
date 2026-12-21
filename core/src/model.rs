@@ -282,6 +282,9 @@ pub struct StreamInfo {
     pub headers: HashMap<String, String>,
     /// Vrai si le serveur transcode (HLS Plex, MP3 Subsonic).
     pub transcoded: bool,
+    /// Conversion Plex : identifiant de session, à fermer (`stream_stop`) quand le lecteur
+    /// abandonne ce flux.
+    pub session: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]

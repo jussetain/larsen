@@ -684,6 +684,27 @@ impl LarsenCore {
         .await
     }
 
+    /// Le préchargement de ce titre demanderait-il une conversion Plex ? (Alors on ne précharge
+    /// pas le titre en cours : deux conversions du même titre se gênent.)
+    pub fn download_converts(&self, track: Track) -> bool {
+        plex::machine_of(&track.source_id).is_some() && plex::download_converts(&track, self.inner.cfg().max_bitrate)
+    }
+
+    /// Ferme une conversion Plex que le lecteur abandonne (titre passé, remplacé, rechargé).
+    /// Sans effet pour un flux direct ou Subsonic ; les erreurs sont ignorées.
+    pub async fn stream_stop(&self, source_id: String, session: String) {
+        let i = self.inner.clone();
+        let _ = on_rt(async move {
+            let Some(m) = plex::machine_of(&source_id) else { return Ok(()) };
+            let Some(path) = plex::stop_path(&session) else { return Ok(()) };
+            let c = i.plex_conn(m)?;
+            let cid = i.cfg().client_id;
+            let _ = tokio::time::timeout(Duration::from_secs(4), plex::send(&i.http, &cid, &c, Method::GET, &path)).await;
+            Ok(())
+        })
+        .await;
+    }
+
     /// Réseau changé (Wi-Fi ↔ données mobiles) ou lecture en échec : les adresses Plex seront
     /// revérifiées avant le prochain flux.
     pub fn network_changed(&self) {
