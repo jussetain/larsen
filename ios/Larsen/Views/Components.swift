@@ -60,6 +60,7 @@ extension View {
             .navigationDestination(for: LibraryRoute.self) { $0.view }
             .navigationDestination(for: Artist.self) { ArtistView(artist: $0) }
             .navigationDestination(for: Playlist.self) { PlaylistView(playlist: $0) }
+            .navigationDestination(for: VideoEntry.self) { VideoDetailView(entry: $0) }
     }
 
     /// Balayages et menu contextuel d'un titre.

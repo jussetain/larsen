@@ -11,12 +11,17 @@ struct LarsenApp: App {
     @State private var model: AppModel
     @State private var player: Player
     @State private var downloads: Downloads
+    @State private var video: VideoPlayback
+    @State private var catalog: VideoCatalog
 
     init() {
         let model = AppModel()
         _model = State(initialValue: model)
         _player = State(initialValue: Player(model: model))
         _downloads = State(initialValue: Downloads(model: model))
+        let player = _player.wrappedValue
+        _video = State(initialValue: VideoPlayback(model: model, music: player))
+        _catalog = State(initialValue: VideoCatalog(model: model))
         AuraAppearance.install()
     }
 
@@ -29,6 +34,8 @@ struct LarsenApp: App {
                 .environment(model)
                 .environment(player)
                 .environment(downloads)
+                .environment(video)
+                .environment(catalog)
                 .task { downloads.resume() }
                 .font(.aura(.body))
                 .tint(player.palette.accent)

@@ -137,12 +137,14 @@ struct ArtworkView: View {
     var size: Int = 400
     var cornerRadius: CGFloat = 8
     var placeholder: String = "music.note"
+    /// Largeur / hauteur du cadre (affiche de film : 2/3, image de fond : 16/9).
+    var aspect: CGFloat = 1
     @State private var image: UIImage?
 
     var body: some View {
         Rectangle()
             .fill(Color.auraPanel)
-            .aspectRatio(1, contentMode: .fit)
+            .aspectRatio(aspect, contentMode: .fit)
             .overlay {
                 if let image {
                     Image(uiImage: image)

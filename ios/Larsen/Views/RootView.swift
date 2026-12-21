@@ -1,5 +1,6 @@
-// Racine : accueil de première connexion, ou onglets (Accueil, Bibliothèque, Recherche,
-// Réglages) avec le mini-lecteur au-dessus de la barre d'onglets et le lecteur plein écran.
+// Racine : accueil de première connexion, ou onglets (Accueil, Films, Séries, Musique,
+// Recherche ; les Réglages s'ouvrent depuis l'Accueil) avec le mini-lecteur au-dessus de la
+// barre d'onglets et le lecteur plein écran.
 
 import SwiftUI
 
@@ -41,7 +42,7 @@ struct RootView: View {
 }
 
 enum AppTab: Hashable {
-    case home, library, search, settings
+    case home, movies, shows, library, search
 }
 
 struct MainTabs: View {
@@ -54,11 +55,14 @@ struct MainTabs: View {
             Tab("Accueil", systemImage: "house.fill", value: AppTab.home) {
                 NavigationStack { HomeView().larsenDestinations() }
             }
-            Tab("Bibliothèque", systemImage: "square.stack.fill", value: AppTab.library) {
-                NavigationStack { LibraryView().larsenDestinations() }
+            Tab("Films", systemImage: "film.fill", value: AppTab.movies) {
+                NavigationStack { VideoGridView(kind: .movie).larsenDestinations() }
             }
-            Tab("Réglages", systemImage: "gearshape.fill", value: AppTab.settings) {
-                NavigationStack { SettingsView() }
+            Tab("Séries", systemImage: "tv.fill", value: AppTab.shows) {
+                NavigationStack { VideoGridView(kind: .show).larsenDestinations() }
+            }
+            Tab("Musique", systemImage: "music.note", value: AppTab.library) {
+                NavigationStack { LibraryView().larsenDestinations() }
             }
             Tab("Recherche", systemImage: "magnifyingglass", value: AppTab.search, role: .search) {
                 NavigationStack { SearchView().larsenDestinations() }

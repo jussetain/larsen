@@ -1,4 +1,4 @@
-// Accueil : rangées d'albums (ajoutés / écoutés récemment, plus écoutés, mieux notés, à
+// Accueil : films et séries à reprendre ou ajoutés récemment, puis rangées d'albums (ajoutés / écoutés récemment, plus écoutés, mieux notés, à
 // découvrir) et playlists de la bibliothèque choisie.
 
 import SwiftUI
@@ -6,14 +6,17 @@ import SwiftUI
 struct HomeView: View {
     @Environment(AppModel.self) private var model
     @Environment(Player.self) private var player
+    @Environment(VideoCatalog.self) private var catalog
     @State private var shelves: [Shelf] = []
     @State private var playlists: [Playlist] = []
     @State private var loading = false
     @State private var errorText: String?
+    @State private var showSettings = false
 
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 32) {
+                VideoHomeShelves()
                 if let lib = model.selectedLibrary {
                     VStack(alignment: .leading, spacing: 14) {
                         Text("\(greeting) · \(lib.title)")
@@ -81,7 +84,7 @@ struct HomeView: View {
         }
         .auraScreen()
         .overlay {
-            if model.selectedLibrary == nil {
+            if model.selectedLibrary == nil && !catalog.hasVideo {
                 ContentUnavailableView(
                     "Aucune bibliothèque",
                     systemImage: "music.note.house",
@@ -101,13 +104,32 @@ struct HomeView: View {
         }
         .navigationTitle("Accueil")
         .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button {
+                    showSettings = true
+                } label: {
+                    Image(systemName: "gearshape")
+                }
+                .accessibilityLabel("Réglages")
+            }
             ToolbarItem(placement: .topBarTrailing) { LibraryPicker() }
+        }
+        .sheet(isPresented: $showSettings) {
+            NavigationStack {
+                SettingsView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("OK") { showSettings = false }
+                        }
+                    }
+            }
         }
         .refreshable {
             if model.selectedLibrary == nil { await model.refreshLibraries() }
             async let d: Void = model.loadDaily(force: true)
             await load()
             await d
+            await catalog.load(force: true)
         }
         .task(id: model.libraryTaskID) { await load() }
     }

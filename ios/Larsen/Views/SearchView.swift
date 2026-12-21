@@ -1,4 +1,5 @@
-// Recherche dans la bibliothèque choisie : artistes, albums, titres. Avec un fournisseur de
+// Recherche : films et séries de toutes les bibliothèques vidéo, puis, dans la bibliothèque
+// musicale choisie, artistes, albums, titres. Avec un fournisseur de
 // musique (gregoarr), aussi ce qui manque à la bibliothèque, à télécharger.
 
 import SwiftUI
@@ -7,6 +8,7 @@ struct SearchView: View {
     @Environment(AppModel.self) private var model
     @Environment(Player.self) private var player
     @Environment(Downloads.self) private var downloads
+    @Environment(VideoCatalog.self) private var catalog
     @State private var query = ""
     @State private var remote = RemoteResults(albums: [], songs: [])
     @State private var remoteError: String?
@@ -14,8 +16,9 @@ struct SearchView: View {
     @State private var searching = false
     @State private var errorText: String?
 
+    private var videos: [VideoEntry] { catalog.search(query) }
     private var isEmpty: Bool {
-        results.artists.isEmpty && results.albums.isEmpty && results.tracks.isEmpty && remote.albums.isEmpty && remote.songs.isEmpty
+        videos.isEmpty && results.artists.isEmpty && results.albums.isEmpty && results.tracks.isEmpty && remote.albums.isEmpty && remote.songs.isEmpty
     }
     private var showDownloads: Bool {
         query.trimmingCharacters(in: .whitespaces).isEmpty && !downloads.requests.isEmpty
@@ -28,6 +31,17 @@ struct SearchView: View {
                     DownloadsSection()
                 } header: {
                     SearchHeader(title: "Téléchargements")
+                }
+            }
+            if !videos.isEmpty {
+                Section {
+                    ForEach(videos, id: \.item.uid) { e in
+                        NavigationLink(value: e) { VideoRow(entry: e) }
+                            .contextMenu { WatchedMenu(entry: e) }
+                            .auraRow()
+                    }
+                } header: {
+                    SearchHeader(title: "Films et séries")
                 }
             }
             if !results.artists.isEmpty {
@@ -121,6 +135,7 @@ struct SearchView: View {
         .searchable(text: $query, prompt: "Artistes, albums, titres")
         .autocorrectionDisabled()
         .task(id: "\(model.selectedLibrary?.id ?? "")|\(query)") { await search() }
+        .task { await catalog.load() }
         .onAppear { downloads.resume() }
     }
 
@@ -189,5 +204,28 @@ private struct SearchHeader: View {
         Text(title)
             .auraKicker(player.palette.accent)
             .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// Ligne de résultat : affiche, titre, nature et année.
+struct VideoRow: View {
+    let entry: VideoEntry
+
+    var body: some View {
+        let v = entry.item
+        HStack(spacing: 12) {
+            ArtworkView(key: v.poster, size: 200, cornerRadius: 6, placeholder: v.kind == .movie ? "film" : "tv", aspect: 2 / 3)
+                .frame(width: 40)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(v.title)
+                    .font(.aura(.body, .semibold))
+                    .foregroundStyle(Color.auraText)
+                    .lineLimit(1)
+                Text([v.kind == .movie ? "Film" : "Série", v.year > 0 ? String(v.year) : ""].filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.aura(.footnote, .semibold))
+                    .foregroundStyle(Color.auraMuted)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }

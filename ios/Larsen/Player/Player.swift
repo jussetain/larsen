@@ -88,6 +88,9 @@ final class Player {
     /// Journal de lecture (Réglages › Journal de lecture) : derniers événements du lecteur, pour
     /// comprendre un blocage sur l'appareil. Jamais d'URL complète (le jeton Plex y figure).
     private(set) var events: [String] = []
+
+    /// Vidéo en cours (lecteur vidéo ouvert) : l'écran verrouillé et ses commandes sont à elle.
+    weak var video: VideoRemote?
     @ObservationIgnored private var watchdog: Task<Void, Never>?
     @ObservationIgnored private var watchPos: Double = -1
     @ObservationIgnored private var stuckSince: Date?
@@ -980,6 +983,7 @@ final class Player {
     }
 
     private func updateNowPlaying() {
+        if video != nil { return }
         let center = MPNowPlayingInfoCenter.default()
         guard let t = current else {
             center.nowPlayingInfo = nil
@@ -1013,29 +1017,41 @@ final class Player {
         UIApplication.shared.beginReceivingRemoteControlEvents()
         let c = MPRemoteCommandCenter.shared()
         c.playCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.resume() }
+            Task { @MainActor in
+                if let v = self?.video { v.remotePlay() } else { self?.resume() }
+            }
             return .success
         }
         c.pauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.pause() }
+            Task { @MainActor in
+                if let v = self?.video { v.remotePause() } else { self?.pause() }
+            }
             return .success
         }
         c.togglePlayPauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.togglePlayPause() }
+            Task { @MainActor in
+                if let v = self?.video { v.remoteToggle() } else { self?.togglePlayPause() }
+            }
             return .success
         }
         c.nextTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.next() }
+            Task { @MainActor in
+                if self?.video == nil { self?.next() }
+            }
             return .success
         }
         c.previousTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.previous() }
+            Task { @MainActor in
+                if self?.video == nil { self?.previous() }
+            }
             return .success
         }
         c.changePlaybackPositionCommand.addTarget { [weak self] event in
             guard let e = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
             let pos = e.positionTime
-            Task { @MainActor in self?.seek(to: pos) }
+            Task { @MainActor in
+                if let v = self?.video { v.remoteSeek(to: pos) } else { self?.seek(to: pos) }
+            }
             return .success
         }
         // « J'aime » et note (affichés là où le système les propose : CarPlay, montre…).
@@ -1056,6 +1072,12 @@ final class Player {
         // Pas de sauts de ±15 s : ils remplaceraient Suivant / Précédent sur l'écran verrouillé.
         c.skipForwardCommand.isEnabled = false
         c.skipBackwardCommand.isEnabled = false
+    }
+
+    /// Fin de la vidéo : l'écran verrouillé revient à la musique (en pause).
+    func videoEnded() {
+        video = nil
+        updateNowPlaying()
     }
 
     // MARK: - Rapports et écoutes
@@ -1149,4 +1171,13 @@ enum SleepTimer: Equatable {
         case .endOfAlbum: return "Fin de l'album"
         }
     }
+}
+
+/// Commandes de l'écran verrouillé et du Centre de contrôle, quand une vidéo est ouverte.
+@MainActor
+protocol VideoRemote: AnyObject {
+    func remotePlay()
+    func remotePause()
+    func remoteToggle()
+    func remoteSeek(to seconds: Double)
 }
