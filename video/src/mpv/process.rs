@@ -39,6 +39,9 @@ pub struct Options {
     pub alang: String,
     /// Langues de sous-titres préférées.
     pub slang: String,
+    /// Fenêtre hôte (HWND) dans laquelle mpv dessine, sans ses commandes ni ses raccourcis :
+    /// la vidéo dans la fenêtre de Larsen (Windows). Absente : mpv ouvre sa propre fenêtre.
+    pub wid: Option<isize>,
 }
 
 /// Formats envoyés tels quels quand le passthrough est actif.
@@ -59,7 +62,6 @@ pub fn args(o: &Options) -> Vec<String> {
         // Dossier isolé (voir l'en-tête). Pas de `--no-config` : il annulerait `--config-dir`.
         format!("--config-dir={}", o.config_dir.join("mpv").display()),
         "--idle=yes".into(),
-        "--osc=yes".into(),
         "--ytdl=no".into(),
         "--resume-playback=no".into(),
         "--save-position-on-quit=no".into(),
@@ -73,6 +75,10 @@ pub fn args(o: &Options) -> Vec<String> {
         // À ce niveau, mpv n'écrit rien sur la lecture elle-même (ni URL ni nom de fichier).
         "--msg-level=all=fatal".into(),
     ];
+    match o.wid {
+        Some(w) => a.extend([format!("--wid={w}"), "--osc=no".into(), "--osd-level=0".into(), "--input-default-bindings=no".into(), "--input-vo-keyboard=no".into(), "--input-cursor=no".into(), "--cursor-autohide=no".into()]),
+        None => a.push("--osc=yes".into()),
+    }
     match o.surface {
         Surface::Window => a.extend(["--force-window=immediate".to_string(), "--vo=gpu-next".to_string()]),
         Surface::Hidden => a.extend(["--force-window=no".to_string(), "--vo=null".to_string(), "--ao=null".to_string()]),
@@ -351,7 +357,7 @@ mod tests {
     fn launch_arguments() {
         let a = args(&opts());
         for want in [
-            "--idle=yes", "--force-window=immediate", "--osc=yes", "--ytdl=no", "--resume-playback=no",
+            "--idle=yes", "--osc=yes", "--force-window=immediate", "--ytdl=no", "--resume-playback=no",
             "--save-position-on-quit=no", "--vo=gpu-next", "--hwdec=auto-safe", "--target-colorspace-hint=yes", "--sub-auto=no",
             "--input-media-keys=no", "--msg-level=all=fatal", r"--input-ipc-server=\\.\pipe\larsen-mpv-1-abc",
         ] {

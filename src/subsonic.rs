@@ -28,6 +28,9 @@ pub const CLIENT: &str = "Larsen";
 const KEYRING_SERVICE: &str = "app.onde.player";
 const TIMEOUT: Duration = Duration::from_secs(20);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(6);
+const GREGOARR: &str = "gregoarr";
+const NO_SECRET: &str = "Mot de passe introuvable dans le trousseau : modifie la source pour le saisir à nouveau.";
+const REVOKED: &str = "Cet appareil n'est plus autorisé dans gregoarr.";
 
 /* ───────────────────────── Configuration ───────────────────────── */
 
@@ -42,11 +45,14 @@ pub struct SubCfg {
     /// "password" (jeton salé) | "apikey"
     pub auth: String,
     pub enabled: bool,
+    /// Serveur gregoarr joint par une clé d'appareil : si la clé est refusée (retirée dans
+    /// gregoarr), elle est effacée du trousseau et l'interface propose « Se reconnecter ».
+    pub gregoarr: bool,
 }
 
 impl Default for SubCfg {
     fn default() -> Self {
-        Self { id: String::new(), name: String::new(), url: String::new(), username: String::new(), auth: "password".into(), enabled: true }
+        Self { id: String::new(), name: String::new(), url: String::new(), username: String::new(), auth: "password".into(), enabled: true, gregoarr: false }
     }
 }
 
@@ -74,7 +80,7 @@ pub async fn secret_get(id: &str) -> Result<String, String> {
     let s = blocking(move || {
         let e = keyring::Entry::new(KEYRING_SERVICE, &user).map_err(kr_err)?;
         e.get_password().map_err(|e| match e {
-            keyring::Error::NoEntry => "Mot de passe introuvable dans le trousseau : modifie la source pour le saisir à nouveau.".to_string(),
+            keyring::Error::NoEntry => NO_SECRET.to_string(),
             other => kr_err(other),
         })
     })
@@ -282,6 +288,8 @@ pub struct Status {
     pub extensions: Vec<String>,
     pub folders: Vec<Folder>,
     pub local: bool,
+    /// Clé d'API refusée par le serveur (erreur 44), ou effacée du trousseau après un refus.
+    pub revoked: bool,
     #[serde(skip)]
     checked: Option<Instant>,
 }
@@ -313,6 +321,7 @@ pub async fn probe(http: &Client, c: &Conn) -> Status {
     match call_t(http, c, "ping", &[], PROBE_TIMEOUT).await {
         Err(f) => {
             st.status = "offline".into();
+            st.revoked = c.apikey && f.code == 44;
             st.error = f.msg;
             return st;
         }
@@ -370,6 +379,59 @@ pub async fn conn(app: &App, id: &str) -> Result<Conn, String> {
     Ok(Conn::new(&s.id, &s.url, &s.username, &secret, s.auth == "apikey"))
 }
 
+/// Adresse d'une source configurée.
+pub(crate) fn source_url(app: &App, id: &str) -> Option<String> {
+    find(app, id).map(|s| s.url)
+}
+
+/// La clé d'appareil d'une source gregoarr est refusée (erreur 44 côté Subsonic, 401 côté vidéo) :
+/// elle est effacée du trousseau, et l'état de la source invite à se reconnecter.
+pub(crate) async fn revoke(app: &App, id: &str) {
+    if !find(app, id).is_some_and(|s| s.gregoarr && s.auth == "apikey") {
+        return;
+    }
+    secret_del(id).await;
+    let mut m = statuses().lock().unwrap();
+    let s = m.entry(id.to_string()).or_default();
+    s.status = "offline".into();
+    s.error = REVOKED.into();
+    s.revoked = true;
+    s.checked = Some(Instant::now());
+}
+
+/// Fin de « Se connecter avec gregoarr » (link.rs) : la clé de l'appareil va d'abord dans le
+/// trousseau, puis la source est créée, ou reconnectée si elle existe déjà (`id`, ou même adresse).
+pub(crate) async fn link_save(app: &App, id: Option<String>, base: &str, key: &str) -> Result<SourceView, String> {
+    let old = id.and_then(|i| find(app, &i)).or_else(|| app.snapshot().sources.into_iter().find(|s| s.gregoarr && s.url == base));
+    let id = old.as_ref().map(|s| s.id.clone()).unwrap_or_else(|| format!("ss-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+    secret_set(&id, key).await?;
+    let mut st = probe(&app.http, &Conn::new(&id, base, "", key, true)).await;
+    if st.server_type.is_empty() {
+        st.server_type = GREGOARR.into(); // vérifié par le ping anonyme, au début de la connexion
+    }
+    let created = old.is_none();
+    let cfg = match old {
+        Some(s) => SubCfg { url: base.to_string(), username: String::new(), auth: "apikey".into(), enabled: true, gregoarr: true, ..s },
+        None => {
+            let input = SourceInput { name: String::new(), url: base.to_string(), username: String::new(), secret: String::new(), apikey: true };
+            SubCfg { id: id.clone(), name: display_name(&input, base, &st), url: base.to_string(), username: String::new(), auth: "apikey".into(), enabled: true, gregoarr: true }
+        }
+    };
+    statuses().lock().unwrap().insert(id.clone(), st);
+    let saved = cfg.clone();
+    let res = app.update(move |c| match c.sources.iter_mut().find(|s| s.id == saved.id) {
+        Some(s) => *s = saved,
+        None => c.sources.push(saved),
+    });
+    if let Err(e) = res {
+        if created {
+            secret_del(&id).await;
+        }
+        return Err(e);
+    }
+    Ok(view(&cfg))
+}
+
 /// Sources actives dont le ping a annoncé ce type de serveur (« gregoarr »…) : (identifiant, nom).
 #[cfg_attr(mobile, allow(dead_code))]
 pub(crate) fn of_type(app: &App, server_type: &str) -> Vec<(String, String)> {
@@ -414,6 +476,8 @@ pub async fn get(app: &App, id: &str, endpoint: &str, params: &[(String, String)
         Err(f) => {
             if f.net {
                 mark_offline(id, &f.msg);
+            } else if f.code == 44 {
+                revoke(app, id).await;
             }
             Err(f.msg)
         }
@@ -483,6 +547,8 @@ pub struct SourceView {
     pub username: String,
     pub auth: String,
     pub enabled: bool,
+    /// Source gregoarr jointe par une clé d'appareil (« Se reconnecter » possible).
+    pub gregoarr: bool,
     pub status: Option<Status>,
 }
 
@@ -495,6 +561,7 @@ fn view(s: &SubCfg) -> SourceView {
         username: s.username.clone(),
         auth: s.auth.clone(),
         enabled: s.enabled,
+        gregoarr: s.gregoarr,
         status: statuses().lock().unwrap().get(&s.id).cloned(),
     }
 }
@@ -528,10 +595,17 @@ pub async fn sources_list(refresh: bool, app: State<'_, App>) -> Result<Sources,
     let jobs = c.sources.iter().filter(|s| s.enabled && stale(&s.id)).map(|s| {
         let app = &app;
         async move {
+            let linked = s.gregoarr && s.auth == "apikey";
             let mut st = match conn(app, &s.id).await {
                 Ok(cn) => probe(&app.http, &cn).await,
-                Err(e) => Status { status: "offline".into(), error: e, local: is_local(&s.url), checked: Some(Instant::now()), ..Default::default() },
+                Err(e) => Status { status: "offline".into(), revoked: e == NO_SECRET, error: e, local: is_local(&s.url), checked: Some(Instant::now()), ..Default::default() },
             };
+            // Clé d'appareil refusée, ou déjà effacée après un refus : « Se reconnecter ».
+            st.revoked &= linked;
+            if st.revoked {
+                secret_del(&s.id).await;
+                st.error = REVOKED.into();
+            }
             let mut all = statuses().lock().unwrap();
             // Un ping raté ne fait pas oublier le type de serveur déjà connu (la vidéo en dépend) :
             // il reste jusqu'à ce que la source soit modifiée ou retirée.
@@ -618,6 +692,7 @@ pub async fn sources_add(input: SourceInput, app: State<'_, App>) -> Result<Sour
         username: if input.apikey { String::new() } else { input.username.trim().to_string() },
         auth: if input.apikey { "apikey" } else { "password" }.into(),
         enabled: true,
+        gregoarr: input.apikey && st.server_type.eq_ignore_ascii_case(GREGOARR),
     };
     statuses().lock().unwrap().insert(id.clone(), st);
     let saved = cfg.clone();
@@ -643,6 +718,7 @@ pub async fn sources_edit(id: String, input: SourceInput, app: State<'_, App>) -
     let name = display_name(&input, &base, &st);
     let user = if input.apikey { String::new() } else { input.username.trim().to_string() };
     let auth = if input.apikey { "apikey" } else { "password" }.to_string();
+    let greg = input.apikey && st.server_type.eq_ignore_ascii_case(GREGOARR);
     statuses().lock().unwrap().insert(id.clone(), st);
     legacy().lock().unwrap().remove(&old.url);
     app.update(|c| {
@@ -651,6 +727,7 @@ pub async fn sources_edit(id: String, input: SourceInput, app: State<'_, App>) -
             s.url = base;
             s.username = user;
             s.auth = auth;
+            s.gregoarr = greg;
         }
     })?;
     Ok(view(&find(&app, &id).ok_or("Source inconnue.")?))

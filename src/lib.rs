@@ -24,6 +24,7 @@ mod native_audio;
 mod plex;
 mod reco;
 mod stream;
+mod link;
 mod subsonic;
 mod system;
 #[cfg(desktop)]
@@ -329,6 +330,10 @@ pub fn run() {
             subsonic::sources_remove,
             subsonic::sources_set,
             subsonic::subsonic_get,
+            link::gregoarr_link_start,
+            link::gregoarr_link_open,
+            link::gregoarr_link_poll,
+            link::gregoarr_link_cancel,
             index::index_status,
             index::index_sync,
             index::index_cancel,
@@ -381,6 +386,8 @@ pub fn run() {
             jam::jam_identity,
             #[cfg(desktop)]
             video::video_status,
+            #[cfg(desktop)]
+            video::video_frame,
             #[cfg(desktop)]
             video::video_get,
             #[cfg(desktop)]

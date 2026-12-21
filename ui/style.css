@@ -430,7 +430,7 @@ body.paused .np-art, body.paused .np-art::before { animation-play-state: paused;
 .auth-msg { background: rgba(255,90,90,.12); color: #ffb9b9; padding: 11px 14px; border-radius: 14px; margin-bottom: 18px; font-size: 13px; line-height: 1.5; }
 
 /* ── Menu contextuel et notifications ── */
-.ctx { position: fixed; z-index: 100; min-width: 230px; padding: 6px; border-radius: 16px; background: rgba(20,20,26,.88); backdrop-filter: blur(30px) saturate(1.5); box-shadow: 0 24px 60px rgba(0,0,0,.55), inset 0 0 0 1px rgba(255,255,255,.08); animation: pop .18s var(--spring); transform-origin: top left; }
+.ctx { position: fixed; z-index: 100; min-width: min(230px, calc(100vw - 16px)); max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow-y: auto; padding: 6px; border-radius: 16px; background: rgba(20,20,26,.88); backdrop-filter: blur(30px) saturate(1.5); box-shadow: 0 24px 60px rgba(0,0,0,.55), inset 0 0 0 1px rgba(255,255,255,.08); animation: pop .18s var(--spring); transform-origin: top left; }
 .ctx button { display: flex; align-items: center; gap: 12px; width: 100%; height: 36px; padding: 0 12px; border-radius: 10px; text-align: left; font-weight: 600; font-size: 13px; }
 .ctx button:hover { background: rgba(255,255,255,.08); }
 .ctx svg { width: 16px; height: 16px; color: var(--muted); }
@@ -491,8 +491,16 @@ body.paused .np-art, body.paused .np-art::before { animation-play-state: paused;
 .ss-actions .btn-primary { flex: 1; justify-content: center; }
 .auth .ss-actions .btn-primary { width: auto; }
 .ss-note { margin-top: 14px; font-size: 11.5px; color: var(--faint) !important; line-height: 1.55; }
+/* Se connecter avec gregoarr : code à saisir, attente de l'autorisation */
+.gl-lead { font-size: 13.5px; font-weight: 600; color: var(--muted); line-height: 1.5; }
+.gl-wait .gl-code { font-family: inherit; margin: 16px 0 12px; padding: 16px; border-radius: 16px; background: rgba(255,255,255,.05); text-align: center; font-size: 30px; font-weight: 800; letter-spacing: .12em; color: var(--text); }
+.gl-alt { margin-bottom: 14px; font-size: 12px; color: var(--faint); line-height: 1.55; overflow-wrap: anywhere; }
+.gl-alt .sel-text { font: inherit; font-weight: 700; color: var(--muted); }
+.gl-wait .ss-actions .btn-pill { flex: 1; justify-content: center; }
+.gl-box .ss-actions { margin-top: 2px; }
 .spinner.sm { width: 16px; height: 16px; border-width: 2px; margin: 0; flex: none; }
 .src-dlg { width: min(460px, calc(100vw - 48px)); }
+.oc-host { margin: 10px 0 14px; font-size: 16px; font-weight: 700; color: var(--text); overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .src-dlg .dlg-actions { margin-top: 14px; }
 .src-dlg .ss-form .field { margin-bottom: 10px; }
 .src-card .src-dl { margin: 8px 0 12px 18px; grid-template-columns: 130px minmax(0, 1fr); }

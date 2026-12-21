@@ -45,6 +45,31 @@ pub struct VideoCfg {
     pub alang: String,
     /// Langues de sous-titres préférées.
     pub slang: String,
+    /// Apparence des sous-titres.
+    pub sub: SubCfg,
+}
+
+/// Apparence des sous-titres (appliquée par mpv, pendant la lecture aussi).
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SubCfg {
+    /// Taille : 1 = taille d'origine.
+    pub scale: f64,
+    /// Position verticale : 100 = en bas, moins = plus haut.
+    pub pos: i64,
+    /// Police ; vide : celle de mpv.
+    pub font: String,
+    /// Couleur du texte, « #RRGGBB ».
+    pub color: String,
+    /// Fond sombre derrière le texte (sinon contour).
+    pub boxed: bool,
+    /// Ce style remplace aussi celui des sous-titres stylés (ASS).
+    pub force: bool,
+}
+impl Default for SubCfg {
+    fn default() -> Self {
+        Self { scale: 1.0, pos: 100, font: String::new(), color: "#FFFFFF".into(), boxed: false, force: false }
+    }
 }
 
 #[derive(Default, Clone, Serialize, Deserialize)]

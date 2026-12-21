@@ -19,7 +19,7 @@
 use crate::{subsonic, App};
 use larsen_video::api::{self, ApiError, Client, Item, Playback};
 use larsen_video::mpv::process::{self, Options, Surface};
-use larsen_video::player::{command_from_json, Command, Event, MpvIpc, PlayerChapter, PlayerState, PlayerTrack, SubSpec, VideoPlayer};
+use larsen_video::player::{command_from_json, Command, Event, MpvIpc, PlayerChapter, PlayerState, PlayerTrack, SubSpec, SubStyle, VideoPlayer};
 use larsen_video::session::{Action, Session};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -159,9 +159,15 @@ async fn detect(app: &App, v: &Video) -> Vec<Detected> {
         async move {
             let mut d = Detected { source: id.clone(), name, available: false, forbidden: false, error: String::new(), version: String::new(), username: String::new(), unencrypted, network: false };
             let res = match client_of(app, v, &id).await {
-                Ok(c) => c.server().await.map_err(|e| (matches!(e, ApiError::Forbidden), matches!(e, ApiError::Network(_)), e.to_string())),
-                Err(e) => Err((false, false, e)),
+                Ok(c) => c.server().await.map_err(|e| (matches!(e, ApiError::Forbidden), matches!(e, ApiError::Network(_)), matches!(e, ApiError::Unauthorized), e.to_string())),
+                Err(e) => Err((false, false, false, e)),
             };
+            // 401 : la clé de l'appareil a été retirée dans gregoarr. Elle quitte le trousseau,
+            // et la source propose « Se reconnecter » (Réglages › Sources).
+            if matches!(res, Err((_, _, true, _))) {
+                subsonic::revoke(app, &id).await;
+            }
+            let res = res.map_err(|(f, n, _, e)| (f, n, e));
             match res {
                 Ok(s) => {
                     d.available = true;
@@ -231,6 +237,48 @@ async fn active_client(app: &App, v: &Video) -> Result<(String, Client), String>
     Ok((source, c))
 }
 
+/* ───────────────────────── Vidéo dans la fenêtre de Larsen (Windows) ───────────────────────── */
+
+/// mpv dessine dans la fenêtre principale (`--wid`) ; sa fenêtre enfant est rangée sous la WebView2.
+mod embed {
+    use tauri::{AppHandle, Manager};
+
+    #[cfg(windows)]
+    pub fn host(handle: &AppHandle) -> Option<isize> {
+        handle.get_webview_window(super::MAIN).and_then(|w| w.hwnd().ok()).map(|h| h.0 as isize)
+    }
+    #[cfg(not(windows))]
+    pub fn host(_: &AppHandle) -> Option<isize> {
+        None
+    }
+
+    #[cfg(windows)]
+    pub fn lower(parent: isize) {
+        use std::ffi::c_void;
+        #[link(name = "user32")]
+        extern "system" {
+            fn EnumChildWindows(parent: *mut c_void, cb: unsafe extern "system" fn(*mut c_void, isize) -> i32, l: isize) -> i32;
+            fn GetClassNameW(h: *mut c_void, buf: *mut u16, n: i32) -> i32;
+            fn SetWindowPos(h: *mut c_void, after: *mut c_void, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
+        }
+        unsafe extern "system" fn each(h: *mut c_void, _: isize) -> i32 {
+            let mut b = [0u16; 64];
+            let n = GetClassNameW(h, b.as_mut_ptr(), 64).max(0) as usize;
+            if String::from_utf16_lossy(&b[..n]) == "mpv" {
+                // HWND_BOTTOM, sans changer taille, position ni activation.
+                SetWindowPos(h, 1 as *mut c_void, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+            }
+            1
+        }
+        unsafe {
+            EnumChildWindows(parent as *mut c_void, each, 0);
+        }
+    }
+    #[cfg(not(windows))]
+    pub fn lower(_: isize) {}
+}
+
+
 /* ───────────────────────── mpv ───────────────────────── */
 
 /// État de mpv pour les Réglages : trouvé ou non, chemin, version. Le seul programme exécuté
@@ -256,17 +304,32 @@ async fn mpv_info(app: &App, v: &Video) -> Value {
     json!({ "found": true, "path": path.to_string_lossy(), "version": version, "custom": from_settings })
 }
 
+fn sub_style(c: &crate::plex::SubCfg) -> SubStyle {
+    SubStyle::new(c.scale, c.pos, &c.font, &c.color, c.boxed, c.force)
+}
+
 /// Le lecteur en cours, ou un mpv lancé pour l'occasion (avec la tâche qui suit ses évènements).
 async fn ensure_player(handle: &AppHandle, app: &App, v: &Video, exe: PathBuf) -> Result<Arc<MpvIpc>, String> {
     if let Some(p) = v.current() {
         return Ok(p);
     }
     let cfg = app.snapshot().video;
-    let opts = Options { config_dir: v.dir.clone(), ipc_path: String::new(), surface: Surface::Window, passthrough: cfg.passthrough, alang: cfg.alang, slang: cfg.slang };
+    let opts = Options { config_dir: v.dir.clone(), ipc_path: String::new(), surface: Surface::Window, passthrough: cfg.passthrough, alang: cfg.alang, slang: cfg.slang, wid: embed::host(handle) };
+    let host = opts.wid;
     let (p, rx) = MpvIpc::launch(&exe, opts).await?;
+    // La fenêtre de mpv passe sous la page web (transparente à l'endroit de l'image).
+    if let Some(h) = host {
+        tauri::async_runtime::spawn(async move {
+            for ms in [0u64, 300, 1000, 3000] {
+                tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                embed::lower(h);
+            }
+        });
+    }
     if let Some(ver) = p.version().await {
         *v.mpv_version.lock().unwrap() = Some((exe, ver));
     }
+    p.sub_style(&sub_style(&app.snapshot().video.sub)).await;
     let p = Arc::new(p);
     *v.player.lock().unwrap() = Some(p.clone());
     tauri::async_runtime::spawn(pump(handle.clone(), p.clone(), rx));
@@ -393,6 +456,16 @@ pub async fn video_get(endpoint: String, params: Option<Vec<(String, String)>>, 
     c.get_value(&endpoint, &params).await.map_err(String::from)
 }
 
+/// Position de départ bornée à la durée du média : une position au-delà (lien « Lire dans
+/// Larsen », reprise périmée) repart du début au lieu de finir la lecture aussitôt.
+fn bound_start(start_ms: u64, duration_ms: i64) -> u64 {
+    if duration_ms > 0 && start_ms >= duration_ms as u64 {
+        0
+    } else {
+        start_ms
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlayArgs {
@@ -429,6 +502,7 @@ pub async fn video_play(args: PlayArgs, handle: AppHandle, app: State<'_, App>, 
         Some(s) => s.max(0.0).round() as u64,
         None => pb.resume.position_ms.max(0) as u64,
     };
+    let start_ms = bound_start(start_ms, pb.media.duration_ms);
     let info = json!({
         "type": args.kind, "id": args.id, "title": title, "item": item,
         "method": pb.method, "reasons": pb.reasons, "media": pb.media, "resume": pb.resume, "next": pb.next,
@@ -467,6 +541,14 @@ pub async fn video_ctl(cmd: Value, v: State<'_, Video>) -> Result<(), String> {
         *v.live.lock().unwrap() = None;
     }
     player.send(c).await.map_err(|e| player.scrub(&e))
+}
+
+/// Zone de la fenêtre où mpv dessine l'image (Windows, vidéo dans la fenêtre de Larsen) : marges
+/// gauche, haut, droite, bas en fraction de la fenêtre. Tout à zéro : l'écran de lecture.
+#[tauri::command]
+pub async fn video_frame(margins: [f64; 4], v: State<'_, Video>) -> Result<(), String> {
+    let player = v.current().ok_or(NO_SESSION)?;
+    player.margins(margins).await
 }
 
 /// Lecture en cours (pour une page rechargée) : `null` s'il n'y en a pas.
@@ -512,6 +594,35 @@ pub async fn video_set(patch: Value, app: State<'_, App>, v: State<'_, Video>) -
         if let Some(s) = text("slang") {
             cfg.slang = s;
         }
+        // Apparence des sous-titres : `{ scale?, pos?, font?, color?, boxed?, force? }`.
+        let sub = &patch["sub"];
+        if sub.is_object() {
+            let c = &mut cfg.sub;
+            if let Some(x) = sub["scale"].as_f64() {
+                c.scale = x.clamp(0.5, 2.5);
+            }
+            if let Some(x) = sub["pos"].as_i64() {
+                c.pos = x.clamp(50, 100);
+            }
+            if let Some(x) = sub["font"].as_str() {
+                c.font = x.trim().chars().take(40).collect();
+            }
+            if let Some(x) = sub["color"].as_str() {
+                c.color = x.trim().chars().take(7).collect();
+            }
+            if let Some(b) = sub["boxed"].as_bool() {
+                c.boxed = b;
+            }
+            if let Some(b) = sub["force"].as_bool() {
+                c.force = b;
+            }
+        }
     })?;
+    // Lecture en cours : le nouveau style s'applique tout de suite.
+    if patch["sub"].is_object() {
+        if let Some(p) = v.current() {
+            p.sub_style(&sub_style(&app.snapshot().video.sub)).await;
+        }
+    }
     Ok(status(&app, &v, false).await)
 }

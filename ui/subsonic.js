@@ -39,7 +39,7 @@
         status: s.enabled ? (st.status || prev.status || 'unknown') : 'disabled', latency_ms: st.latency_ms || 0, error: st.error || '',
         local: !!st.local, folders: st.folders || prev.folders || [], extensions: st.extensions || prev.extensions || [],
         open_subsonic: !!st.open_subsonic, server_type: st.server_type || '', server_version: st.server_version || '',
-        offlineAt: st.status === 'offline' ? Date.now() : 0,
+        revoked: !!st.revoked, offlineAt: st.status === 'offline' ? Date.now() : 0,
       };
     }
   }

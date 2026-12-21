@@ -249,9 +249,9 @@ function buildMenu(entries, x, y, sub = false) {
     : `<button data-k="${k}"${it.sub ? ' class="has-sub"' : ''}${it.on ? ' class="on"' : ''}${it.disabled ? ' disabled' : ''}${it.title ? ` title="${esc(it.title)}"` : ''}>${I[it.icon] || ''}<span>${esc(it.label)}</span>${it.badge ? `<small class="ctx-badge">${esc(it.badge)}</small>` : ''}${it.sub ? I.fwd : ''}</button>`).join('');
   document.body.append(m);
   entries.forEach((it, k) => { if (it?.mount) it.mount(m.querySelector(`[data-c="${k}"]`)); });
-  const r = m.getBoundingClientRect();
-  m.style.left = `${clamp(x, 8, innerWidth - r.width - 8)}px`;
-  m.style.top = `${clamp(y, 8, innerHeight - r.height - 8)}px`;
+  // Taille hors animation d'ouverture (`pop` réduit le menu : son rectangle à l'écran serait trop petit).
+  m.style.left = `${clamp(x, 8, Math.max(8, innerWidth - m.offsetWidth - 8))}px`;
+  m.style.top = `${clamp(y, 8, Math.max(8, innerHeight - m.offsetHeight - 8))}px`;
   m.addEventListener('click', (e) => {
     const b = e.target.closest('button[data-k]');
     if (!b || b.disabled) return;
@@ -277,7 +277,7 @@ async function openSub(btn, sub) {
   if (seq !== subSeq || !btn.isConnected || !list?.length) return;
   const r = btn.getBoundingClientRect();
   const m = buildMenu(list, r.right + 4, r.top - 6, true);
-  const w = m.getBoundingClientRect().width;
+  const w = m.offsetWidth;
   if (r.right + 4 + w > innerWidth - 8) m.style.left = `${Math.max(8, r.left - w - 4)}px`;
   m.dataset.for = btn.dataset.k;
   $$('.has-sub.open', btn.parentElement).forEach((x) => x.classList.remove('open'));
@@ -287,6 +287,7 @@ async function openSub(btn, sub) {
 function openMenu(x, y, entries) {
   closeMenu();
   ctxEl = buildMenu(entries, x, y);
+  return ctxEl;
 }
 document.addEventListener('pointerdown', (e) => { if (ctxEl && !e.target.closest('.ctx')) closeMenu(); }, true);
 addEventListener('blur', closeMenu);
@@ -1101,6 +1102,8 @@ function showAuth(state, data) {
   if (state === 'welcome' && window.OndeSources) {
     // Aucune source : Plex (connexion par le navigateur) ou Subsonic / OpenSubsonic.
     OndeSources.welcome(b, msg);
+  } else if (state === 'gregoarr' && window.OndeSources) {
+    OndeSources.gregoarrForm(b, msg);
   } else if (state === 'subsonic' && window.OndeSources) {
     OndeSources.subsonicForm(b, msg);
   } else if (state === 'start' || state === 'welcome') {
@@ -1140,6 +1143,7 @@ auth.addEventListener('click', (e) => {
   else if (a === 'back' || a === 'cancel') showAuth(S.noSource ? 'welcome' : 'start');
   else if (a === 'sources') showAuth('welcome');
   else if (a === 'subsonic') showAuth('subsonic');
+  else if (a === 'gregoarr') showAuth('gregoarr');
   else if (a === 'server') connectTo(el.dataset.id);
   else if (a === 'logout') logout();
 });

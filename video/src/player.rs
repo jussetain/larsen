@@ -328,6 +328,23 @@ impl MpvIpc {
         }
     }
 
+    /// Apparence des sous-titres : chaque propriété est posée à part, un refus (propriété absente
+    /// d'un mpv ancien) n'empêche pas les autres.
+    pub async fn sub_style(&self, s: &SubStyle) {
+        for (prop, value) in s.props() {
+            let _ = self.set(prop, value).await;
+        }
+    }
+    /// Zone de la fenêtre où l'image est dessinée : marges gauche, haut, droite, bas, en fraction
+    /// de la fenêtre (0 : toute la fenêtre). Sert à l'incrustation quand mpv dessine dans la
+    /// fenêtre de l'application.
+    pub async fn margins(&self, m: [f64; 4]) -> Result<(), String> {
+        for (side, v) in ["left", "top", "right", "bottom"].iter().zip(m) {
+            let v = if v.is_finite() { v.clamp(0.0, 0.95) } else { 0.0 };
+            self.set(&format!("video-margin-ratio-{side}"), json!(v)).await?;
+        }
+        Ok(())
+    }
     async fn set(&self, prop: &str, value: Value) -> Result<(), String> {
         self.ipc.command(vec![json!("set_property"), json!(prop), value]).await.map(|_| ()).map_err(|e| self.scrub(&e))
     }
@@ -596,8 +613,69 @@ impl VideoPlayer for FakePlayer {
     }
 }
 
+/// Apparence des sous-titres, valeurs déjà bornées (`SubStyle::new`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubStyle {
+    scale: f64,
+    pos: i64,
+    font: String,
+    color: String,
+    boxed: bool,
+    force: bool,
+}
+impl SubStyle {
+    /// Borne tout ce qui vient des réglages : taille 0,5 à 2,5 ; position 50 à 100 ; police faite
+    /// de lettres, chiffres, espaces et tirets (40 au plus) ; couleur « #RRGGBB », sinon blanc.
+    pub fn new(scale: f64, pos: i64, font: &str, color: &str, boxed: bool, force: bool) -> Self {
+        let font: String = font.trim().chars().filter(|c| c.is_alphanumeric() || *c == ' ' || *c == '-').take(40).collect();
+        let hex = color.strip_prefix('#').filter(|h| h.len() == 6 && h.chars().all(|c| c.is_ascii_hexdigit()));
+        Self {
+            scale: if scale.is_finite() { scale.clamp(0.5, 2.5) } else { 1.0 },
+            pos: pos.clamp(50, 100),
+            font: font.trim().to_string(),
+            color: hex.map(|h| format!("#{}", h.to_ascii_uppercase())).unwrap_or_else(|| "#FFFFFF".into()),
+            boxed,
+            force,
+        }
+    }
+    /// Propriétés mpv. La taille et la position valent pour tous les sous-titres, images comprises
+    /// (PGS, VobSub) ; police, couleur et fond seulement pour le texte, et pour les sous-titres
+    /// stylés (ASS) seulement si `force`.
+    pub fn props(&self) -> Vec<(&'static str, Value)> {
+        vec![
+            ("sub-scale", json!(self.scale)),
+            ("sub-pos", json!(self.pos)),
+            ("sub-font", json!(if self.font.is_empty() { "sans-serif" } else { self.font.as_str() })),
+            ("sub-color", json!(self.color)),
+            ("sub-border-style", json!(if self.boxed { "background-box" } else { "outline-and-shadow" })),
+            ("sub-back-color", json!(if self.boxed { "#B3000000" } else { "#00000000" })),
+            ("sub-ass-override", json!(if self.force { "force" } else { "scale" })),
+        ]
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sub_style_is_bounded() {
+        use super::SubStyle;
+        let s = SubStyle::new(9.0, -4, " Segoe UI\" --x=1 ", "#ffe14d", true, true);
+        let p: std::collections::HashMap<_, _> = s.props().into_iter().collect();
+        assert_eq!(p["sub-scale"], 2.5);
+        assert_eq!(p["sub-pos"], 50);
+        assert_eq!(p["sub-font"], "Segoe UI --x1");
+        assert_eq!(p["sub-color"], "#FFE14D");
+        assert_eq!(p["sub-border-style"], "background-box");
+        assert_eq!(p["sub-ass-override"], "force");
+        let d = SubStyle::new(f64::NAN, 100, "", "rouge", false, false);
+        let p: std::collections::HashMap<_, _> = d.props().into_iter().collect();
+        assert_eq!(p["sub-scale"], 1.0);
+        assert_eq!(p["sub-font"], "sans-serif");
+        assert_eq!(p["sub-color"], "#FFFFFF");
+        assert_eq!(p["sub-back-color"], "#00000000");
+        assert_eq!(p["sub-ass-override"], "scale");
+    }
+
     use super::*;
 
     #[test]
