@@ -18,9 +18,23 @@ pub use rusqlite;
 pub mod dedupe;
 pub use dedupe::norm;
 
-/// Clé de tri : la même normalisation que le dédoublonnage (`norm`).
+/// Clé de tri : la normalisation du dédoublonnage (`norm`), après avoir replié les lettres
+/// que la NFD ne décompose pas (ø, œ, æ, ß, ł, đ) : « Øresund » se range sous O, pas sous #.
+/// Les clés de dédoublonnage, elles, restent celles de `norm`.
 pub fn fold(s: &str) -> String {
-    norm(s)
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            'ø' | 'Ø' => out.push('o'),
+            'œ' | 'Œ' => out.push_str("oe"),
+            'æ' | 'Æ' => out.push_str("ae"),
+            'ß' | 'ẞ' => out.push_str("ss"),
+            'ł' | 'Ł' => out.push('l'),
+            'đ' | 'Đ' => out.push('d'),
+            c => out.push(c),
+        }
+    }
+    norm(&out)
 }
 
 /// Lettre de l'index alphabétique (« # » hors A–Z).
@@ -207,6 +221,21 @@ pub fn mark_error(c: &Connection, lib: &str, error: &str) -> rusqlite::Result<us
 
 pub fn set_last_sync(c: &Connection, at: i64) -> rusqlite::Result<usize> {
     c.execute("INSERT OR REPLACE INTO meta VALUES('last_sync', ?1)", params![at.to_string()])
+}
+
+/// Version de la règle de dédoublonnage (clés `tkey` et `dkey`). Un index écrit avec une
+/// version plus ancienne doit être relu en entier une fois (une synchro incrémentale ne
+/// réécrit que les éléments modifiés).
+pub const RULE_VERSION: i64 = 2;
+
+/// Version de règle de l'index (1 : avant la règle commune).
+pub fn rule_version(c: &Connection) -> i64 {
+    c.query_row("SELECT v FROM meta WHERE k='rule'", [], |r| r.get::<_, String>(0)).ok().and_then(|v| v.parse().ok()).unwrap_or(1)
+}
+
+/// À appeler après une synchro complète réussie de toutes les bibliothèques.
+pub fn set_rule_version(c: &Connection) -> rusqlite::Result<usize> {
+    c.execute("INSERT OR REPLACE INTO meta VALUES('rule', ?1)", params![RULE_VERSION.to_string()])
 }
 
 pub fn last_sync(c: &Connection) -> Option<i64> {
@@ -464,6 +493,25 @@ mod tests {
         drop_older(&c, "tracks", "plex:m/1", 2).unwrap();
         keep_only(&c, &libs(&["plex:m/1"])).unwrap();
         assert_eq!(totals(&c).unwrap().2, 1);
+    }
+
+    #[test]
+    fn lettres_repliees() {
+        for (name, l) in [("Øresund", "O"), ("Œuvres", "O"), ("Æon", "A"), ("ßtraße", "S"), ("Łódź", "L"), ("Đorđe", "D"), ("Élodie", "E"), ("1979", "#")] {
+            assert_eq!(letter(&fold(name)), l, "{name}");
+        }
+        assert_eq!(fold("Œuvres complètes"), "oeuvres completes");
+        assert_eq!(fold("Straße"), "strasse");
+        assert_eq!(norm("Øresund"), "øresund", "les clés de dédoublonnage ne changent pas");
+    }
+
+    #[test]
+    fn version_de_regle() {
+        let c = Connection::open_in_memory().unwrap();
+        init(&c).unwrap();
+        assert_eq!(rule_version(&c), 1, "index ancien ou neuf : à relire en entier");
+        set_rule_version(&c).unwrap();
+        assert_eq!(rule_version(&c), RULE_VERSION);
     }
 
     #[test]

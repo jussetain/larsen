@@ -86,16 +86,13 @@ fn n(v: &Value, k: &str) -> i64 {
     }
 }
 
-/// Version de la règle de dédoublonnage (clés texte et clés de groupe de `larsen_index::dedupe`).
-const RULE: &str = "2";
-
 /// Index écrit avec une règle plus ancienne : ses clés ne sont plus comparables aux nouvelles.
 /// La prochaine synchronisation relit donc tout (pas d'incrémental), une seule fois.
 fn adopt_rule(c: &Connection) -> rusqlite::Result<()> {
-    let seen: Option<String> = c.query_row("SELECT v FROM meta WHERE k='rule'", [], |r| r.get(0)).ok();
-    if seen.as_deref() != Some(RULE) {
+    // La date effacée suffit : une bibliothèque ne la retrouve qu'après une synchro complète réussie.
+    if larsen_index::rule_version(c) < larsen_index::RULE_VERSION {
         c.execute("UPDATE libraries SET synced_at=NULL", [])?;
-        c.execute("INSERT OR REPLACE INTO meta VALUES('rule', ?1)", params![RULE])?;
+        larsen_index::set_rule_version(c)?;
     }
     Ok(())
 }
