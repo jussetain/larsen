@@ -17,7 +17,9 @@
 //! Authentification : `Authorization: Bearer <clé d'appareil>` (la clé obtenue par
 //! « Se connecter avec gregoarr », rangée comme clé d'API de la source).
 
-use crate::model::{VideoEntry, VideoItem, VideoKind, VideoLibrary, VideoMethod, VideoSource};
+use crate::model::{PlaybackState, StreamInfo, VideoEntry, VideoItem, VideoKind, VideoLibrary, VideoMethod, VideoSource, VideoVersion};
+use crate::CoreError;
+use reqwest::Method;
 use crate::store::Config;
 use crate::{parse_library, plex, Lib, Res};
 use crate::util::norm;
@@ -56,6 +58,24 @@ pub fn parse_server(source_id: &str, name: &str, v: &Value) -> Option<VideoSourc
 /* ───────── Plex : regroupement des copies ───────── */
 
 const LIST_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// ratingKey Plex (chiffres seulement) : sûr dans un chemin d'URL.
+fn is_key(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 20 && id.chars().all(|c| c.is_ascii_digit())
+}
+
+fn check_key(id: &str) -> Res<&str> {
+    if is_key(id) {
+        Ok(id)
+    } else {
+        Err(CoreError::msg("Vidéo Plex invalide."))
+    }
+}
+
+/// Nom affiché du serveur d'une copie.
+fn server_name(cfg: &Config, source_id: &str) -> String {
+    plex::machine_of(source_id).and_then(|m| cfg.plex_servers.iter().find(|s| s.machine_id == m)).map(|s| s.name.clone()).unwrap_or_else(|| "Plex".into())
+}
 
 /// Préférence d'une copie d'après la config (serveur à soi, type de connexion retenu).
 fn copy_rank(cfg: &Config, v: &VideoItem) -> u8 {
@@ -239,6 +259,133 @@ pub fn group(mut list: Vec<VideoItem>, rank: impl Fn(&VideoItem) -> u8) -> Vec<V
 
 #[uniffi::export]
 impl LarsenCore {
+    /// Saisons d'une série, ou épisodes d'une saison : les enfants de toutes ses copies,
+    /// réunis. Une copie injoignable est ignorée.
+    pub async fn video_children(&self, copies: Vec<VideoItem>) -> Res<Vec<VideoEntry>> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            let cfg = i.cfg();
+            let jobs = copies.iter().filter(|c| is_key(&c.id)).map(|c| {
+                let i = &i;
+                async move {
+                    let path = format!("/library/metadata/{}/children?includeGuids=1", c.id);
+                    match tokio::time::timeout(LIST_TIMEOUT, i.plex_get(&c.source_id, &path)).await {
+                        Ok(Ok(v)) => plex::video_items(&v, &c.source_id, c.owned),
+                        _ => Vec::new(),
+                    }
+                }
+            });
+            let all: Vec<VideoItem> = join_all(jobs).await.into_iter().flatten().collect();
+            let mut out = group(all, |v| copy_rank(&cfg, v));
+            out.sort_by_key(|e| (e.item.season, e.item.episode, norm(&e.item.title)));
+            Ok(out)
+        })
+        .await
+    }
+
+    /// Versions lisibles d'une œuvre (« Version ») : chaque fichier de chaque copie, avec ses
+    /// pistes audio et ses sous-titres, la version conseillée d'abord.
+    pub async fn video_versions(&self, copies: Vec<VideoItem>) -> Res<Vec<VideoVersion>> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            let cfg = i.cfg();
+            let jobs = copies.iter().filter(|c| is_key(&c.id)).map(|c| {
+                let i = &i;
+                let name = server_name(&cfg, &c.source_id);
+                async move {
+                    match tokio::time::timeout(LIST_TIMEOUT, i.plex_get(&c.source_id, &format!("/library/metadata/{}", c.id))).await {
+                        Ok(Ok(v)) => plex::parse_versions(&v, c, &name),
+                        _ => Vec::new(),
+                    }
+                }
+            });
+            let mut all: Vec<VideoVersion> = join_all(jobs).await.into_iter().flatten().collect();
+            all.sort_by_key(|v| (copy_rank(&cfg, &v.copy), v.media_index, std::cmp::Reverse(v.height)));
+            Ok(all)
+        })
+        .await
+    }
+
+    /// Flux HLS d'une version, à partir de `offset_ms`. `audio` / `subtitle` : pistes choisies
+    /// (sous-titre 0 : aucun), enregistrées sur le serveur avant la lecture.
+    pub async fn video_stream(&self, version: VideoVersion, audio: Option<i64>, subtitle: Option<i64>, offset_ms: u64) -> Res<StreamInfo> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            let src = version.copy.source_id.clone();
+            let m = plex::machine_of(&src).ok_or("Source Plex invalide.")?.to_string();
+            if (audio.is_some() || subtitle.is_some()) && version.part_id > 0 {
+                i.plex_send(&src, Method::PUT, &plex::part_select_path(version.part_id, audio, subtitle)).await?;
+            }
+            let c = i.plex_live(&m).await?;
+            let session = uuid::Uuid::new_v4().to_string();
+            Ok(plex::video_stream(&c, &i.cfg().client_id, &version.copy.id, version.media_index, offset_ms, &session)?)
+        })
+        .await
+    }
+
+    /// Ferme une conversion vidéo abandonnée (erreurs ignorées).
+    pub async fn video_stop(&self, source_id: String, session: String) {
+        let i = self.inner.clone();
+        let _ = on_rt(async move {
+            let (Some(m), Some(path)) = (plex::machine_of(&source_id), plex::video_stop_path(&session)) else { return Ok(()) };
+            let c = i.plex_conn(m)?;
+            let cid = i.cfg().client_id;
+            let _ = tokio::time::timeout(Duration::from_secs(4), plex::send(&i.http, &cid, &c, Method::GET, &path)).await;
+            Ok(())
+        })
+        .await;
+    }
+
+    /// Pendant la lecture : position vers la copie jouée seulement (/:/timeline).
+    pub async fn video_report(&self, copy: VideoItem, state: PlaybackState, position_ms: u64) -> Res<()> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            i.plex_get(&copy.source_id, &plex::timeline_for(check_key(&copy.id)?, copy.duration_ms, state, position_ms)).await?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// À l'arrêt : la position va aussi vers les autres copies (/:/progress) ; au-delà de 90 %
+    /// de la durée, l'œuvre est marquée vue partout.
+    pub async fn video_stopped(&self, copies: Vec<VideoItem>, played: VideoItem, position_ms: u64) -> Res<()> {
+        let done = played.duration_ms > 0 && position_ms * 10 >= played.duration_ms * 9;
+        if done {
+            return self.video_set_watched(copies, true).await;
+        }
+        let i = self.inner.clone();
+        on_rt(async move {
+            let others: Vec<(String, String)> = copies
+                .iter()
+                .filter(|c| !(c.source_id == played.source_id && c.id == played.id) && is_key(&c.id))
+                .map(|c| (c.source_id.clone(), plex::progress_path(&c.id, position_ms)))
+                .collect();
+            join_all(others.iter().map(|(src, path)| i.plex_get(src, path))).await;
+            Ok(())
+        })
+        .await
+    }
+
+    /// « Vu » ou « pas vu » sur toutes les copies (/:/scrobble, /:/unscrobble).
+    pub async fn video_set_watched(&self, copies: Vec<VideoItem>, watched: bool) -> Res<()> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            let jobs = copies.iter().filter(|c| is_key(&c.id)).map(|c| {
+                let path = if watched { plex::scrobble_path(&c.id) } else { plex::unscrobble_path(&c.id) };
+                let i = &i;
+                async move { i.plex_get(&c.source_id, &path).await }
+            });
+            let results = join_all(jobs).await;
+            // Au moins une copie à jour suffit ; sinon, la première erreur.
+            if results.iter().any(Result::is_ok) || results.is_empty() {
+                Ok(())
+            } else {
+                results.into_iter().find_map(Result::err).map_or(Ok(()), Err)
+            }
+        })
+        .await
+    }
+
     /// Bibliothèques de films et de séries de tous les serveurs Plex joints.
     pub fn video_libraries(&self) -> Vec<VideoLibrary> {
         self.inner.cfg().plex_video_libraries
@@ -418,6 +565,23 @@ mod tests {
         b.watched = true;
         let g = group(vec![a, b], |_| 0);
         assert_eq!((g[0].resume_ms, g[0].watched), (0, true), "vu en dernier : pas de reprise");
+    }
+
+    #[test]
+    fn versions_et_chemins() {
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(format!("{}/tests/fixtures/plex_movie_detail.json", env!("CARGO_MANIFEST_DIR"))).unwrap()).unwrap();
+        let copy = mv("plex:m", "101", "La Cité perdue", 1999);
+        let l = plex::parse_versions(&v, &copy, "Maison");
+        assert_eq!(l.len(), 2);
+        assert_eq!((l[0].label.as_str(), l[0].part_id, l[0].media_index, l[0].height), ("4K · HEVC · 5.1", 5001, 0, 2160));
+        assert_eq!(l[0].audio.iter().map(|a| (a.id, a.selected)).collect::<Vec<_>>(), vec![(2, true), (3, false)]);
+        assert_eq!((l[0].subtitles[0].id, l[0].subtitles[0].forced, l[0].subtitles[0].language.as_str()), (4, true, "fra"));
+        assert_eq!(l[1].label, "1080p · H264 · stéréo");
+        assert_eq!(plex::part_select_path(5001, Some(3), Some(0)), "/library/parts/5001?allParts=1&audioStreamID=3&subtitleStreamID=0");
+        assert_eq!(plex::video_stop_path("a-1").as_deref(), Some("/video/:/transcode/universal/stop?session=a-1"));
+        assert!(plex::video_stop_path("../x").is_none());
+        assert!(plex::progress_path("101", 5000).starts_with("/:/progress?key=101&"));
+        assert!(is_key("101") && !is_key("1/../2") && !is_key(""));
     }
 
     #[test]

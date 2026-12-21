@@ -574,3 +574,33 @@ pub struct VideoEntry {
     /// Vue sur au moins une copie.
     pub watched: bool,
 }
+
+/// Piste audio ou sous-titre proposée par « Version ».
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct VideoTrackOption {
+    /// Identifiant de flux Plex (streamID).
+    pub id: i64,
+    pub label: String,
+    pub language: String,
+    /// Choix actuel sur ce serveur.
+    pub selected: bool,
+    pub forced: bool,
+}
+
+/// Une version lisible d'une œuvre : une copie et l'un de ses fichiers (Plex peut en avoir
+/// plusieurs par élément : 4K, 1080p…).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct VideoVersion {
+    pub copy: VideoItem,
+    pub server_name: String,
+    /// Rang du fichier dans l'élément (mediaIndex).
+    pub media_index: u32,
+    /// Fichier Plex (part id), pour enregistrer l'audio et les sous-titres choisis.
+    pub part_id: i64,
+    /// « 4K · HEVC · 5.1 », par exemple.
+    pub label: String,
+    pub width: u32,
+    pub height: u32,
+    pub audio: Vec<VideoTrackOption>,
+    pub subtitles: Vec<VideoTrackOption>,
+}

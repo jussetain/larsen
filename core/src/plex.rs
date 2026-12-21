@@ -784,6 +784,11 @@ fn media(c: &Conn, cid: &str, t: &Track, max_bitrate: u32, session: &str, file: 
 
 /// /:/timeline : « en cours de lecture » dans Plex.
 pub fn timeline_path(t: &Track, state: PlaybackState, position_ms: u64) -> String {
+    timeline_for(&t.id, t.duration_ms, state, position_ms)
+}
+
+/// /:/timeline d'un élément quelconque (titre, film, épisode).
+pub fn timeline_for(id: &str, duration_ms: u64, state: PlaybackState, position_ms: u64) -> String {
     let st = match state {
         PlaybackState::Playing => "playing",
         PlaybackState::Paused => "paused",
@@ -791,10 +796,20 @@ pub fn timeline_path(t: &Track, state: PlaybackState, position_ms: u64) -> Strin
     };
     format!(
         "/:/timeline?ratingKey={id}&key={key}&state={st}&time={position_ms}&duration={d}&identifier={LIBRARY_ID}",
-        id = enc(&t.id),
-        key = enc(&format!("/library/metadata/{}", t.id)),
-        d = t.duration_ms
+        id = enc(id),
+        key = enc(&format!("/library/metadata/{id}")),
+        d = duration_ms
     )
+}
+
+/// /:/progress : position de reprise d'un élément, sans le lire (autres copies d'une œuvre).
+pub fn progress_path(id: &str, position_ms: u64) -> String {
+    format!("/:/progress?key={}&identifier={LIBRARY_ID}&time={position_ms}&state=stopped", enc(id))
+}
+
+/// /:/unscrobble : « pas vu ».
+pub fn unscrobble_path(id: &str) -> String {
+    format!("/:/unscrobble?identifier={LIBRARY_ID}&key={}", enc(id))
 }
 
 pub fn scrobble_path(id: &str) -> String {
@@ -808,6 +823,108 @@ pub fn rate_path(id: &str, halves: u8) -> String {
 }
 
 /* ───────────────────────── Vidéo ───────────────────────── */
+
+/// Cible de conversion vidéo pour AVPlayer : HLS / MPEG-TS, vidéo H.264 ou HEVC (copiée quand
+/// c'est possible), audio AAC, AC-3 ou E-AC-3. Les sous-titres choisis sont incrustés.
+pub const VIDEO_PROFILE_EXTRA: &str = "add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mpegts&videoCodec=h264,hevc&audioCodec=aac,ac3,eac3)";
+
+/// Arrêt d'une conversion vidéo.
+pub fn video_stop_path(session: &str) -> Option<String> {
+    let ok = !session.is_empty() && session.len() <= 64 && session.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    ok.then(|| format!("/video/:/transcode/universal/stop?session={session}"))
+}
+
+/// Audio et sous-titres d'un fichier (PUT) ; `subtitle` 0 : sans sous-titres.
+pub fn part_select_path(part_id: i64, audio: Option<i64>, subtitle: Option<i64>) -> String {
+    let mut p = format!("/library/parts/{part_id}?allParts=1");
+    if let Some(a) = audio {
+        p.push_str(&format!("&audioStreamID={a}"));
+    }
+    if let Some(s) = subtitle {
+        p.push_str(&format!("&subtitleStreamID={s}"));
+    }
+    p
+}
+
+/// Flux HLS d'un film ou d'un épisode (fichier `media_index`), à partir de `offset_ms`.
+pub fn video_stream(c: &Conn, cid: &str, id: &str, media_index: u32, offset_ms: u64, session: &str) -> Result<StreamInfo, String> {
+    if id.is_empty() || !id.chars().all(|x| x.is_ascii_digit()) {
+        return Err("Vidéo Plex invalide.".into());
+    }
+    let mut u = reqwest::Url::parse(&format!("{}/video/:/transcode/universal/start.m3u8", c.uri)).map_err(|e| e.to_string())?;
+    u.query_pairs_mut()
+        .append_pair("path", &format!("/library/metadata/{id}"))
+        .append_pair("mediaIndex", &media_index.to_string())
+        .append_pair("partIndex", "0")
+        .append_pair("protocol", "hls")
+        .append_pair("fastSeek", "1")
+        .append_pair("directPlay", "0")
+        .append_pair("directStream", "1")
+        .append_pair("directStreamAudio", "1")
+        .append_pair("videoQuality", "100")
+        .append_pair("subtitles", "burn")
+        .append_pair("offset", &(offset_ms / 1000).to_string())
+        .append_pair("X-Plex-Client-Profile-Extra", VIDEO_PROFILE_EXTRA)
+        .append_pair("session", session)
+        .append_pair("X-Plex-Session-Identifier", session)
+        .append_pair("X-Plex-Client-Identifier", cid)
+        .append_pair("X-Plex-Product", PRODUCT)
+        .append_pair("X-Plex-Platform", "iOS")
+        .append_pair("X-Plex-Token", &c.token);
+    let headers: HashMap<String, String> = [("X-Plex-Token", c.token.as_str()), ("X-Plex-Client-Identifier", cid), ("X-Plex-Product", PRODUCT), ("X-Plex-Platform", "iOS")]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    Ok(StreamInfo { url: u.to_string(), headers, transcoded: true, session: Some(session.to_string()) })
+}
+
+/// Versions d'une copie (GET /library/metadata/{id}) : un fichier par Media, avec ses pistes.
+pub fn parse_versions(v: &Value, copy: &VideoItem, server_name: &str) -> Vec<VideoVersion> {
+    let Some(m) = items(v).first() else { return Vec::new() };
+    arr(m, "Media")
+        .iter()
+        .enumerate()
+        .filter_map(|(i, media)| {
+            let part = arr(media, "Part").first()?;
+            let streams = arr(part, "Stream");
+            let opt_of = |st: &Value| VideoTrackOption {
+                id: n(st, "id"),
+                label: opt(st, "extendedDisplayTitle").or_else(|| opt(st, "displayTitle")).unwrap_or_else(|| s(st, "language")),
+                language: s(st, "languageCode"),
+                selected: truthy(st, "selected"),
+                forced: truthy(st, "forced"),
+            };
+            let of = |ty: i64| streams.iter().filter(|st| n(st, "streamType") == ty).map(opt_of).collect::<Vec<_>>();
+            let res = s(media, "videoResolution");
+            let res = match res.as_str() {
+                "4k" => "4K".to_string(),
+                "" => String::new(),
+                r if r.chars().all(|c| c.is_ascii_digit()) => format!("{r}p"),
+                r => r.to_uppercase(),
+            };
+            let channels = match n(media, "audioChannels") {
+                0 => String::new(),
+                1 => "mono".into(),
+                2 => "stéréo".into(),
+                6 => "5.1".into(),
+                8 => "7.1".into(),
+                c => format!("{c} canaux"),
+            };
+            let label = [res, s(media, "videoCodec").to_uppercase(), channels].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+            Some(VideoVersion {
+                copy: copy.clone(),
+                server_name: server_name.to_string(),
+                media_index: i as u32,
+                part_id: n(part, "id"),
+                label,
+                width: u32_of(media, "width"),
+                height: u32_of(media, "height"),
+                audio: of(2),
+                subtitles: of(3),
+            })
+        })
+        .collect()
+}
 
 /// Identifiant externe parmi les Guid (includeGuids=1) : « tmdb://603 », « imdb://tt0133093 »…
 fn external_id(v: &Value, scheme: &str) -> Option<String> {
