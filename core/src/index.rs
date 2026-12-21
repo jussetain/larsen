@@ -181,6 +181,9 @@ impl Inner {
         let src = lib.source_id.as_str();
         let id = lib.id.as_str();
         let prev = self.with_index(|c| larsen_index::register_library(c, id, src, section, &lib.title, &lib.server_name))?;
+        // Index écrit avec une règle de dédoublonnage plus ancienne : relecture complète, une fois.
+        let outdated = self.with_index(|c| Ok(larsen_index::rule_version(c)))? < larsen_index::RULE_VERSION;
+        let prev = if outdated { None } else { prev };
         let gen = now();
         for (ty, table, phase) in [(8, "artists", "artistes"), (9, "albums", "albums"), (10, "tracks", "titres")] {
             let base = format!("/library/sections/{section}/all?type={ty}&includeGuids=1");
@@ -350,20 +353,25 @@ impl Inner {
                             p.phase = if cancelled { "annulé" } else { "erreur" }.into();
                             p.error = if cancelled { String::new() } else { e.clone() };
                         });
-                        return;
+                        return false;
                     }
                 }
                 i.set_prog(&src, |p| {
                     p.phase = "ok".into();
                     p.done = p.total;
                 });
+                true
             }
         });
-        join_all(jobs).await;
+        let all_ok = join_all(jobs).await.into_iter().all(|ok| ok);
         let _ = self.with_index(larsen_index::link_sources);
         // Synchro annulée : la date reste celle de la précédente synchro complète.
         if !self.cancelled() {
             let _ = self.with_index(|c| larsen_index::set_last_sync(c, now()));
+            // Toutes les bibliothèques relues avec la règle actuelle : plus besoin de tout relire.
+            if all_ok {
+                let _ = self.with_index(larsen_index::set_rule_version);
+            }
         }
         self.index.running.store(false, Ordering::SeqCst);
     }
