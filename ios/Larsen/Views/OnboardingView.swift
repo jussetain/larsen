@@ -23,7 +23,7 @@ struct OnboardingView: View {
             VStack(spacing: 10) {
                 Text("Larsen")
                     .auraTitle(.largeTitle)
-                Text("Votre musique, depuis votre serveur Plex ou Subsonic.")
+                Text("Musique et films, chez vous.")
                     .font(.aura(.title3, .semibold))
                     .multilineTextAlignment(.center)
                     .foregroundStyle(Color.auraMuted)
