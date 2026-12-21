@@ -525,6 +525,8 @@
       ].filter(Boolean));
     },
     'v-version': versionMenu,
+    'v-dedup': dedupReport,
+    'v-dedup-copy': async () => { try { await navigator.clipboard.writeText(JSON.stringify(DEDUP, null, 2)); toast('Rapport copié'); } catch (e) { toast(String(e)); } },
     'v-trailer': (el) => { const t = trailerOf(el.closest('.v-detail')?.__of); if (t) openWeb(`https://www.youtube.com/watch?v=${t.key}`); },
     'v-web': (el) => { if (/^https:\/\//.test(el.dataset.url || '')) openWeb(el.dataset.url); },
     'v-play': (el) => {
@@ -993,6 +995,24 @@
 
   /* ───────────────────────── Réglages › Vidéo ───────────────────────── */
   // Lignes de réglage au gabarit de Réglages (settings.js : `row`, `set-row`, interrupteur `sw`).
+  // Rapport du dédoublonnage (lecture seule) : chiffres par type, puis les rapprochements douteux.
+  let DEDUP = null;
+  async function dedupReport(el) {
+    const box = el.closest('.set-row')?.nextElementSibling;
+    if (!box?.classList.contains('v-dedup')) return;
+    el.disabled = true; box.innerHTML = '<p class="v-dedup-line">Lecture des bibliothèques…</p>';
+    try {
+      const r = DEDUP = await invoke('video_dedup_report', { refresh: true });
+      const nb = (n) => int(n).toLocaleString('fr-FR');
+      const line = (label, d) => `<p class="v-dedup-line"><b>${label}</b> : ${nb(d.before)} avant, ${nb(d.after)} après · ${nb(d.merged)} sur plusieurs serveurs · ${nb(d.noId)} sans identifiant · ${nb(d.doubtful?.length)} à regarder</p>`;
+      const srcs = (r.sources || []).map((s) => `${esc(s.name)}${s.section ? ` (${esc(s.section)})` : ''} : ${nb(s.movies + s.shows)}`).join(' · ');
+      const doubts = [...(r.movies?.doubtful || []), ...(r.shows?.doubtful || [])];
+      box.innerHTML = `${line('Films', r.movies || {})}${line('Séries', r.shows || {})}<p class="v-dedup-line v-dedup-src">${srcs}</p>
+        ${doubts.length ? `<ul class="v-dedup-list">${doubts.slice(0, 60).map((d) => `<li><span>${esc(d.why)}</span>${(d.items || []).map((i) => `<em>${esc(i.title)}${i.year ? ` (${int(i.year)})` : ''} · ${esc(i.server || '')}</em>`).join('')}</li>`).join('')}</ul>${doubts.length > 60 ? `<p class="v-dedup-line">… et ${nb(doubts.length - 60)} autres, dans le rapport copié.</p>` : ''}` : ''}
+        <button class="btn-pill" data-act="v-dedup-copy">Copier le rapport</button>`;
+    } catch (e) { box.innerHTML = `<p class="v-dedup-line">${esc(String(e))}</p>`; }
+    el.disabled = false;
+  }
   const swBtn = (k, on, label) => `<button class="sw" role="switch" aria-checked="${!!on}" data-vset="${k}" aria-label="${esc(label)}"><i></i></button>`;
   const setRow = (title, hint, control, cls = '') => `<div class="set-row${cls}"><div class="set-lbl"><div class="set-t">${esc(title)}</div>${hint ? `<p>${hint}</p>` : ''}</div><div class="set-ctl">${control}</div></div>`;
   const field = (k, ph, value, cls) => `<input class="field set-field ${cls}" data-vset="${k}" placeholder="${esc(ph)}" spellcheck="false" autocomplete="off" value="${esc(value || '')}">`;
@@ -1012,7 +1032,8 @@
           : 'Aucun serveur partagé avec votre compte n’a de film ni de série.';
     return `<h3 class="set-group">Plex</h3>
       ${setRow('Films et séries de Plex', homeHint, swBtn('plex', p.on, 'Films et séries de Plex'))}
-      ${p.on ? setRow('Films et séries partagés par des amis', friendsHint, swBtn('friends', p.friends && p.canShare, 'Films et séries partagés par des amis')) : ''}`;
+      ${p.on ? setRow('Films et séries partagés par des amis', friendsHint, swBtn('friends', p.friends && p.canShare, 'Films et séries partagés par des amis')) : ''}
+      ${ST?.mixed ? `${setRow('Doublons entre serveurs', 'Compte les films et les séries avant et après rapprochement, et liste les rapprochements à regarder. Lecture seule : rien n’est modifié.', '<button class="btn-pill" data-act="v-dedup">Vérifier</button>')}<div class="v-dedup"></div>` : ''}`;
   }
   function settingsBody() {
     const s = ST?.settings || {}, m = ST?.mpv || {};

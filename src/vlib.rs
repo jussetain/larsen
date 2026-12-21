@@ -415,6 +415,13 @@ fn pick_with(alts: Vec<Value>, via: Vec<&'static str>) -> Value {
 
 /* ───────────────────────── Séries : épisodes de plusieurs serveurs ───────────────────────── */
 
+/// Identifiant, dans une fiche de série gregoarr, de l'épisode d'une saison et d'un numéro donnés.
+pub fn episode_id(show: &Value, season: i64, number: i64) -> Option<i64> {
+    let s = show["seasons"].as_array()?.iter().find(|s| s["number"].as_i64() == Some(season))?;
+    let e = s["episodes"].as_array()?.iter().find(|e| e["episode"].as_i64() == Some(number))?;
+    e["id"].as_i64().filter(|n| *n > 0)
+}
+
 /// Réunit les saisons d'une série venues de plusieurs serveurs (`copies` : dans l'ordre de
 /// préférence). Un épisode est reconnu par sa saison et son numéro ; la copie montrée est la
 /// première qui a un fichier. Une saison présente sur un seul serveur est gardée telle quelle :
@@ -655,6 +662,15 @@ mod tests {
         assert_eq!((r["by"]["tmdb"].as_u64(), r["by"]["title"].as_u64()), (Some(2), Some(1)));
         let kinds: Vec<&str> = r["doubtful"].as_array().unwrap().iter().map(|d| d["kind"].as_str().unwrap()).collect();
         assert_eq!(kinds, ["titre-seul", "annees", "homonymes"]);
+    }
+
+    #[test]
+    fn finds_an_episode_by_season_and_number() {
+        let show = json!({ "seasons": [{ "number": 0, "episodes": [{ "id": 9, "episode": 1 }] }, { "number": 2, "episodes": [{ "id": 41, "episode": 1 }, { "id": 42, "episode": 2 }, { "id": 0, "episode": 3 }] }] });
+        assert_eq!(episode_id(&show, 2, 2), Some(42));
+        assert_eq!(episode_id(&show, 0, 1), Some(9));
+        // Saison ou numéro inconnu, identifiant nul, fiche sans saisons : rien.
+        assert_eq!((episode_id(&show, 1, 1), episode_id(&show, 2, 9), episode_id(&show, 2, 3), episode_id(&json!({}), 1, 1)), (None, None, None, None));
     }
 
     #[test]

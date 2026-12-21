@@ -53,6 +53,8 @@ pub(super) struct PlexLive {
     pub machine: String,
     pub rk: i64,
     pub duration_ms: i64,
+    /// Épisode : (série, saison, numéro), pour retrouver le même épisode sur gregoarr.
+    pub episode: Option<(i64, i64, i64)>,
     last: Option<Instant>,
     paused: bool,
 }
@@ -478,7 +480,7 @@ pub(super) async fn prepare(app: &App, machine: &str, rk: i64, kind: &str) -> Re
         duration_ms: p.duration_ms,
         subs: p.subs.into_iter().map(|(url, title, lang)| SubSpec { url, title, lang }).collect(),
         info: info_json,
-        live: PlexLive { machine: machine.to_string(), rk, duration_ms: p.duration_ms, last: None, paused: false },
+        live: PlexLive { machine: machine.to_string(), rk, duration_ms: p.duration_ms, episode: (kind == "episode").then(|| (item["show"]["id"].as_i64().unwrap_or(0), item["season"].as_i64().unwrap_or(-1), item["episode"].as_i64().unwrap_or(-1))), last: None, paused: false },
     })
 }
 
@@ -516,6 +518,20 @@ pub(super) fn end(handle: &AppHandle, live: PlexLive, position_ms: u64, eof: boo
             let _ = multi::send_on(&app, &live.machine, Method::GET, &pvideo::watched_path(live.rk, true)).await;
         }
         if episode {
+            // La même série existe sur gregoarr : la reprise de l'épisode (saison + numéro) y est recopiée.
+            if let Some((show, season, number)) = live.episode.filter(|(s, se, n)| *s > 0 && *se >= 0 && *n >= 0 && (eof || position_ms > 0)) {
+                let r = pvideo::make_ref(&live.machine, show);
+                let copy = v.catalog.lock().await.as_ref().and_then(|c| greg_copy(c, &r));
+                if let Some((source, id)) = copy.filter(|(s, _)| has_feature(&v, s, "state")) {
+                    if let Ok(c) = client_of(&app, &v, &source).await {
+                        let found = c.get_value(&format!("shows/{id}"), &[]).await.ok().and_then(|s| vlib::episode_id(&s, season, number));
+                        if let Some(ep) = found {
+                            let body = if eof { json!({ "watched": true }) } else { json!({ "positionMs": position_ms }) };
+                            let _ = c.put_state("episodes", ep, &body).await;
+                        }
+                    }
+                }
+            }
             expire(&v).await;
         } else if eof || position_ms > 0 {
             let r = pvideo::make_ref(&live.machine, live.rk);
@@ -680,7 +696,7 @@ mod tests {
 
     #[test]
     fn timeline_is_reported_every_ten_seconds_and_on_pause() {
-        let mut l = PlexLive { machine: "abc123".into(), rk: 812, duration_ms: 6_720_000, last: None, paused: false };
+        let mut l = PlexLive { machine: "abc123".into(), rk: 812, duration_ms: 6_720_000, episode: None, last: None, paused: false };
         let at = |ms: u64, paused: bool| PlayerState { position_ms: ms, paused, ..Default::default() };
         // Rien tant que la lecture n'a pas commencé.
         assert!(l.tick(&at(0, false)).is_none());

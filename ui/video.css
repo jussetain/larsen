@@ -248,10 +248,21 @@ html.v-pip body:not(.mini) .player { display: none; }
 .v-absent { cursor: default; }
 .v-absent[data-act] { cursor: pointer; }
 .v-absent .cover { opacity: .42; }
-.v-absent .card-title { color: var(--text-dim, rgba(245, 243, 240, .66)); }
+.v-absent .card-title { color: var(--muted); }
 .v-role { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .v-portrait { width: 220px; aspect-ratio: 1; border-radius: 50%; overflow: hidden; }
 .v-portrait img { width: 100%; height: 100%; object-fit: cover; }
 .v-pgrid .section-title { margin-bottom: 18px; }
 .v-pgrid .section-title .count { margin-left: 10px; }
 @media (max-width: 760px) { .v-detail > .shelf, .v-related > .shelf, .v-detail > .v-pgrid { padding-left: 0; } .v-portrait { width: 140px; } }
+
+/* ── Réglages : rapport des doublons ── */
+.v-dedup:empty { display: none; }
+.v-dedup { padding: 4px 0 18px; }
+.v-dedup-line { margin: 0 0 8px; font-size: 13px; color: var(--muted); }
+.v-dedup-line b { color: var(--text); font-weight: 700; }
+.v-dedup-src { opacity: .8; }
+.v-dedup-list { list-style: none; margin: 10px 0 14px; padding: 0; max-height: 280px; overflow-y: auto; display: grid; gap: 10px; }
+.v-dedup-list li { display: grid; gap: 2px; font-size: 13px; }
+.v-dedup-list li span { color: var(--text); }
+.v-dedup-list li em { font-style: normal; color: var(--muted); }
