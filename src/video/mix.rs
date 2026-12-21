@@ -43,6 +43,8 @@ pub(super) struct Catalog {
     at: Instant,
     movies: Vec<Value>,
     shows: Vec<Value>,
+    /// Diagnostic du dédoublonnage (`vlib::merge_report`), par type, et les sources lues.
+    report: Value,
 }
 
 /// Lecture en cours d'un fichier Plex : de quoi signaler la position.
@@ -208,11 +210,14 @@ async fn greg(app: &App, v: &Video) -> Option<(String, String, Client)> {
 async fn load(app: &App, v: &Video, srcs: &[PlexSrc], key: String) -> Catalog {
     let mut movies: Vec<Value> = Vec::new();
     let mut shows: Vec<Value> = Vec::new();
+    let mut sources: Vec<Value> = Vec::new();
     // gregoarr d'abord, puis Plex maison, puis les amis : à rang égal, l'ordre d'arrivée décide.
     if let Some((source, name, c)) = greg(app, v).await {
         let (m, s) = futures::join!(greg_all(&c, "movies", &source, &name), greg_all(&c, "shows", &source, &name));
-        movies.extend(m.unwrap_or_default());
-        shows.extend(s.unwrap_or_default());
+        let (m, s) = (m.unwrap_or_default(), s.unwrap_or_default());
+        sources.push(json!({ "kind": "gregoarr", "name": name, "home": true, "movies": m.len(), "shows": s.len() }));
+        movies.extend(m);
+        shows.extend(s);
     }
     let jobs = srcs.iter().flat_map(|s| s.sections.iter().map(move |sec| (s, sec))).map(|(s, sec)| async move {
         let kind = if sec.kind == "movie" { 1 } else { 2 };
@@ -221,12 +226,16 @@ async fn load(app: &App, v: &Video, srcs: &[PlexSrc], key: String) -> Catalog {
         // L'adresse du serveur a pu changer entre-temps (reconnexion) : celle du moment sert aux images.
         let info = multi::resolve(app, &s.info.machine_id).await.unwrap_or_else(|_| s.info.clone());
         let items: Vec<Value> = pvideo::metadata(&r).iter().map(|md| pvideo::item(md, &info, s.home)).filter(|it| !it.is_null()).collect();
-        Some((sec.kind.clone(), items))
+        Some((sec.kind.clone(), items, s.info.name.clone(), s.home, sec.title.clone()))
     });
-    for (kind, items) in futures::future::join_all(jobs).await.into_iter().flatten() {
-        if kind == "movie" { movies.extend(items) } else { shows.extend(items) }
+    for (kind, items, name, home, section) in futures::future::join_all(jobs).await.into_iter().flatten() {
+        let movie = kind == "movie";
+        sources.push(json!({ "kind": "plex", "name": name, "home": home, "section": section, "movies": if movie { items.len() } else { 0 }, "shows": if movie { 0 } else { items.len() } }));
+        if movie { movies.extend(items) } else { shows.extend(items) }
     }
-    Catalog { key, at: Instant::now(), movies: vlib::merge(movies), shows: vlib::merge(shows) }
+    let (movies, rm) = vlib::merge_report(movies);
+    let (shows, rs) = vlib::merge_report(shows);
+    Catalog { key, at: Instant::now(), movies, shows, report: json!({ "sources": sources, "movies": rm, "shows": rs }) }
 }
 
 /// Applique `f` au catalogue, chargé au besoin.
@@ -238,6 +247,25 @@ async fn with_catalog<T>(app: &App, v: &Video, srcs: &[PlexSrc], f: impl FnOnce(
         *cat = Some(load(app, v, srcs, key).await);
     }
     f(cat.as_ref().unwrap())
+}
+
+/// Rapport du dédoublonnage du catalogue (chargé au besoin).
+pub(super) async fn dedup_report(app: &App, v: &Video, srcs: &[PlexSrc]) -> Value {
+    with_catalog(app, v, srcs, |c| c.report.clone()).await
+}
+
+/// Copie gregoarr d'un titre du catalogue, s'il en a une : (source, identifiant).
+fn greg_copy(c: &Catalog, r: &str) -> Option<(String, i64)> {
+    let it = c.movies.iter().chain(c.shows.iter()).find(|x| has_ref(x, r))?;
+    let refs = it["alts"].as_array().map(|a| a.iter().filter_map(|x| x["ref"].as_str()).collect::<Vec<_>>()).unwrap_or_else(|| it["ref"].as_str().into_iter().collect());
+    refs.into_iter().find_map(|x| match Ref::parse(x) {
+        Some(Ref::Greg { source, id }) if !source.is_empty() => Some((source, id)),
+        _ => None,
+    })
+}
+
+fn has_feature(v: &Video, source: &str, feature: &str) -> bool {
+    v.servers.lock().unwrap().iter().any(|d| d.source == source && d.features.iter().any(|f| f == feature))
 }
 
 fn has_ref(it: &Value, r: &str) -> bool {
@@ -312,6 +340,28 @@ pub(super) async fn get(app: &App, v: &Video, srcs: &[PlexSrc], endpoint: &str, 
             }
             _ => Err(bad()),
         },
+        // Personne (identifiant TMDB) : servie par gregoarr.
+        Some(("people", id)) => {
+            let id: i64 = id.parse().ok().filter(|n| *n > 0 && id.len() <= 18).ok_or_else(bad)?;
+            let (source, name, c) = greg(app, v).await.ok_or("Aucun serveur vidéo.")?;
+            let mut p = c.get_value(&format!("people/{id}"), params).await.map_err(String::from)?;
+            decorate(&mut p, &source, &name);
+            Ok(p)
+        }
+        // Titres associés : ceux de la copie gregoarr du titre (Plex n'en donne pas).
+        Some((list @ ("movies" | "shows"), rest)) if rest.ends_with("/related") => {
+            let r = rest.trim_end_matches("/related");
+            let target = match Ref::parse(r).ok_or_else(bad)? {
+                Ref::Greg { source, id } if source.is_empty() => greg(app, v).await.map(|(s, ..)| (s, id)),
+                Ref::Greg { source, id } => Some((source, id)),
+                Ref::Plex { .. } => with_catalog(app, v, srcs, |c| greg_copy(c, r)).await,
+            };
+            let Some((source, id)) = target.filter(|(s, _)| has_feature(v, s, "related")) else { return Ok(json!({})) };
+            let c = client_of(app, v, &source).await?;
+            let mut out = c.get_value(&format!("{list}/{id}/related"), &[]).await.map_err(String::from)?;
+            decorate(&mut out, &source, "");
+            Ok(out)
+        }
         Some((list @ ("movies" | "shows" | "episodes"), r)) => {
             let r = Ref::parse(r).ok_or_else(bad)?;
             let mut it = item(app, v, list, &r).await?;
@@ -320,6 +370,17 @@ pub(super) async fn get(app: &App, v: &Video, srcs: &[PlexSrc], endpoint: &str, 
                 let alts = with_catalog(app, v, srcs, |c| c.movies.iter().chain(c.shows.iter()).find(|x| has_ref(x, &own)).map(|x| x["alts"].clone())).await;
                 if let Some(a) = alts.filter(Value::is_array) {
                     it["alts"] = a;
+                }
+                // Série présente sur plusieurs serveurs : leurs saisons se complètent.
+                let others: Vec<Ref> = it["alts"].as_array().into_iter().flatten().filter_map(|a| a["ref"].as_str()).filter(|x| *x != own).filter_map(Ref::parse).collect();
+                if list == "shows" && !others.is_empty() {
+                    let more = futures::future::join_all(others.iter().map(|o| item(app, v, "shows", o))).await;
+                    let mut copies = vec![it["seasons"].as_array().cloned().unwrap_or_default()];
+                    copies.extend(more.into_iter().flatten().map(|mut x| x["seasons"].as_array_mut().map(std::mem::take).unwrap_or_default()));
+                    let seasons = vlib::merge_seasons(copies);
+                    let todo = seasons.iter().flat_map(|s| s["episodes"].as_array().into_iter().flatten()).filter(|e| e["available"].as_bool() == Some(true) && e["state"]["watched"].as_bool() != Some(true)).count();
+                    it["unwatchedCount"] = json!(todo);
+                    it["seasons"] = json!(seasons);
                 }
             }
             Ok(it)
@@ -457,13 +518,28 @@ pub(super) fn end(handle: &AppHandle, live: PlexLive, position_ms: u64, eof: boo
         if episode {
             expire(&v).await;
         } else if eof || position_ms > 0 {
-            patch_state(&v, &pvideo::make_ref(&live.machine, live.rk), position_ms as i64, eof).await;
+            let r = pvideo::make_ref(&live.machine, live.rk);
+            // Le même film existe sur gregoarr : la reprise y est recopiée, pour qu'elle soit la même partout.
+            let copy = v.catalog.lock().await.as_ref().and_then(|c| greg_copy(c, &r));
+            if let Some((source, id)) = copy.filter(|(s, _)| has_feature(&v, s, "state")) {
+                if let Ok(c) = client_of(&app, &v, &source).await {
+                    let body = if eof { json!({ "watched": true }) } else { json!({ "positionMs": position_ms }) };
+                    let _ = c.put_state("movies", id, &body).await;
+                }
+            }
+            patch_state(&v, &r, position_ms as i64, eof).await;
         }
     });
 }
 
 /// Marque un film, un épisode ou une série vu ou pas vu sur son serveur Plex.
-pub(super) async fn set_watched(app: &App, v: &Video, r: &str, watched: bool) -> Result<(), String> {
+pub(super) async fn set_watched(app: &App, v: &Video, kind: &str, r: &str, watched: bool) -> Result<(), String> {
+    let list = match kind {
+        "movie" => "movies",
+        "show" => "shows",
+        "episode" => "episodes",
+        _ => return Err("Titre vidéo invalide.".into()),
+    };
     match Ref::parse(r).ok_or("Titre vidéo invalide.")? {
         Ref::Plex { machine, rk } => {
             allowed(app, &machine)?;
@@ -471,7 +547,18 @@ pub(super) async fn set_watched(app: &App, v: &Video, r: &str, watched: bool) ->
             patch_state(v, r, 0, watched).await;
             Ok(())
         }
-        Ref::Greg { .. } => Err("Ce serveur ne sait pas encore enregistrer « vu ».".into()),
+        Ref::Greg { source, id } => {
+            let source = match source.is_empty() {
+                true => active(app, &servers(app, v, false).await).ok_or("Aucun serveur vidéo.")?,
+                false => source,
+            };
+            if !has_feature(v, &source, "state") {
+                return Err("Ce serveur ne sait pas encore enregistrer « vu ».".into());
+            }
+            client_of(app, v, &source).await?.put_state(list, id, &json!({ "watched": watched })).await.map_err(String::from)?;
+            patch_state(v, &vlib::greg_ref(&source, id), 0, watched).await;
+            Ok(())
+        }
     }
 }
 

@@ -375,9 +375,13 @@ pub fn mask_tokens(text: &str) -> String {
 /// `shows`, `shows/{id}`, `episodes/{id}`, `search`. Tout le reste est refusé.
 pub fn allowed_get(endpoint: &str) -> bool {
     let id = |s: &str| !s.is_empty() && s.len() <= 18 && s.bytes().all(|b| b.is_ascii_digit());
-    match endpoint.split_once('/') {
-        None => matches!(endpoint, "server" | "movies" | "shows" | "search"),
-        Some((list, rest)) => matches!(list, "movies" | "shows" | "episodes") && id(rest),
+    let parts: Vec<&str> = endpoint.split('/').collect();
+    match parts.as_slice() {
+        [one] => matches!(*one, "server" | "movies" | "shows" | "search"),
+        [list, rest] => matches!(*list, "movies" | "shows" | "episodes" | "people") && id(rest),
+        // Titres associés d'un film ou d'une série.
+        [list, rest, "related"] => matches!(*list, "movies" | "shows") && id(rest),
+        _ => false,
     }
 }
 
@@ -392,7 +396,8 @@ pub fn absolutize_images(v: &mut Value, origin: &str) {
         Value::Object(m) => {
             for (k, x) in m.iter_mut() {
                 match x {
-                    Value::String(s) if matches!(k.as_str(), "poster" | "backdrop" | "still") => *s = join_origin(origin, s),
+                    // Images, et chemins de l'interface web (« Ouvrir dans gregoarr », demande d'un titre absent).
+                    Value::String(s) if matches!(k.as_str(), "poster" | "backdrop" | "still" | "photo" | "webUrl" | "requestUrl") => *s = join_origin(origin, s),
                     _ => absolutize_images(x, origin),
                 }
             }
@@ -525,7 +530,7 @@ impl Client {
     async fn send(&self, req: reqwest::RequestBuilder) -> Result<Value, ApiError> {
         // `without_url` : jamais d'adresse dans le message (même si celle-ci n'a pas de jeton).
         let net = |e: reqwest::Error| ApiError::Network(mask_tokens(&e.without_url().to_string()));
-        let r = req.bearer_auth(&self.secret).header("Accept", "application/json").timeout(TIMEOUT).send().await.map_err(net)?;
+        let r = req.bearer_auth(&self.secret).header("Accept", "application/json").header("Accept-Language", "fr").timeout(TIMEOUT).send().await.map_err(net)?;
         let status = r.status();
         if status.is_redirection() {
             // Jamais suivie (même avec un client HTTP qui les suivrait, il n'en reste pas ici).
@@ -558,6 +563,12 @@ impl Client {
 
     /// POST /playback avec le profil « lit tout » (mpv) : `kind` = "movie" | "episode".
     /// Les URL de la réponse (flux, sous-titres, images) sont absolues.
+    /// Écrit l'état de lecture : `list` vaut "movies", "episodes" ou "shows" ; `body` porte
+    /// `watched` et / ou `positionMs`. Rend le nouvel état.
+    pub async fn put_state(&self, list: &str, id: i64, body: &Value) -> Result<Value, ApiError> {
+        self.send(self.http.put(self.url(&format!("{list}/{id}/state"))).json(body)).await
+    }
+
     pub async fn playback(&self, kind: &str, id: i64) -> Result<Playback, ApiError> {
         let body = json!({ "type": kind, "id": id, "profile": { "direct": "any" } });
         let v = self.send(self.http.post(self.url("playback")).json(&body)).await?;
@@ -718,10 +729,10 @@ mod tests {
 
     #[test]
     fn whitelist() {
-        for ok in ["server", "movies", "movies/12", "shows", "shows/4", "episodes/41", "search"] {
+        for ok in ["server", "movies", "movies/12", "shows", "shows/4", "episodes/41", "search", "movies/12/related", "shows/4/related", "people/287"] {
             assert!(allowed_get(ok), "{ok}");
         }
-        for ko in ["playback", "stream/x/y", "episodes", "movies/", "movies/12/x", "movies/../server", "movies/1a", "home", "progress", "", "/server", "server/1"] {
+        for ko in ["playback", "stream/x/y", "episodes", "movies/", "movies/12/x", "movies/../server", "movies/1a", "home", "progress", "", "/server", "server/1", "episodes/4/related", "people", "people/x", "movies/12/state", "movies/12/related/x"] {
             assert!(!allowed_get(ko), "{ko}");
         }
         assert!(allowed_param("sort") && allowed_param("q") && !allowed_param("token"));

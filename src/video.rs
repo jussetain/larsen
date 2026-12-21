@@ -56,6 +56,8 @@ pub struct Detected {
     pub error: String,
     pub version: String,
     pub username: String,
+    /// Ce que le serveur sait faire (`features` de /server) : « credits », « related », « state »…
+    pub features: Vec<String>,
     /// Adresse en `http://` hors réseau privé : le mot de passe d'application circule en clair.
     pub unencrypted: bool,
     /// Le dernier essai a échoué sur le réseau (serveur injoignable).
@@ -169,7 +171,7 @@ async fn detect(app: &App, v: &Video) -> Vec<Detected> {
         let unencrypted = urls.iter().find(|s| s.id == id).is_some_and(|s| api::unencrypted(&s.url));
         let known_sid = urls.iter().find(|s| s.id == id).map(|s| s.sid.clone());
         async move {
-            let mut d = Detected { source: id.clone(), name, available: false, forbidden: false, error: String::new(), version: String::new(), username: String::new(), unencrypted, network: false };
+            let mut d = Detected { source: id.clone(), name, available: false, forbidden: false, error: String::new(), version: String::new(), username: String::new(), features: Vec::new(), unencrypted, network: false };
             let res = match client_of(app, v, &id).await {
                 Ok(c) => c.server().await.map_err(|e| (matches!(e, ApiError::Forbidden), matches!(e, ApiError::Network(_)), matches!(e, ApiError::Unauthorized), e.to_string())),
                 Err(e) => Err((false, false, false, e)),
@@ -194,6 +196,7 @@ async fn detect(app: &App, v: &Video) -> Vec<Detected> {
                     }
                     d.version = s.version;
                     d.username = s.user.username;
+                    d.features = s.features;
                 }
                 Err((forbidden, network, e)) => {
                     d.forbidden = forbidden;
@@ -242,6 +245,7 @@ async fn servers(app: &App, v: &Video, refresh: bool) -> Vec<Detected> {
                 d.available = true;
                 d.version = old.version.clone();
                 d.username = old.username.clone();
+                d.features = old.features.clone();
             }
         }
         *cached = found;
@@ -519,8 +523,19 @@ pub async fn video_get(endpoint: String, params: Option<Vec<(String, String)>>, 
 
 /// Marque un titre vu ou pas vu sur son serveur (Plex ; gregoarr quand il saura le faire).
 #[tauri::command]
-pub async fn video_watched(r: String, watched: bool, app: State<'_, App>, v: State<'_, Video>) -> Result<(), String> {
-    mix::set_watched(&app, &v, &r, watched).await
+pub async fn video_watched(kind: String, r: String, watched: bool, app: State<'_, App>, v: State<'_, Video>) -> Result<(), String> {
+    mix::set_watched(&app, &v, &kind, &r, watched).await
+}
+
+/// Rapport du dédoublonnage : chiffres avant et après, et les rapprochements douteux.
+/// Lecture seule ; `refresh` recharge les bibliothèques.
+#[tauri::command]
+pub async fn video_dedup_report(refresh: Option<bool>, app: State<'_, App>, v: State<'_, Video>) -> Result<Value, String> {
+    if refresh.unwrap_or(false) {
+        mix::expire(&v).await;
+    }
+    let plex = mix::plex_sources(&app, &v, false).await;
+    Ok(mix::dedup_report(&app, &v, &plex).await)
 }
 
 /// Identifiant donné par la page : un nombre (serveur gregoarr actif) ou une référence complète.

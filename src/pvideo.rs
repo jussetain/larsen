@@ -218,6 +218,7 @@ pub fn item(md: &Value, s: &ServerInfo, home: bool) -> Value {
     put("tvdbId", json!(tvdb));
     put("title", json!(text(&md["title"])));
     put("originalTitle", json!(text(&md["originalTitle"])));
+    put("edition", json!(text(&md["editionTitle"])));
     put("year", json!(num(&md["year"])));
     put("overview", json!(text(&md["summary"])));
     put("runtimeMin", json!((num(&md["duration"]) + 30_000) / 60_000));

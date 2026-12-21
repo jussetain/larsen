@@ -407,7 +407,9 @@ pub fn run() {
             #[cfg(desktop)]
             video::video_set,
             #[cfg(desktop)]
-            video::video_watched
+            video::video_watched,
+            #[cfg(desktop)]
+            video::video_dedup_report
         ])
         .build(tauri::generate_context!())
         .expect("erreur au lancement de Larsen")

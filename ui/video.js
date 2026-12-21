@@ -318,8 +318,8 @@
     if (p && b) b.hidden = p.scrollHeight <= p.clientHeight + 4;
   }
   // Vu / pas vu, enregistré sur le serveur du titre (Plex).
-  async function setSeen(id, watched) {
-    try { await invoke('video_watched', { r: String(id), watched }); homeHtml = ''; render(); }
+  async function setSeen(type, id, watched) {
+    try { await invoke('video_watched', { kind: type, r: String(id), watched }); homeHtml = ''; render(); }
     catch (e) { toast(String(e)); }
   }
   async function copyLink(type, id) {
@@ -445,7 +445,7 @@
       const r = el.getBoundingClientRect(), type = el.dataset.type, id = idOf(el.dataset.id), was = el.dataset.seen === '1';
       const all = type === 'show' ? 'tout ' : '';
       openMenu(r.left, r.bottom + 6, isPlex(id)
-        ? [{ label: was ? `Marquer ${all}comme non vu` : `Marquer ${all}comme vu`, run: () => setSeen(id, !was) }]
+        ? [{ label: was ? `Marquer ${all}comme non vu` : `Marquer ${all}comme vu`, run: () => setSeen(type, id, !was) }]
         : [{ label: 'Copier le lien', run: () => copyLink(type, id) }]);
     },
     'v-version': versionMenu,
