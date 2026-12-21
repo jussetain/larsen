@@ -23,6 +23,7 @@ mod discover;
 pub mod error;
 mod index;
 mod lastfm;
+mod link;
 mod listens;
 mod lyrics;
 pub mod model;
@@ -40,7 +41,7 @@ pub use model::*;
 pub use store::SecretStore;
 
 use reqwest::{Client, Method};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
@@ -127,6 +128,8 @@ struct Inner {
     live: Mutex<HashMap<String, Instant>>,
     /// Dernier essai de remplacement d'une adresse publique ou d'un relais, par serveur.
     upgraded: Mutex<HashMap<String, Instant>>,
+    /// Liaison « Se connecter avec gregoarr » en cours (link.rs).
+    link: Mutex<Option<link::Pending>>,
 }
 
 /// Cœur de Larsen, un seul par application.
@@ -165,6 +168,7 @@ impl LarsenCore {
             sizes: Mutex::new(HashMap::new()),
             live: Mutex::new(HashMap::new()),
             upgraded: Mutex::new(HashMap::new()),
+            link: Mutex::new(None),
             index: Default::default(),
         });
         if fresh {
@@ -190,18 +194,21 @@ impl LarsenCore {
                 kind: SourceKind::Plex,
                 name: "Plex".into(),
                 detail: if names.is_empty() { "Aucun serveur joint".into() } else { names.join(", ") },
+                relink_url: None,
             });
         }
         // Serveurs Plex ajoutés à la main (adresse + jeton), sans compte plex.tv.
         for s in c.plex_servers.iter().filter(|s| s.kind == "manual") {
-            out.push(SourceInfo { id: plex::source_id(&s.machine_id), kind: SourceKind::Plex, name: s.name.clone(), detail: s.uri.clone() });
+            out.push(SourceInfo { id: plex::source_id(&s.machine_id), kind: SourceKind::Plex, name: s.name.clone(), detail: s.uri.clone(), relink_url: None });
         }
         for s in &c.subsonic {
+            let revoked = s.auth == subsonic::REVOKED;
             out.push(SourceInfo {
                 id: s.id.clone(),
                 kind: SourceKind::Subsonic,
                 name: s.name.clone(),
-                detail: format!("{} · {}", s.url, s.username),
+                detail: if revoked { "Accès révoqué : reconnecte-toi".into() } else { format!("{} · {}", s.url, s.username) },
+                relink_url: revoked.then(|| s.url.clone()),
             });
         }
         out
@@ -324,22 +331,102 @@ impl LarsenCore {
             }
             let apikey = key.is_some();
             let secret = key.unwrap_or(password);
-            let id = format!("ss-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
-            let conn = subsonic::Conn { id: id.clone(), base: base.clone(), user: user.clone(), secret: secret.clone(), legacy: false, salt: i.salt.clone(), apikey };
-            let ping = i.ss_call_with(conn, "ping", &[]).await?;
-            let cfg = subsonic::SubCfg {
-                id: id.clone(),
-                name: subsonic::display_name(&name, &base, &util::s(&ping, "type")),
-                url: base,
-                username: user,
-                auth: if apikey { "apikey".into() } else { String::new() },
-            };
-            i.secrets.set(&key_subsonic(&id), &secret)?;
-            let saved = cfg.clone();
-            i.update(move |c| c.subsonic.push(saved));
-            Ok(SourceInfo { id: cfg.id, kind: SourceKind::Subsonic, detail: format!("{} · {}", cfg.url, cfg.username), name: cfg.name })
+            i.save_subsonic(base, user, secret, name, apikey, false).await
         })
         .await
+    }
+
+    /* ───────── Se connecter avec gregoarr (link.rs) ───────── */
+
+    /// Commence la liaison : vérifie que l'adresse est un gregoarr, puis demande un code.
+    /// `device` : nom de l'appareil, affiché dans gregoarr › Appareils connectés.
+    pub async fn gregoarr_link_start(&self, url: String, device: String) -> Res<GregoarrLink> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            let base = subsonic::normalize_url(&url)?;
+            *i.link.lock().unwrap() = None;
+            let ping_url = format!("{base}/rest/ping?f=json&v=1.16.1&c={}", subsonic::CLIENT);
+            let ping: Value = match i.http.get(&ping_url).timeout(Duration::from_secs(15)).send().await {
+                Ok(r) => r.json().await.unwrap_or(Value::Null),
+                Err(e) => return Err(CoreError::msg(format!("Serveur injoignable : {e}"))),
+            };
+            if !link::is_gregoarr(&ping) {
+                return Err(CoreError::msg("Ce serveur ne s'annonce pas comme gregoarr (vérifie l'adresse, préfixe compris)."));
+            }
+            let device: String = device.trim().chars().take(60).collect();
+            let device = if device.is_empty() { "iPhone".to_string() } else { device };
+            let body = json!({ "client": subsonic::CLIENT, "device": device, "platform": "ios" });
+            let (status, v) = i.link_post(&base, "/api/device/start", body).await?;
+            if status != 200 {
+                return Err(CoreError::msg(link::error_message(status, &v)));
+            }
+            let device_code = util::s(&v, "deviceCode");
+            let user_code = util::s(&v, "userCode");
+            if !link::device_code_ok(&device_code) || !link::user_code_ok(&user_code) {
+                return Err(CoreError::msg("Réponse du service inattendue (code de connexion)."));
+            }
+            let verification_url = link::verification_url(&base, &util::s(&v, "verificationPath"))?;
+            let expires_in = (util::n(&v, "expiresIn").clamp(30, 3600)) as u32;
+            let interval = (util::n(&v, "interval").clamp(1, 30)) as u32;
+            *i.link.lock().unwrap() = Some(link::Pending {
+                base: base.clone(),
+                device_code,
+                interval: Duration::from_secs(interval as u64),
+                deadline: Instant::now() + Duration::from_secs(expires_in as u64),
+            });
+            Ok(GregoarrLink { user_code, verification_url, manual_url: format!("{}/link", link::origin(&base)?), expires_in, interval })
+        })
+        .await
+    }
+
+    /// Vérifie la liaison en cours. Validée : la source Subsonic est créée avec la clé de
+    /// l'appareil (ou la source révoquée de même adresse reprend vie).
+    pub async fn gregoarr_link_poll(&self) -> Res<GregoarrLinkState> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            let (base, code, interval, deadline) = {
+                let g = i.link.lock().unwrap();
+                let p = g.as_ref().ok_or("Aucune connexion en cours.")?;
+                (p.base.clone(), p.device_code.clone(), p.interval, p.deadline)
+            };
+            if Instant::now() >= deadline {
+                *i.link.lock().unwrap() = None;
+                return Ok(GregoarrLinkState::Expired);
+            }
+            let (status, v) = i.link_post(&base, "/api/device/poll", json!({ "deviceCode": code })).await?;
+            let pending = |d: Duration| GregoarrLinkState::Pending { interval: d.as_secs() as u32 };
+            match link::parse_poll(status, &v) {
+                link::Poll::Pending => Ok(pending(interval)),
+                link::Poll::SlowDown => {
+                    let slower = interval + Duration::from_secs(2);
+                    if let Some(p) = i.link.lock().unwrap().as_mut() {
+                        p.interval = slower;
+                    }
+                    Ok(pending(slower))
+                }
+                link::Poll::Denied => {
+                    *i.link.lock().unwrap() = None;
+                    Ok(GregoarrLinkState::Denied)
+                }
+                link::Poll::Expired => {
+                    *i.link.lock().unwrap() = None;
+                    Ok(GregoarrLinkState::Expired)
+                }
+                link::Poll::Error(m) => Err(CoreError::msg(m)),
+                link::Poll::Granted { username, key } => {
+                    // Clé rendue une seule fois : la liaison est terminée quoi qu'il arrive.
+                    *i.link.lock().unwrap() = None;
+                    let source = i.save_subsonic(base, username, key, String::new(), true, true).await?;
+                    Ok(GregoarrLinkState::Linked { source })
+                }
+            }
+        })
+        .await
+    }
+
+    /// Abandonne la liaison en cours.
+    pub fn gregoarr_link_cancel(&self) {
+        *self.inner.link.lock().unwrap() = None;
     }
 
     /// Retire une source Subsonic (« plex » : déconnecte le compte Plex).
@@ -1028,6 +1115,9 @@ impl Inner {
             c.subsonic.iter().find(|s| s.id == id).cloned()
         }
         .ok_or("Source Subsonic inconnue.")?;
+        if s.auth == subsonic::REVOKED {
+            return Err(CoreError::msg("Accès révoqué par le serveur : reconnecte la source (Réglages › Sources)."));
+        }
         let secret = self.secrets.get(&key_subsonic(id)).ok_or("Mot de passe introuvable dans le trousseau : ajoute la source à nouveau.")?;
         let legacy = self.legacy.lock().unwrap().contains(&s.url);
         Ok(subsonic::Conn { id: s.id, base: s.url, user: s.username, secret, legacy, salt: self.salt.clone(), apikey: s.auth == "apikey" })
@@ -1046,8 +1136,67 @@ impl Inner {
                 let c = subsonic::Conn { legacy: true, ..c };
                 Ok(subsonic::call(&self.http, &c, endpoint, extra).await?)
             }
+            // Clé d'API révoquée (gregoarr › Appareils connectés) : on l'efface du trousseau et
+            // la source propose « Se reconnecter ».
+            Err(f) if f.code == 44 && c.apikey => {
+                self.revoke_subsonic(&c.id);
+                Err(CoreError::msg("Accès révoqué par le serveur : reconnecte la source (Réglages › Sources)."))
+            }
             r => Ok(r?),
         }
+    }
+
+    fn revoke_subsonic(&self, id: &str) {
+        if !self.cfg().subsonic.iter().any(|s| s.id == id) {
+            return;
+        }
+        self.secrets.delete(&key_subsonic(id));
+        self.update(|c| {
+            if let Some(s) = c.subsonic.iter_mut().find(|s| s.id == id) {
+                s.auth = subsonic::REVOKED.into();
+            }
+        });
+    }
+
+    /// Enregistre une source Subsonic après un test (ping) : secret dans le trousseau, le reste
+    /// dans la config. `relink` : une source révoquée de même adresse est reprise (même
+    /// identifiant, donc mêmes bibliothèques) au lieu d'en créer une seconde.
+    async fn save_subsonic(&self, base: String, user: String, secret: String, name: String, apikey: bool, relink: bool) -> Res<SourceInfo> {
+        let existing = relink.then(|| self.cfg().subsonic.into_iter().find(|s| s.url == base && s.auth == subsonic::REVOKED)).flatten();
+        let id = existing.as_ref().map(|s| s.id.clone()).unwrap_or_else(|| format!("ss-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+        let conn = subsonic::Conn { id: id.clone(), base: base.clone(), user: user.clone(), secret: secret.clone(), legacy: false, salt: self.salt.clone(), apikey };
+        let ping = self.ss_call_with(conn, "ping", &[]).await?;
+        let cfg = subsonic::SubCfg {
+            id: id.clone(),
+            name: match &existing {
+                Some(s) => s.name.clone(),
+                None => subsonic::display_name(&name, &base, &util::s(&ping, "type")),
+            },
+            url: base,
+            username: user,
+            auth: if apikey { "apikey".into() } else { String::new() },
+        };
+        self.secrets.set(&key_subsonic(&id), &secret)?;
+        let saved = cfg.clone();
+        self.update(move |c| match c.subsonic.iter_mut().find(|s| s.id == saved.id) {
+            Some(s) => *s = saved,
+            None => c.subsonic.push(saved),
+        });
+        Ok(SourceInfo { id: cfg.id, kind: SourceKind::Subsonic, detail: format!("{} · {}", cfg.url, cfg.username), name: cfg.name, relink_url: None })
+    }
+
+    /// POST JSON vers le service gregoarr (sans cookie) : statut HTTP et corps.
+    async fn link_post(&self, base: &str, path: &str, body: Value) -> Res<(u16, Value)> {
+        let r = self
+            .http
+            .post(format!("{base}{path}"))
+            .json(&body)
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await
+            .map_err(|e| CoreError::msg(format!("Service injoignable : {e}")))?;
+        let status = r.status().as_u16();
+        Ok((status, r.json().await.unwrap_or(Value::Null)))
     }
 
     /* ───────── Vues ───────── */
@@ -1245,6 +1394,26 @@ mod tests {
         assert!(check_id("1234").is_ok());
         assert!(check_id("../x/y").is_err());
         assert!(check_id("").is_err());
+    }
+
+    #[test]
+    fn revoked_api_key() {
+        let dir = temp_dir("revoked");
+        let core = LarsenCore::new(dir.to_string_lossy().into(), Arc::new(MemStore::default()));
+        core.inner.secrets.set(&key_subsonic("ss-g"), "abcdefghijklmnopqrstuv23").unwrap();
+        core.inner.update(|c| c.subsonic.push(subsonic::SubCfg { id: "ss-g".into(), name: "gregoarr".into(), url: "https://music.example.com".into(), username: "alice".into(), auth: "apikey".into() }));
+        assert_eq!(core.sources()[0].relink_url, None);
+        assert!(core.inner.ss_conn("ss-g").unwrap().apikey);
+
+        // Erreur Subsonic 44 : clé effacée du trousseau, source à reconnecter (même adresse).
+        core.inner.revoke_subsonic("ss-g");
+        assert_eq!(core.inner.secrets.get(&key_subsonic("ss-g")), None);
+        let s = &core.sources()[0];
+        assert_eq!(s.relink_url.as_deref(), Some("https://music.example.com"));
+        assert!(s.detail.contains("révoqué"));
+        assert!(core.inner.ss_conn("ss-g").is_err());
+        core.inner.revoke_subsonic("inconnue");
+        assert_eq!(core.sources().len(), 1);
     }
 
     #[test]

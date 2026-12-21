@@ -28,6 +28,35 @@ pub struct SourceInfo {
     pub name: String,
     /// Détail affiché : serveurs Plex joints, ou adresse et utilisateur Subsonic.
     pub detail: String,
+    /// Accès révoqué par le serveur (clé d'appareil gregoarr) : adresse à reprendre pour
+    /// « Se reconnecter ».
+    pub relink_url: Option<String>,
+}
+
+/// Liaison « Se connecter avec gregoarr » en cours : de quoi guider l'utilisateur.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct GregoarrLink {
+    /// Code à afficher en grand (« KQ7M-4TXP »).
+    pub user_code: String,
+    /// Page à ouvrir, code compris.
+    pub verification_url: String,
+    /// Page où saisir le code à la main (« origine/link »).
+    pub manual_url: String,
+    /// Durée de validité du code, en secondes.
+    pub expires_in: u32,
+    /// Délai entre deux vérifications, en secondes.
+    pub interval: u32,
+}
+
+/// Résultat d'une vérification de liaison.
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum GregoarrLinkState {
+    /// Pas encore validé : revérifier après `interval` secondes.
+    Pending { interval: u32 },
+    Denied,
+    Expired,
+    /// Source Subsonic créée (ou reconnectée) avec la clé de l'appareil.
+    Linked { source: SourceInfo },
 }
 
 /// Bibliothèque musicale parcourable (section Plex, y compris partagée, ou source Subsonic).

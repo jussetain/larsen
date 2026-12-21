@@ -18,6 +18,8 @@ use std::time::Duration;
 
 pub const API_VERSION: &str = "1.16.1";
 pub const CLIENT: &str = "Larsen";
+/// `SubCfg::auth` d'une source dont la clé d'API a été révoquée par le serveur.
+pub const REVOKED: &str = "revoked";
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Source mémorisée (config.json), sans secret.
@@ -109,6 +111,7 @@ fn fr_error(code: i64, msg: &str) -> String {
         40 => "nom d'utilisateur ou mot de passe incorrect",
         41 => "authentification par jeton non prise en charge pour ce compte",
         42 => "mode d'authentification non pris en charge par ce serveur",
+        44 => "clé d'API invalide ou révoquée",
         50 => "action non autorisée pour ce compte",
         60 => "période d'essai du serveur terminée",
         70 => "élément introuvable",

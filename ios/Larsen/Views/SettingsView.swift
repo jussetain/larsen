@@ -8,6 +8,8 @@ struct SettingsView: View {
     @Environment(Downloads.self) private var downloads
     @Environment(Player.self) private var player
     @State private var addSheet: SourceSheet?
+    /// Adresse reprise par « Se reconnecter » (source gregoarr dont la clé a été révoquée).
+    @State private var relinkURL = ""
     @State private var pendingRemoval: SourceInfo?
     @State private var confirmSignOut = false
     @AppStorage(AppearanceChoice.key) private var appearance = AppearanceChoice.system.rawValue
@@ -26,8 +28,16 @@ struct SettingsView: View {
                                 Text(s.name)
                                 Text(s.detail)
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(s.relinkUrl == nil ? .secondary : Color.red)
                                     .lineLimit(2)
+                                if let address = s.relinkUrl {
+                                    Button("Se reconnecter") {
+                                        relinkURL = address
+                                        addSheet = .gregoarr
+                                    }
+                                    .font(.caption.bold())
+                                    .buttonStyle(.borderless)
+                                }
                             }
                         }
                         .swipeActions {
@@ -57,6 +67,12 @@ struct SettingsView: View {
                             addSheet = .plexManual
                         } label: {
                             Label("Serveur Plex (adresse et jeton)", systemImage: "link")
+                        }
+                        Button {
+                            relinkURL = ""
+                            addSheet = .gregoarr
+                        } label: {
+                            Label("Se connecter avec gregoarr", systemImage: "person.badge.key")
                         }
                         Button {
                             addSheet = .subsonic
@@ -185,6 +201,7 @@ struct SettingsView: View {
                 case .plex: AddPlexView()
                 case .plexManual: AddPlexManualView()
                 case .subsonic: AddSubsonicView()
+                case .gregoarr: AddGregoarrView(prefill: relinkURL)
                 }
             }
         }

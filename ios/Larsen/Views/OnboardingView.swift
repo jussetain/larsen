@@ -5,7 +5,7 @@ import WebKit
 import SwiftUI
 
 enum SourceSheet: String, Identifiable {
-    case plex, plexManual, subsonic
+    case plex, plexManual, subsonic, gregoarr
     var id: String { rawValue }
 }
 
@@ -42,6 +42,12 @@ struct OnboardingView: View {
                     Label("Ajouter un serveur Subsonic", systemImage: "server.rack")
                 }
                 .buttonStyle(AuraSecondaryButtonStyle())
+                Button {
+                    sheet = .gregoarr
+                } label: {
+                    Label("Se connecter avec gregoarr", systemImage: "person.badge.key")
+                }
+                .buttonStyle(AuraSecondaryButtonStyle())
                 Text("Plex et Subsonic sont facultatifs : tu peux en ajouter un, l'autre ou les deux.")
                     .font(.aura(.footnote, .semibold))
                     .foregroundStyle(Color.auraFaint)
@@ -58,6 +64,7 @@ struct OnboardingView: View {
                 case .plex: AddPlexView()
                 case .plexManual: AddPlexManualView()
                 case .subsonic: AddSubsonicView()
+                case .gregoarr: AddGregoarrView()
                 }
             }
         }
