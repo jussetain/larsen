@@ -95,6 +95,13 @@ fn parse_library(id: &str) -> Res<Lib> {
     Err(CoreError::msg("Bibliothèque inconnue."))
 }
 
+/// Bibliothèques vidéo d'un serveur Plex à partir de ses sections.
+fn video_libraries_of(secs: &[(String, String, VideoKind)], src: &str, server: &str, owned: bool) -> Vec<VideoLibrary> {
+    secs.iter()
+        .map(|(k, t, kind)| VideoLibrary { id: format!("{src}/{k}"), source_id: src.to_string(), kind: *kind, title: t.clone(), server_name: server.to_string(), owned })
+        .collect()
+}
+
 fn is_plex(source_id: &str) -> bool {
     source_id.starts_with("plex:")
 }
@@ -277,6 +284,7 @@ impl LarsenCore {
             c.plex_signed_in = false;
             c.plex_servers.retain(|s| s.kind == "manual");
             c.plex_libraries.retain(|l| manual.contains(&l.source_id));
+            c.plex_video_libraries.retain(|l| manual.contains(&l.source_id));
         });
     }
 
@@ -293,8 +301,10 @@ impl LarsenCore {
             let cid = i.cfg().client_id;
             let srv = plex::identify(&i.http, &cid, &uri, &token).await?;
             let conn = plex::Conn { machine_id: srv.machine_id.clone(), uri: srv.uri.clone(), token: token.clone() };
-            let secs = plex::parse_sections(&plex::send(&i.http, &cid, &conn, Method::GET, "/library/sections").await?);
+            let sections = plex::send(&i.http, &cid, &conn, Method::GET, "/library/sections").await?;
+            let secs = plex::parse_sections(&sections);
             let src = plex::source_id(&srv.machine_id);
+            let vlibs = video_libraries_of(&plex::parse_video_sections(&sections), &src, &srv.name, true);
             let libs: Vec<Library> = secs
                 .iter()
                 .map(|(k, t)| Library { id: format!("{src}/{k}"), source_id: src.clone(), kind: SourceKind::Plex, title: t.clone(), server_name: srv.name.clone(), owned: true })
@@ -306,6 +316,8 @@ impl LarsenCore {
                 c.plex_servers.push(srv);
                 c.plex_libraries.retain(|l| l.source_id != src);
                 c.plex_libraries.extend(saved);
+                c.plex_video_libraries.retain(|l| l.source_id != src);
+                c.plex_video_libraries.extend(vlibs);
             });
             Ok(out)
         })
@@ -443,6 +455,7 @@ impl LarsenCore {
                 c.plex_servers.retain(|s| !(s.machine_id == m && s.kind == "manual"));
                 if !c.plex_servers.iter().any(|s| s.machine_id == m) {
                     c.plex_libraries.retain(|l| l.source_id != id);
+                    c.plex_video_libraries.retain(|l| l.source_id != id);
                 }
             });
         }
@@ -995,7 +1008,8 @@ impl Inner {
             async move {
                 let (srv, token) = plex::connect(http, cid, r).await?;
                 let conn = plex::Conn { machine_id: srv.machine_id.clone(), uri: srv.uri.clone(), token: token.clone() };
-                let secs = plex::send(http, cid, &conn, Method::GET, "/library/sections").await.ok().map(|v| plex::parse_sections(&v));
+                let sections = plex::send(http, cid, &conn, Method::GET, "/library/sections").await.ok();
+                let secs = sections.as_ref().map(|v| (plex::parse_sections(v), plex::parse_video_sections(v)));
                 Some((srv, token, secs))
             }
         });
@@ -1003,6 +1017,8 @@ impl Inner {
         let old = self.cfg();
         let mut servers: Vec<plex::Server> = Vec::new();
         let mut libs: Vec<Library> = Vec::new();
+        let mut vlibs: Vec<VideoLibrary> = Vec::new();
+        let old_video = |src: &str| old.plex_video_libraries.iter().filter(|l| l.source_id == src).cloned().collect::<Vec<_>>();
         for r in &res {
             let src = plex::source_id(&r.client_identifier);
             match found.iter().find(|(s, _, _)| s.machine_id == r.client_identifier) {
@@ -1010,15 +1026,21 @@ impl Inner {
                     self.secrets.set(&key_plex_server(&srv.machine_id), token)?;
                     servers.push(srv.clone());
                     match secs {
-                        Some(secs) => libs.extend(secs.iter().map(|(k, t)| Library {
+                        Some((secs, video)) => {
+                            vlibs.extend(video_libraries_of(video, &src, &srv.name, srv.owned));
+                            libs.extend(secs.iter().map(|(k, t)| Library {
                             id: format!("{src}/{k}"),
                             source_id: src.clone(),
                             kind: SourceKind::Plex,
                             title: t.clone(),
                             server_name: srv.name.clone(),
                             owned: srv.owned,
-                        })),
-                        None => libs.extend(old.plex_libraries.iter().filter(|l| l.source_id == src).cloned()),
+                        }));
+                        }
+                        None => {
+                            libs.extend(old.plex_libraries.iter().filter(|l| l.source_id == src).cloned());
+                            vlibs.extend(old_video(&src));
+                        }
                     }
                 }
                 None => {
@@ -1026,6 +1048,7 @@ impl Inner {
                     if let Some(s) = old.plex_servers.iter().find(|s| s.machine_id == r.client_identifier) {
                         servers.push(s.clone());
                         libs.extend(old.plex_libraries.iter().filter(|l| l.source_id == src).cloned());
+                        vlibs.extend(old_video(&src));
                     }
                 }
             }
@@ -1034,6 +1057,7 @@ impl Inner {
         let kept: Vec<plex::Server> = old.plex_servers.iter().filter(|s| s.kind == "manual" && !servers.iter().any(|n| n.machine_id == s.machine_id)).cloned().collect();
         for s in kept {
             libs.extend(old.plex_libraries.iter().filter(|l| l.source_id == plex::source_id(&s.machine_id)).cloned());
+            vlibs.extend(old_video(&plex::source_id(&s.machine_id)));
             servers.push(s);
         }
         // Serveurs disparus du compte (partage retiré) : jetons effacés.
@@ -1045,6 +1069,7 @@ impl Inner {
         self.update(|c| {
             c.plex_servers = servers;
             c.plex_libraries = libs;
+            c.plex_video_libraries = vlibs;
         });
         Ok(())
     }

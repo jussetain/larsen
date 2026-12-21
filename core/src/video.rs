@@ -1,4 +1,13 @@
-//! Vidéo gregoarr (`/api/player/v1`) : quelles sources peuvent servir des films sur l'iPhone.
+//! Vidéo : films et séries de Plex (les siens et ceux des amis) et de gregoarr.
+//!
+//! Plex : bibliothèques « movie » et « show », réunies en une seule liste où chaque œuvre
+//! n'apparaît qu'une fois (`group`, règle commune avec le bureau) :
+//! - même identifiant TMDB, sinon IMDB, sinon TVDB ;
+//! - sinon même titre normalisé, même nature et année à ± 1 (épisode : série, saison et numéro),
+//!   refusé si deux identifiants du même type se contredisent.
+//! La copie lue par défaut est celle du serveur maison, sinon celle de la meilleure connexion.
+//!
+//! gregoarr (`/api/player/v1`) : quelles sources peuvent servir des films sur l'iPhone.
 //!
 //! Le serveur annonce ses méthodes de lecture dans `features` (GET /api/player/v1/server).
 //! Le bureau lit le fichier d'origine (« direct ») avec mpv ; AVPlayer, lui, ne lit ni le MKV
@@ -8,7 +17,11 @@
 //! Authentification : `Authorization: Bearer <clé d'appareil>` (la clé obtenue par
 //! « Se connecter avec gregoarr », rangée comme clé d'API de la source).
 
-use crate::model::{VideoMethod, VideoSource};
+use crate::model::{VideoEntry, VideoItem, VideoKind, VideoLibrary, VideoMethod, VideoSource};
+use crate::store::Config;
+use crate::{parse_library, plex, Lib, Res};
+use crate::util::norm;
+use std::collections::{BTreeMap, HashMap};
 use crate::{on_rt, subsonic, LarsenCore};
 use futures::future::join_all;
 use serde_json::Value;
@@ -40,8 +53,223 @@ pub fn parse_server(source_id: &str, name: &str, v: &Value) -> Option<VideoSourc
     Some(VideoSource { source_id: source_id.to_string(), name: name.to_string(), sid, method })
 }
 
+/* ───────── Plex : regroupement des copies ───────── */
+
+const LIST_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Préférence d'une copie d'après la config (serveur à soi, type de connexion retenu).
+fn copy_rank(cfg: &Config, v: &VideoItem) -> u8 {
+    let kind = plex::machine_of(&v.source_id).and_then(|m| cfg.plex_servers.iter().find(|s| s.machine_id == m)).map(|s| s.kind.as_str()).unwrap_or("remote");
+    server_rank(v.owned, kind)
+}
+
+/// Préférence d'une copie selon son serveur (plus petit = meilleur) : à soi, puis connexion
+/// locale, ajoutée à la main, distante, relais.
+pub fn server_rank(owned: bool, kind: &str) -> u8 {
+    let link = match kind {
+        "local" => 0,
+        "manual" => 1,
+        "remote" => 2,
+        "relay" => 3,
+        _ => 2,
+    };
+    if owned { link } else { 10 + link }
+}
+
+#[derive(Default, Clone)]
+struct Ids {
+    tmdb: Vec<String>,
+    imdb: Vec<String>,
+    tvdb: Vec<String>,
+    /// Année de référence (premier élément du groupe qui en a une).
+    year: Option<u32>,
+}
+
+impl Ids {
+    fn of(v: &VideoItem) -> Ids {
+        Ids { tmdb: v.tmdb.iter().cloned().collect(), imdb: v.imdb.iter().cloned().collect(), tvdb: v.tvdb.iter().cloned().collect(), year: (v.year > 0).then_some(v.year) }
+    }
+    fn has_id(&self) -> bool {
+        !(self.tmdb.is_empty() && self.imdb.is_empty() && self.tvdb.is_empty())
+    }
+    fn absorb(&mut self, o: &Ids) {
+        for (a, b) in [(&mut self.tmdb, &o.tmdb), (&mut self.imdb, &o.imdb), (&mut self.tvdb, &o.tvdb)] {
+            for x in b {
+                if !a.contains(x) {
+                    a.push(x.clone());
+                }
+            }
+        }
+        self.year = self.year.or(o.year);
+    }
+    /// Deux identifiants du même type qui se contredisent.
+    fn conflict(&self, o: &Ids) -> bool {
+        let clash = |a: &[String], b: &[String]| !a.is_empty() && !b.is_empty() && !a.iter().any(|x| b.contains(x));
+        clash(&self.tmdb, &o.tmdb) || clash(&self.imdb, &o.imdb) || clash(&self.tvdb, &o.tvdb)
+    }
+}
+
+/// Clé de repli par le texte : nature + titre normalisé (épisode : série, saison, numéro).
+fn text_key(v: &VideoItem) -> String {
+    match v.kind {
+        VideoKind::Episode => format!("e|{}|{}|{}", norm(&v.show_title), v.season, v.episode),
+        VideoKind::Season => format!("s|{}|{}", norm(&v.show_title), v.season),
+        VideoKind::Show => format!("t|{}", norm(&v.title)),
+        VideoKind::Movie => format!("m|{}", norm(&v.title)),
+    }
+}
+
+/// Réunit les groupes de `a` et `b`, sauf si `check` et que leurs identifiants se contredisent.
+fn join(parent: &mut [usize], ids: &mut HashMap<usize, Ids>, a: usize, b: usize, check: bool) -> bool {
+    let (ra, rb) = (find(parent, a), find(parent, b));
+    if ra == rb {
+        return true;
+    }
+    if check && ids[&ra].conflict(&ids[&rb]) {
+        return false;
+    }
+    let (keep, gone) = if ra < rb { (ra, rb) } else { (rb, ra) };
+    parent[gone] = keep;
+    let g = ids.remove(&gone).unwrap_or_default();
+    ids.get_mut(&keep).expect("groupe").absorb(&g);
+    true
+}
+
+fn find(p: &mut [usize], x: usize) -> usize {
+    let mut r = x;
+    while p[r] != r {
+        r = p[r];
+    }
+    let mut y = x;
+    while p[y] != r {
+        let next = p[y];
+        p[y] = r;
+        y = next;
+    }
+    r
+}
+
+/// Réunit les copies d'une même œuvre. `rank` : préférence de la copie (voir `server_rank`).
+/// Le résultat ne dépend pas de l'ordre des éléments.
+pub fn group(mut list: Vec<VideoItem>, rank: impl Fn(&VideoItem) -> u8) -> Vec<VideoEntry> {
+    list.sort_by(|a, b| (&a.source_id, &a.id).cmp(&(&b.source_id, &b.id)));
+    list.dedup_by(|a, b| a.source_id == b.source_id && a.id == b.id);
+    let n = list.len();
+    let mut parent: Vec<usize> = (0..n).collect();
+    let mut ids: HashMap<usize, Ids> = (0..n).map(|i| (i, Ids::of(&list[i]))).collect();
+    // 1. Identifiants, par ordre de priorité : TMDB décide, puis IMDB, puis TVDB.
+    for (scheme, get) in [
+        (0, (|v: &VideoItem| v.tmdb.clone()) as fn(&VideoItem) -> Option<String>),
+        (1, |v: &VideoItem| v.imdb.clone()),
+        (2, |v: &VideoItem| v.tvdb.clone()),
+    ] {
+        let mut seen: BTreeMap<(VideoKind, String), usize> = BTreeMap::new();
+        for i in 0..n {
+            let Some(x) = get(&list[i]) else { continue };
+            match seen.get(&(list[i].kind, x.clone())) {
+                Some(&j) => {
+                    join(&mut parent, &mut ids, j, i, scheme > 0);
+                }
+                None => {
+                    seen.insert((list[i].kind, x), i);
+                }
+            }
+        }
+    }
+    // 2. Repli par le texte, clé par clé ; chaque groupe rejoint le groupe compatible à l'année
+    // la plus proche (± 1 an, ou inconnue des deux côtés).
+    let mut by_key: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for i in 0..n {
+        by_key.entry(text_key(&list[i])).or_default().push(i);
+    }
+    let episode_like = |i: usize| matches!(list[i].kind, VideoKind::Episode | VideoKind::Season);
+    for (_, members) in by_key {
+        let mut roots: Vec<usize> = members.iter().map(|&i| find(&mut parent, i)).collect();
+        roots.sort_unstable();
+        roots.dedup();
+        if roots.len() < 2 {
+            continue;
+        }
+        roots.sort_by_key(|r| (!ids[r].has_id(), *r));
+        let mut kept: Vec<usize> = Vec::new();
+        for r in roots {
+            let mut best: Option<(u32, usize)> = None;
+            for (k, &g) in kept.iter().enumerate() {
+                let (a, b) = (&ids[&g], &ids[&r]);
+                if a.conflict(b) {
+                    continue;
+                }
+                let gap = match (a.year, b.year) {
+                    _ if episode_like(r) => 0,
+                    (Some(x), Some(y)) if x.abs_diff(y) <= 1 => x.abs_diff(y),
+                    (None, None) => 0,
+                    _ => continue,
+                };
+                if best.map_or(true, |(g, _)| gap < g) {
+                    best = Some((gap, k));
+                }
+            }
+            match best {
+                Some((_, k)) => {
+                    let target = kept[k];
+                    join(&mut parent, &mut ids, target, r, true);
+                    kept[k] = find(&mut parent, target);
+                }
+                None => kept.push(r),
+            }
+        }
+    }
+    // 3. Entrées : copies triées par préférence ; reprise = position de la dernière lecture.
+    let mut groups: BTreeMap<usize, Vec<VideoItem>> = BTreeMap::new();
+    for (i, v) in list.into_iter().enumerate() {
+        let r = find(&mut parent, i);
+        groups.entry(r).or_default().push(v);
+    }
+    groups
+        .into_values()
+        .map(|mut copies| {
+            copies.sort_by(|a, b| (rank(a), &a.source_id, &a.id).cmp(&(rank(b), &b.source_id, &b.id)));
+            let last = copies.iter().filter(|c| c.last_viewed_at > 0).max_by_key(|c| (c.last_viewed_at, std::cmp::Reverse(rank(c))));
+            let resume_ms = last.filter(|c| !c.watched).map_or(0, |c| c.view_offset_ms);
+            let watched = copies.iter().any(|c| c.watched);
+            VideoEntry { item: copies[0].clone(), copies, resume_ms, watched }
+        })
+        .collect()
+}
+
 #[uniffi::export]
 impl LarsenCore {
+    /// Bibliothèques de films et de séries de tous les serveurs Plex joints.
+    pub fn video_libraries(&self) -> Vec<VideoLibrary> {
+        self.inner.cfg().plex_video_libraries
+    }
+
+    /// Films ou séries des bibliothèques données, chaque œuvre une seule fois (toutes ses copies
+    /// réunies), triés par titre. Une bibliothèque injoignable est ignorée.
+    pub async fn video_list(&self, library_ids: Vec<String>) -> Res<Vec<VideoEntry>> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            let cfg = i.cfg();
+            let jobs = library_ids.iter().map(|id| {
+                let i = &i;
+                let owned = cfg.plex_video_libraries.iter().find(|l| &l.id == id).map(|l| l.owned);
+                async move {
+                    let (Ok(Lib::Plex { source, section }), Some(owned)) = (parse_library(id), owned) else { return Vec::new() };
+                    let path = format!("/library/sections/{section}/all?includeGuids=1");
+                    match tokio::time::timeout(LIST_TIMEOUT, i.plex_get(&source, &path)).await {
+                        Ok(Ok(v)) => plex::video_items(&v, &source, owned),
+                        _ => Vec::new(),
+                    }
+                }
+            });
+            let all: Vec<VideoItem> = join_all(jobs).await.into_iter().flatten().collect();
+            let mut out = group(all, |v| copy_rank(&cfg, v));
+            out.sort_by(|a, b| (norm(&a.item.title), a.item.year).cmp(&(norm(&b.item.title), b.item.year)));
+            Ok(out)
+        })
+        .await
+    }
+
     /// Sources gregoarr (liées par clé d'appareil) qui peuvent servir de la vidéo à cet iPhone.
     /// Une source injoignable, refusée ou sans « hls » n'apparaît pas.
     pub async fn video_sources(&self) -> Vec<VideoSource> {
@@ -80,6 +308,116 @@ mod tests {
 
     fn f(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn mv(src: &str, id: &str, title: &str, year: u32) -> VideoItem {
+        VideoItem {
+            uid: format!("{src}|{id}"), source_id: src.into(), id: id.into(), kind: VideoKind::Movie, title: title.into(), year, summary: String::new(),
+            poster: None, backdrop: None, duration_ms: 6_000_000, view_offset_ms: 0, watched: false, last_viewed_at: 0, added_at: 0,
+            tmdb: None, imdb: None, tvdb: None, show_id: None, show_title: String::new(), season: 0, episode: 0, leaf_count: 0, viewed_leaf_count: 0, owned: false,
+        }
+    }
+    fn ids(mut v: VideoItem, tmdb: Option<&str>, imdb: Option<&str>) -> VideoItem {
+        v.tmdb = tmdb.map(Into::into);
+        v.imdb = imdb.map(Into::into);
+        v
+    }
+    /// Partition : ensembles de (source, id), triés.
+    fn parts(list: Vec<VideoItem>) -> Vec<Vec<(String, String)>> {
+        let mut v: Vec<Vec<(String, String)>> = group(list, |_| 0).into_iter().map(|e| {
+            let mut c: Vec<_> = e.copies.into_iter().map(|x| (x.source_id, x.id)).collect();
+            c.sort();
+            c
+        }).collect();
+        v.sort();
+        v
+    }
+    fn orders<T: Clone>(v: &[T]) -> Vec<Vec<T>> {
+        if v.len() <= 1 {
+            return vec![v.to_vec()];
+        }
+        (0..v.len()).flat_map(|i| {
+            let mut rest = v.to_vec();
+            let x = rest.remove(i);
+            orders(&rest).into_iter().map(move |mut o| {
+                o.insert(0, x.clone());
+                o
+            })
+        }).collect()
+    }
+
+    #[test]
+    fn fiches_plex() {
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(format!("{}/tests/fixtures/plex_movies.json", env!("CARGO_MANIFEST_DIR"))).unwrap()).unwrap();
+        let l = plex::video_items(&v, "plex:m", true);
+        assert_eq!(l.len(), 3, "l'artiste est ignoré");
+        let m = &l[0];
+        assert_eq!((m.kind, m.title.as_str(), m.year, m.view_offset_ms, m.watched), (VideoKind::Movie, "La Cité perdue", 1999, 1_200_000, false));
+        assert_eq!((m.tmdb.as_deref(), m.imdb.as_deref(), m.tvdb.as_deref()), (Some("101"), Some("tt0000101"), Some("9101")));
+        assert_eq!(m.poster.as_deref(), Some("plex:m|/library/metadata/101/thumb/1"));
+        let e = &l[1];
+        assert_eq!((e.kind, e.show_title.as_str(), e.season, e.episode, e.watched), (VideoKind::Episode, "Les Voyageurs", 2, 5, true));
+        assert_eq!(e.poster.as_deref(), Some("plex:m|/library/metadata/200/thumb/1"), "affiche de la série");
+        assert!(l[2].watched, "série entièrement vue");
+        let secs = plex::parse_video_sections(&serde_json::from_str(&std::fs::read_to_string(format!("{}/tests/fixtures/plex_sections.json", env!("CARGO_MANIFEST_DIR"))).unwrap()).unwrap());
+        assert_eq!(secs, vec![("1".to_string(), "Films".to_string(), VideoKind::Movie)]);
+    }
+
+    #[test]
+    fn regroupement_video() {
+        // Même TMDB sur deux serveurs : une entrée, la copie du serveur maison d'abord.
+        let mut maison = ids(mv("plex:b", "7", "La Cité perdue", 1999), Some("101"), None);
+        maison.owned = true;
+        let ami = ids(mv("plex:a", "1", "The Lost City", 1999), Some("101"), None);
+        let g = group(vec![ami.clone(), maison.clone()], |v| server_rank(v.owned, "remote"));
+        assert_eq!(g.len(), 1);
+        assert_eq!(g[0].item.source_id, "plex:b");
+        // TMDB différents, même titre et même année : deux œuvres (remake, homonyme).
+        assert_eq!(parts(vec![ids(mv("plex:a", "1", "Dune", 2021), Some("1"), None), ids(mv("plex:b", "2", "Dune", 2021), Some("2"), None)]).len(), 2);
+        // TMDB absent d'un côté : IMDB décide.
+        assert_eq!(parts(vec![ids(mv("plex:a", "1", "X", 2000), Some("1"), Some("tt1")), ids(mv("plex:b", "2", "Y", 2000), None, Some("tt1"))]).len(), 1);
+        // Sans identifiant : titre normalisé et année à ± 1.
+        assert_eq!(parts(vec![mv("plex:a", "1", "Amélie", 2001), mv("plex:b", "2", "AMELIE", 2002)]).len(), 1);
+        assert_eq!(parts(vec![mv("plex:a", "1", "Amélie", 2001), mv("plex:b", "2", "Amelie", 2004)]).len(), 2);
+        assert_eq!(parts(vec![mv("plex:a", "1", "Amélie", 2001), mv("plex:b", "2", "Amelie", 0)]).len(), 2, "année inconnue d'un seul côté");
+        // Film et série du même titre : jamais réunis.
+        let mut show = mv("plex:b", "2", "Fargo", 1996);
+        show.kind = VideoKind::Show;
+        assert_eq!(parts(vec![mv("plex:a", "1", "Fargo", 1996), show]).len(), 2);
+        // Deux éditions d'IMDB différents et une copie sans identifiant : jamais une seule
+        // entrée, et le même résultat quel que soit l'ordre.
+        let v = vec![ids(mv("plex:a", "1", "Solaris", 2002), None, Some("tt1")), ids(mv("plex:b", "2", "Solaris", 2002), None, Some("tt2")), mv("plex:c", "3", "Solaris", 2002)];
+        let first = parts(v.clone());
+        assert!(first.iter().all(|g| g.len() < 3), "{first:?}");
+        for o in orders(&v) {
+            assert_eq!(parts(o), first);
+        }
+        // Épisodes sans identifiant : série + saison + numéro.
+        let ep = |src: &str, id: &str, show: &str, s: u32, e: u32| {
+            let mut x = mv(src, id, "titre local", 0);
+            x.kind = VideoKind::Episode;
+            x.show_title = show.into();
+            x.season = s;
+            x.episode = e;
+            x
+        };
+        assert_eq!(parts(vec![ep("plex:a", "1", "Les Voyageurs", 2, 5), ep("plex:b", "9", "les voyageurs", 2, 5)]).len(), 1);
+        assert_eq!(parts(vec![ep("plex:a", "1", "Les Voyageurs", 2, 5), ep("plex:b", "9", "Les Voyageurs", 2, 6)]).len(), 2);
+    }
+
+    #[test]
+    fn reprise_la_plus_recente() {
+        let mut a = ids(mv("plex:a", "1", "X", 2000), Some("1"), None);
+        a.view_offset_ms = 600_000;
+        a.last_viewed_at = 100;
+        let mut b = ids(mv("plex:b", "2", "X", 2000), Some("1"), None);
+        b.view_offset_ms = 1_800_000;
+        b.last_viewed_at = 200;
+        let g = group(vec![a.clone(), b.clone()], |_| 0);
+        assert_eq!((g[0].resume_ms, g[0].watched), (1_800_000, false));
+        b.watched = true;
+        let g = group(vec![a, b], |_| 0);
+        assert_eq!((g[0].resume_ms, g[0].watched), (0, true), "vu en dernier : pas de reprise");
     }
 
     #[test]

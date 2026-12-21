@@ -301,6 +301,22 @@ pub fn parse_sections(v: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Sections de films (« movie ») et de séries (« show ») : (clé, titre, nature).
+pub fn parse_video_sections(v: &Value) -> Vec<(String, String, VideoKind)> {
+    arr(&v["MediaContainer"], "Directory")
+        .iter()
+        .filter_map(|d| {
+            let kind = match d["type"].as_str() {
+                Some("movie") => VideoKind::Movie,
+                Some("show") => VideoKind::Show,
+                _ => return None,
+            };
+            Some((s(d, "key"), s(d, "title"), kind))
+        })
+        .filter(|(k, _, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric()))
+        .collect()
+}
+
 /// Éléments d'une réponse (MediaContainer.Metadata).
 pub fn items(v: &Value) -> &[Value] {
     arr(&v["MediaContainer"], "Metadata")
@@ -789,6 +805,76 @@ pub fn scrobble_path(id: &str) -> String {
 pub fn rate_path(id: &str, halves: u8) -> String {
     let r: i32 = if halves == 0 { -1 } else { halves.min(10) as i32 };
     format!("/:/rate?key={}&identifier={LIBRARY_ID}&rating={r}", enc(id))
+}
+
+/* ───────────────────────── Vidéo ───────────────────────── */
+
+/// Identifiant externe parmi les Guid (includeGuids=1) : « tmdb://603 », « imdb://tt0133093 »…
+fn external_id(v: &Value, scheme: &str) -> Option<String> {
+    let prefix = format!("{scheme}://");
+    arr(v, "Guid").iter().find_map(|g| s(g, "id").strip_prefix(&prefix).map(str::to_string)).filter(|x| !x.is_empty())
+}
+
+/// Film, série, saison ou épisode Plex (une copie). `owned` : serveur à soi.
+pub fn video_item(v: &Value, src: &str, owned: bool) -> Option<VideoItem> {
+    let kind = match v["type"].as_str()? {
+        "movie" => VideoKind::Movie,
+        "show" => VideoKind::Show,
+        "season" => VideoKind::Season,
+        "episode" => VideoKind::Episode,
+        _ => return None,
+    };
+    let id = s(v, "ratingKey");
+    if id.is_empty() {
+        return None;
+    }
+    let (show_id, show_title, season, episode) = match kind {
+        VideoKind::Episode => (opt(v, "grandparentRatingKey"), s(v, "grandparentTitle"), u32_of(v, "parentIndex"), u32_of(v, "index")),
+        VideoKind::Season => (opt(v, "parentRatingKey"), s(v, "parentTitle"), u32_of(v, "index"), 0),
+        _ => (None, String::new(), 0, 0),
+    };
+    let view_count = u32_of(v, "viewCount");
+    let leaf_count = u32_of(v, "leafCount");
+    let viewed_leaf_count = u32_of(v, "viewedLeafCount");
+    let watched = match kind {
+        VideoKind::Show | VideoKind::Season => leaf_count > 0 && viewed_leaf_count >= leaf_count,
+        _ => view_count > 0,
+    };
+    let poster = match kind {
+        VideoKind::Episode => opt(v, "grandparentThumb").or_else(|| opt(v, "thumb")),
+        _ => opt(v, "thumb"),
+    };
+    Some(VideoItem {
+        uid: uid(src, &id),
+        source_id: src.to_string(),
+        kind,
+        title: s(v, "title"),
+        year: u32_of(v, "year"),
+        summary: s(v, "summary"),
+        poster: art(src, poster),
+        backdrop: art(src, opt(v, "art").or_else(|| opt(v, "grandparentArt"))),
+        duration_ms: n(v, "duration").max(0) as u64,
+        view_offset_ms: n(v, "viewOffset").max(0) as u64,
+        watched,
+        last_viewed_at: n(v, "lastViewedAt"),
+        added_at: n(v, "addedAt"),
+        tmdb: external_id(v, "tmdb"),
+        imdb: external_id(v, "imdb"),
+        tvdb: external_id(v, "tvdb"),
+        show_id,
+        show_title,
+        season,
+        episode,
+        leaf_count,
+        viewed_leaf_count,
+        owned,
+        id,
+    })
+}
+
+/// Liste d'éléments vidéo d'une réponse.
+pub fn video_items(v: &Value, src: &str, owned: bool) -> Vec<VideoItem> {
+    items(v).iter().filter_map(|m| video_item(m, src, owned)).collect()
 }
 
 #[cfg(test)]

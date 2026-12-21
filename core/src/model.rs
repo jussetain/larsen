@@ -500,3 +500,77 @@ pub struct VideoSource {
     pub sid: Option<String>,
     pub method: VideoMethod,
 }
+
+/* ───────── Vidéo Plex (video.rs) ───────── */
+
+/// Nature d'un élément vidéo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, uniffi::Enum)]
+pub enum VideoKind {
+    Movie,
+    Show,
+    Season,
+    Episode,
+}
+
+/// Bibliothèque Plex de films ou de séries (le sien ou celui d'un ami).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct VideoLibrary {
+    /// « plex:<machine>/<section> », comme les bibliothèques musicales.
+    pub id: String,
+    pub source_id: String,
+    /// Movie ou Show.
+    pub kind: VideoKind,
+    pub title: String,
+    pub server_name: String,
+    pub owned: bool,
+}
+
+/// Un film, une série, une saison ou un épisode sur un serveur (une copie).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct VideoItem {
+    pub uid: String,
+    pub source_id: String,
+    /// ratingKey Plex.
+    pub id: String,
+    pub kind: VideoKind,
+    pub title: String,
+    pub year: u32,
+    pub summary: String,
+    /// Affiche (« source|chemin », comme les pochettes).
+    pub poster: Option<String>,
+    /// Image de fond.
+    pub backdrop: Option<String>,
+    pub duration_ms: u64,
+    /// Position de reprise sur ce serveur (0 : pas commencé).
+    pub view_offset_ms: u64,
+    pub watched: bool,
+    /// Dernière lecture sur ce serveur (secondes depuis 1970, 0 : jamais).
+    pub last_viewed_at: i64,
+    pub added_at: i64,
+    pub tmdb: Option<String>,
+    pub imdb: Option<String>,
+    pub tvdb: Option<String>,
+    /// Épisode ou saison : la série.
+    pub show_id: Option<String>,
+    pub show_title: String,
+    /// Épisode : numéro de saison ; saison : son numéro.
+    pub season: u32,
+    /// Épisode : numéro dans la saison.
+    pub episode: u32,
+    /// Série ou saison : épisodes en tout et vus.
+    pub leaf_count: u32,
+    pub viewed_leaf_count: u32,
+    pub owned: bool,
+}
+
+/// Une œuvre, toutes copies réunies : `item` est la copie à lire par défaut (serveur maison,
+/// sinon la meilleure connexion), `copies` toutes les copies (elle comprise).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct VideoEntry {
+    pub item: VideoItem,
+    pub copies: Vec<VideoItem>,
+    /// Position la plus récente parmi les copies (celle de la dernière lecture).
+    pub resume_ms: u64,
+    /// Vue sur au moins une copie.
+    pub watched: bool,
+}

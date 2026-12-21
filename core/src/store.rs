@@ -3,7 +3,7 @@
 //! l'app — et secrets (jetons Plex, mots de passe Subsonic, clé d'API gregoarr) dans le
 //! stockage sécurisé fourni par l'app (Keychain iOS), via le rappel [`SecretStore`].
 
-use crate::model::Library;
+use crate::model::{Library, VideoLibrary};
 use crate::{listens, plex, subsonic};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::HashMap;
@@ -78,6 +78,8 @@ pub struct Config {
     pub plex_servers: Vec<plex::Server>,
     /// Bibliothèques musicales Plex de ces serveurs.
     pub plex_libraries: Vec<Library>,
+    /// Bibliothèques de films et de séries Plex de ces serveurs.
+    pub plex_video_libraries: Vec<VideoLibrary>,
     pub subsonic: Vec<subsonic::SubCfg>,
     /// Paroles de secours LRCLIB (désactivé par défaut).
     pub lrclib: bool,
