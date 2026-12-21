@@ -28,8 +28,15 @@
   // dans du HTML, y compris les champs censés être numériques : `video_get` rend le JSON tel quel.
   const int = (v) => { const n = Math.trunc(Number(v)); return Number.isFinite(n) ? n : 0; };
   let ST = null;
-  const on = () => !!ST?.active;
-  const hasServer = () => !!ST?.servers?.some((s) => s.available);
+  // Vidéo présente : un serveur gregoarr actif, ou un serveur Plex avec des films ou des séries.
+  const on = () => !!(ST?.active || ST?.mixed);
+  const hasServer = () => !!(ST?.mixed || ST?.servers?.some((s) => s.available));
+  // Identifiant d'un titre : sa référence complète (`g~source~id`, `p~serveur~id`) quand plusieurs
+  // serveurs sont réunis, sinon son numéro. Rust valide la référence ; ici elle est échappée.
+  const REF = /^[gp]~[A-Za-z0-9_-]{1,64}~\d{1,18}$/;
+  const rid = (it) => (REF.test(it?.ref || '') ? it.ref : int(it?.id));
+  const idOf = (s) => (REF.test(String(s)) ? String(s) : int(s));
+  const isPlex = (id) => String(id).startsWith('p~');
   const get = (endpoint, params) => invoke('video_get', {
     endpoint, params: Object.entries(params || {}).filter(([, v]) => v != null && v !== '').map(([k, v]) => [k, String(v)]),
   });
@@ -103,8 +110,8 @@
     // Repère : film en cours (« reste 1 h 12 »), série commencée (« 7 à voir »), coche si tout est vu.
     const mark = show ? (!seen(it) && int(it.state?.plays) > 0 && int(it.unwatchedCount) > 0 ? `${int(it.unwatchedCount)} à voir` : '') : leftText(it);
     const sub = [it.year || '', mark || show ? '' : techLine(it.media)].filter(Boolean).join(' · ');
-    const play = !show && it.available ? `<button class="card-play" data-act="v-play" data-type="movie" data-id="${int(it.id)}" title="${resumeMs(it) ? 'Reprendre' : 'Lire'}">${I.play}</button>` : '';
-    return `<div class="card v-card" data-go="${show ? 'show' : 'movie'}" data-id="${int(it.id)}">
+    const play = !show && it.available ? `<button class="card-play" data-act="v-play" data-type="movie" data-id="${rid(it)}" title="${resumeMs(it) ? 'Reprendre' : 'Lire'}">${I.play}</button>` : '';
+    return `<div class="card v-card" data-go="${show ? 'show' : 'movie'}" data-id="${rid(it)}">
       <div class="cover v-poster">${pic(it.poster)}<span class="ph">${I[show ? 'tv' : 'film']}</span>${play}</div>
       <div class="card-title" title="${esc(it.title)}">${esc(it.title)}</div>
       <div class="card-sub">${seenMark(it)}${esc(sub)}${mark ? `${sub ? ' · ' : ''}<span class="v-mark">${esc(mark)}</span>` : ''}</div></div>`;
@@ -115,7 +122,7 @@
     const left = leftText(it);
     const sub = (showTitle ? [it.show?.title, epCode(it)] : [dateFr(it.airDate), techLine(it.media)]).filter(Boolean).join(' · ');
     const subHtml = it.available ? `${esc(sub)}${left ? `${sub ? ' · ' : ''}<span class="v-mark">${esc(left)}</span>` : ''}` : 'Fichier indisponible';
-    return `<div class="v-ep${it.available ? '' : ' off'}"${it.available ? ` data-act="v-play" data-type="episode" data-id="${int(it.id)}" title="${resumeMs(it) ? 'Reprendre' : 'Lire'}"` : ' title="Fichier indisponible"'}>
+    return `<div class="v-ep${it.available ? '' : ' off'}"${it.available ? ` data-act="v-play" data-type="episode" data-id="${rid(it)}" title="${resumeMs(it) ? 'Reprendre' : 'Lire'}"` : ' title="Fichier indisponible"'}>
       <div class="v-thumb"><div class="v-still">${pic(it.still || it.backdrop)}<span class="ph">${I.tv}</span></div>${progBar(it)}</div>
       <div class="v-ep-main"><div class="v-ep-t">${!showTitle && it.episode != null ? `<span class="v-ep-n">${int(it.episode)}</span>` : ''}<span>${esc(title)}</span></div>
         <div class="v-ep-sub">${subHtml}</div>
@@ -171,17 +178,17 @@
       });
     },
     async movie(id) {
-      const it = await get(`movies/${+id}`);
+      const it = await get(`movies/${idOf(id)}`);
       const sub = [it.year || '', runtime(it)].filter(Boolean);
       return { html: detail(it, 'Film', sub, actions(it, '', it), details(it)), after: (root) => { tint(it, root); fitSummary(root); } };
     },
     async show(id) {
-      const it = await get(`shows/${+id}`);
+      const it = await get(`shows/${idOf(id)}`);
       // Épisodes spéciaux (saison 0) après les saisons.
       const seasons = [...(it.seasons || [])].sort((a, b) => (a.number === 0) - (b.number === 0) || a.number - b.number);
       const sub = [it.year || '', seasons.length ? plural(seasons.filter((s) => s.number > 0).length || seasons.length, 'saison') : ''].filter(Boolean);
       const next = nextEpisode(seasons);
-      const body = seasons.length ? `<div class="v-season" data-show="${int(it.id)}">${seasonBlock(it.id, seasons)}</div>` : emptyState('Aucun épisode');
+      const body = seasons.length ? `<div class="v-season" data-show="${rid(it)}">${seasonBlock(rid(it), seasons)}</div>` : emptyState('Aucun épisode');
       return {
         html: detail(it, it.kind === 'anime' ? 'Animé' : 'Série', sub, actions(next, next ? [epCode(next), next.title].filter(Boolean).join(' · ') : '', it), `${body}${details(it, seasons)}`),
         after: (root) => { root.querySelector('.v-detail').__seasons = seasons; tint(it, root); fitSummary(root); },
@@ -198,9 +205,9 @@
       if (best) {
         const show = best.type === 'show';
         html += `<div class="lib-top${ep.length ? '' : ' single'}"><section><div class="shelf-head"><h2>Meilleur résultat</h2></div>
-          <div class="lib-best card" data-go="${show ? 'show' : 'movie'}" data-id="${int(best.id)}">
+          <div class="lib-best card" data-go="${show ? 'show' : 'movie'}" data-id="${rid(best)}">
             <div class="cover v-poster">${pic(best.poster)}<span class="ph">${I[show ? 'tv' : 'film']}</span></div>
-            ${!show && best.available ? `<button class="card-play" data-act="v-play" data-type="movie" data-id="${int(best.id)}" title="Lire">${I.play}</button>` : ''}
+            ${!show && best.available ? `<button class="card-play" data-act="v-play" data-type="movie" data-id="${rid(best)}" title="Lire">${I.play}</button>` : ''}
             <div class="lib-best-t">${esc(best.title)}</div>
             <div class="card-sub"><span class="sr-kind">${show ? (best.kind === 'anime' ? 'Animé' : 'Série') : 'Film'}</span>${esc([best.year || '', show ? '' : techLine(best.media)].filter(Boolean).join(' · '))}</div></div></section>
           ${ep.length ? `<section><div class="shelf-head"><h2>Épisodes</h2></div>${rows(ep.slice(0, 4))}</section>` : ''}</div>`;
@@ -256,10 +263,10 @@
   // Boutons de la fiche : grand bouton de lecture (reprend là où on s'était arrêté), « Depuis le début ».
   // `of` : la fiche affichée (film ou série), pour le menu « … » ; `it` : ce qui se lit (film, épisode).
   function actions(it, label = '', of = null) {
-    const more = of ? `<button class="icon-btn v-more" data-act="v-more" data-type="${esc(of.type)}" data-id="${int(of.id)}" ${tip('Plus d’actions')}>${I.more}</button>` : '';
+    const more = of ? `<button class="icon-btn v-more" data-act="v-more" data-type="${esc(of.type)}" data-id="${rid(of)}" data-seen="${seen(of) ? 1 : 0}" ${tip('Plus d’actions')}>${I.more}</button>` : '';
     if (!it) return more ? `<div class="actions">${more}</div>` : '';
     if (!it.available) return `<div class="v-missing">Fichier indisponible</div>${more ? `<div class="actions">${more}</div>` : ''}`;
-    const attrs = `data-act="v-play" data-type="${esc(it.type)}" data-id="${int(it.id)}"`;
+    const attrs = `data-act="v-play" data-type="${esc(it.type)}" data-id="${rid(it)}"`;
     const pos = resumeMs(it), left = leftText(it);
     return `<div class="actions"><button class="btn-play-big" ${attrs} title="${pos ? `Reprendre à ${fmt(pos)}` : 'Lire'}">${I.play}</button>${pos ? `<button class="btn-pill" ${attrs} data-start="0">Depuis le début</button>` : ''}${more}</div>
       ${label || pos ? `<div class="v-next">${label ? `<div class="v-next-t" title="${esc(label)}">${esc(label)}</div>` : ''}${pos ? `${progBar(it)}<div class="v-next-s">Reprise à ${fmt(pos)}${left ? ` · ${esc(left)}` : ''}</div>` : ''}</div>` : ''}`;
@@ -269,6 +276,11 @@
   function fitSummary(root) {
     const p = $('.v-summary', root), b = $('.v-summary-more', root);
     if (p && b) b.hidden = p.scrollHeight <= p.clientHeight + 4;
+  }
+  // Vu / pas vu, enregistré sur le serveur du titre (Plex).
+  async function setSeen(id, watched) {
+    try { await invoke('video_watched', { r: String(id), watched }); homeHtml = ''; render(); }
+    catch (e) { toast(String(e)); }
   }
   async function copyLink(type, id) {
     try { await navigator.clipboard.writeText(await invoke('video_link', { kind: type, id })); toast('Lien copié'); }
@@ -289,6 +301,7 @@
       m.audio?.length && ['Audio', m.audio.map(langName).join(', ')],
       m.subtitles?.length && ['Sous-titres', m.subtitles.map(langName).join(', ')],
       dayFr(it.addedAt) && ['Ajouté', dayFr(it.addedAt)],
+      it.src?.name && ['Serveur', it.alts?.length > 1 ? `${it.src.name} · ${it.alts.length} copies` : it.src.name],
       seasons ? (seen(it) ? ['Lecture', 'Tout est vu'] : int(st.plays) > 0 && todo > 0 && ['Lecture', `${plural(todo, 'épisode')} à voir`])
         : (seen(it) ? ['Lecture', 'Vu'] : resumeMs(it) > 0 && ['Lecture', `En cours · ${leftText(it)}`]),
     ].filter(Boolean);
@@ -355,9 +368,10 @@
     const entry = H.stack[H.i];
     if (homeHtml) placeHome(root, homeHtml);
     try {
-      const [mv, sh] = await Promise.all([get('movies', { sort: 'added', limit: 40 }), get('shows', { sort: 'added', limit: 40 })]);
+      const [mv, sh, rs] = await Promise.all([get('movies', { sort: 'added', limit: 40 }), get('shows', { sort: 'added', limit: 40 }),
+        ST?.mixed ? get('movies', { sort: 'resume', limit: 20 }) : null]);
       const movies = mv.items || [], shows = sh.items || [];
-      const going = [...movies.filter((m) => m.available && resumeMs(m) > 0), ...shows.filter((s) => !seen(s) && int(s.state?.plays) > 0 && int(s.unwatchedCount) > 0)];
+      const going = [...(rs ? rs.items || [] : movies).filter((m) => m.available && resumeMs(m) > 0), ...shows.filter((s) => !seen(s) && int(s.state?.plays) > 0 && int(s.unwatchedCount) > 0)];
       homeHtml = shelf('Reprendre', going, posterCard) + shelf('Films récents', movies.slice(0, 20), posterCard) + shelf('Séries récentes', shows.slice(0, 20), posterCard);
       if (H.stack[H.i] === entry) placeHome(root, homeHtml);
     } catch { /* serveur vidéo injoignable : accueil de la musique seule */ }
@@ -388,10 +402,13 @@
     },
     'v-summary': (el) => { const open = el.previousElementSibling.classList.toggle('open'); el.textContent = open ? 'Moins' : 'Plus'; },
     'v-more': (el) => {
-      const r = el.getBoundingClientRect(), type = el.dataset.type, id = +el.dataset.id;
-      openMenu(r.left, r.bottom + 6, [{ label: 'Copier le lien', run: () => copyLink(type, id) }]);
+      const r = el.getBoundingClientRect(), type = el.dataset.type, id = idOf(el.dataset.id), was = el.dataset.seen === '1';
+      const all = type === 'show' ? 'tout ' : '';
+      openMenu(r.left, r.bottom + 6, isPlex(id)
+        ? [{ label: was ? `Marquer ${all}comme non vu` : `Marquer ${all}comme vu`, run: () => setSeen(id, !was) }]
+        : [{ label: 'Copier le lien', run: () => copyLink(type, id) }]);
     },
-    'v-play': (el) => play({ type: el.dataset.type, id: +el.dataset.id, startMs: el.dataset.start != null ? +el.dataset.start : null }),
+    'v-play': (el) => play({ type: el.dataset.type, id: idOf(el.dataset.id), startMs: el.dataset.start != null ? +el.dataset.start : null }),
   });
 
   /* ───────────────────────── Lecture (mpv) ───────────────────────── */
@@ -497,7 +514,7 @@
     bq('.v-s').textContent = q('.v-s').textContent;
     bq('.v-next').hidden = !SES.info.next;
     bq('.pb-cover').innerHTML = `${pic(it.poster)}<span class="ph">${I[ep ? 'tv' : 'film']}</span>`;
-    const disc = bq('.pb-disc'), id = ep ? int(it.show?.id) : int(it.id);
+    const disc = bq('.pb-disc'), id = ep ? rid(it.show) : rid(it);
     if (id) { disc.dataset.go = ep ? 'show' : 'movie'; disc.dataset.id = id; } else { delete disc.dataset.go; delete disc.dataset.id; }
   }
 
@@ -539,7 +556,7 @@
     }
     q('.pb-cover').innerHTML = `${pic(it.poster)}<span class="ph">${I[ep ? 'tv' : 'film']}</span>`;
     // La vignette ouvre la fiche du film ou de la série.
-    const disc = q('.pb-disc'), id = ep ? int(it.show?.id) : int(it.id);
+    const disc = q('.pb-disc'), id = ep ? rid(it.show) : rid(it);
     if (id) { disc.dataset.go = ep ? 'show' : 'movie'; disc.dataset.id = id; } else { delete disc.dataset.go; delete disc.dataset.id; }
   }
 
@@ -805,7 +822,7 @@
 
   Object.assign(ACTIONS, {
     'v-ctl': (el) => { if (SES) ctl(el.dataset.cmd, el.dataset.value != null ? +el.dataset.value : undefined); },
-    'v-next': () => { const n = SES?.info?.next; if (n) play({ type: 'episode', id: n.id, startMs: 0 }); },
+    'v-next': () => { const n = SES?.info?.next; if (n) play({ type: 'episode', id: rid(n), startMs: 0 }); },
     'v-menu': (el) => {
       if (!SES) return;
       const kind = el.dataset.m, r = el.getBoundingClientRect();
@@ -857,6 +874,24 @@
   const swBtn = (k, on, label) => `<button class="sw" role="switch" aria-checked="${!!on}" data-vset="${k}" aria-label="${esc(label)}"><i></i></button>`;
   const setRow = (title, hint, control, cls = '') => `<div class="set-row${cls}"><div class="set-lbl"><div class="set-t">${esc(title)}</div>${hint ? `<p>${hint}</p>` : ''}</div><div class="set-ctl">${control}</div></div>`;
   const field = (k, ph, value, cls) => `<input class="field set-field ${cls}" data-vset="${k}" placeholder="${esc(ph)}" spellcheck="false" autocomplete="off" value="${esc(value || '')}">`;
+  // Vidéo des serveurs Plex. Les serveurs d'amis ne reçoivent aucun appel tant que l'option est coupée.
+  function plexRows() {
+    const p = ST?.plex;
+    if (!p?.account) return '';
+    const names = (list) => list.map((x) => esc(x.name)).join(', ');
+    const home = (p.servers || []).filter((x) => x.home && (x.movies || x.shows)), friends = (p.servers || []).filter((x) => !x.home);
+    const err = (p.servers || []).find((x) => x.home)?.error;
+    const homeHint = !p.on ? 'Les films et séries de votre serveur Plex ne sont pas montrés.'
+      : home.length ? `Bibliothèques de ${names(home)}. La reprise et l’état « vu » sont enregistrés dans Plex.`
+        : err ? `Serveur Plex injoignable : ${esc(err)}` : 'Votre serveur Plex n’a ni film ni série.';
+    const friendsHint = !p.canShare ? 'Demande une connexion avec un compte Plex.'
+      : !p.friends ? 'Coupé : Larsen ne contacte aucun serveur d’ami pour la vidéo.'
+        : friends.length ? `Bibliothèques de ${names(friends)}. Votre reprise et l’état « vu » y sont enregistrés pour votre compte ; rien d’autre n’y est écrit.`
+          : 'Aucun serveur partagé avec votre compte n’a de film ni de série.';
+    return `<h3 class="set-group">Plex</h3>
+      ${setRow('Films et séries de Plex', homeHint, swBtn('plex', p.on, 'Films et séries de Plex'))}
+      ${p.on ? setRow('Films et séries partagés par des amis', friendsHint, swBtn('friends', p.friends && p.canShare, 'Films et séries partagés par des amis')) : ''}`;
+  }
   function settingsBody() {
     const s = ST?.settings || {}, m = ST?.mpv || {};
     const servers = (ST?.servers || []).filter((x) => x.available);
@@ -866,6 +901,7 @@
     return `${servers.length > 1 ? setRow('Serveur vidéo', 'Source gregoarr dont viennent les films et les séries.',
         `<div class="seg set-seg">${servers.map((x) => `<button class="${x.source === ST.active || (!ST.active && x.source === s.source) ? 'on' : ''}" data-vset="source" data-v="${esc(x.source)}">${esc(x.name)}</button>`).join('')}</div>`) : ''}
       ${setRow('Films et séries', 'Entrées « Films » et « Séries » du rail.', swBtn('off', !s.off, 'Films et séries'))}
+      ${plexRows()}
       <h3 class="set-group">Lecteur</h3>
       ${setRow('mpv', `La vidéo est lue par mpv${EMBED ? ', dans la fenêtre de Larsen' : ', dans sa propre fenêtre'}.${m.found ? '' : ` ${install}`}`,
         `<span class="vid-state"><span class="set-dot ${m.found ? 'local' : 'off'}"></span>${m.found ? `Trouvé${m.version ? ` · ${esc(m.version)}` : ''}` : 'Introuvable'}</span>`)}
@@ -877,7 +913,8 @@
       ${subForm()}`;
   }
   // Section entière des Réglages ; vide sans serveur vidéo (rien ne change alors dans l'application).
-  const settingsSection = () => (hasServer() ? `<section class="set-sec" id="set-video" aria-labelledby="h-video"><h2 id="h-video">Vidéo</h2><div id="vidSet">${settingsBody()}</div></section>` : '');
+  const hasSettings = () => hasServer() || !!ST?.plex?.account;
+  const settingsSection = () => (hasSettings() ? `<section class="set-sec" id="set-video" aria-labelledby="h-video"><h2 id="h-video">Vidéo</h2><div id="vidSet">${settingsBody()}</div></section>` : '');
   async function setVideo(patch, done = '') {
     try {
       ST = await invoke('video_set', { patch });
@@ -894,6 +931,11 @@
     e.stopPropagation();
     const k = b.dataset.vset;
     if (k === 'off') setVideo({ off: b.getAttribute('aria-checked') === 'true' });
+    else if (k === 'plex' || k === 'friends') {
+      if (k === 'friends' && !ST?.plex?.canShare) return;
+      hasAnime = null; homeHtml = ''; FOUND.clear();
+      setVideo({ [k]: b.getAttribute('aria-checked') !== 'true' });
+    }
     else if (k === 'passthrough') setVideo({ passthrough: b.getAttribute('aria-checked') !== 'true' });
     else if (k === 'source') { hasAnime = null; setVideo({ source: b.dataset.v }); }
   }, true);
@@ -927,7 +969,7 @@
   }
 
   window.OndeVideo = {
-    ready: () => first, refresh, active: on, hasServer, isView: (name) => VIEW_NAMES.has(name), onRender, sourceRow,
+    ready: () => first, refresh, active: on, hasServer, hasSettings, isView: (name) => VIEW_NAMES.has(name), onRender, sourceRow,
     play, key, media, playing: () => !!SES, settingsSection, searchHtml,
   };
 })();

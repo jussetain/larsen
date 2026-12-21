@@ -646,7 +646,7 @@
     return `<div class="page set-page">
       <nav class="set-nav" aria-label="Sections des réglages">
         <h1 class="page-title">Réglages</h1>
-        ${SECTIONS.filter(([id]) => id !== 'video' || window.OndeVideo?.hasServer()).map(([id, l, ic]) => `<button data-sec="${id}">${I[ic]}<span>${l}</span></button>`).join('')}
+        ${SECTIONS.filter(([id]) => id !== 'video' || window.OndeVideo?.hasSettings()).map(([id, l, ic]) => `<button data-sec="${id}">${I[ic]}<span>${l}</span></button>`).join('')}
       </nav>
       <div class="set-body">
 

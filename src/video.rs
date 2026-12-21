@@ -16,7 +16,7 @@
 //! `{ type: "state" | "tracks" | "chapters" | "loaded" | "error" | "ended" | "closed", … }`.
 //! mpv est tué à la sortie de Larsen ([`shutdown`]) : aucun processus orphelin.
 
-use crate::{subsonic, App};
+use crate::{subsonic, vlib, App};
 use larsen_video::api::{self, ApiError, Client, Item, Playback};
 use larsen_video::mpv::process::{self, Options, Surface};
 use larsen_video::player::{command_from_json, Command, Event, MpvIpc, PlayerChapter, PlayerState, PlayerTrack, SubSpec, SubStyle, VideoPlayer};
@@ -28,6 +28,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::mpsc::UnboundedReceiver;
+
+mod mix;
 
 /// Type de serveur annoncé par le ping Subsonic de gregoarr.
 const SERVER_TYPE: &str = "gregoarr";
@@ -72,6 +74,8 @@ struct Live {
     state: PlayerState,
     tracks: Vec<PlayerTrack>,
     chapters: Vec<PlayerChapter>,
+    /// Titre lu depuis un serveur Plex : de quoi lui signaler la position.
+    plex: Option<mix::PlexLive>,
 }
 
 pub struct Video {
@@ -87,6 +91,9 @@ pub struct Video {
     live: Mutex<Option<Live>>,
     /// Version de mpv déjà lue : (chemin, version).
     mpv_version: Mutex<Option<(PathBuf, String)>>,
+    /// Serveurs Plex qui servent de la vidéo, et le catalogue commun (voir `mix`).
+    plex: Mutex<mix::PlexCache>,
+    catalog: futures::lock::Mutex<Option<mix::Catalog>>,
 }
 
 impl Video {
@@ -100,6 +107,8 @@ impl Video {
             player: Default::default(),
             live: Default::default(),
             mpv_version: Default::default(),
+            plex: Default::default(),
+            catalog: Default::default(),
         }
     }
 
@@ -365,7 +374,12 @@ async fn pump(handle: AppHandle, player: Arc<MpvIpc>, mut rx: UnboundedReceiver<
             match live.as_mut() {
                 Some(l) => {
                     match &ev {
-                        Event::State(s) => l.state = s.clone(),
+                        Event::State(s) => {
+                            l.state = s.clone();
+                            if let Some((machine, path)) = l.plex.as_mut().and_then(|p| p.tick(s)) {
+                                mix::report(&handle, machine, path);
+                            }
+                        }
                         Event::Tracks(t) => l.tracks = t.clone(),
                         Event::Chapters(c) => l.chapters = c.clone(),
                         _ => {}
@@ -405,10 +419,20 @@ async fn pump(handle: AppHandle, player: Arc<MpvIpc>, mut rx: UnboundedReceiver<
 
 /// Fin de séance : la page est prévenue, puis mpv est fermé (sa fenêtre ne reste pas ouverte au repos).
 async fn finish(handle: &AppHandle, player: &MpvIpc, reason: &str, error: Option<String>) {
-    *handle.state::<Video>().live.lock().unwrap() = None;
+    let old = handle.state::<Video>().live.lock().unwrap().take();
+    plex_end(handle, old, reason == "eof");
     if reason != "closed" {
         emit(handle, json!({ "type": "ended", "reason": reason, "error": error.map(|e| player.scrub(&e)) }));
         let _ = player.send(Command::Stop).await;
+    }
+}
+
+/// Lecture Plex qui s'arrête : sa dernière position part vers le serveur.
+fn plex_end(handle: &AppHandle, live: Option<Live>, eof: bool) {
+    if let Some(l) = live {
+        if let Some(p) = l.plex {
+            mix::end(handle, p, l.session.position_ms(), eof, l.session.kind == "episode");
+        }
     }
 }
 
@@ -416,11 +440,15 @@ async fn finish(handle: &AppHandle, player: &MpvIpc, reason: &str, error: Option
 async fn reload(handle: &AppHandle, player: &MpvIpc, position_ms: u64) -> Result<(), String> {
     let app = handle.state::<App>();
     let v = handle.state::<Video>();
-    let (kind, id, source, title) = {
+    let (kind, id, source, title, plex) = {
         let live = v.live.lock().unwrap();
         let l = live.as_ref().ok_or(NO_SESSION)?;
-        (l.session.kind.clone(), l.session.id, l.source.clone(), l.title.clone())
+        (l.session.kind.clone(), l.session.id, l.source.clone(), l.title.clone(), l.plex.clone())
     };
+    if let Some(p) = plex {
+        let pre = mix::prepare(&app, &p.machine, p.rk, &kind).await?;
+        return player.send(Command::Load { url: pre.url, title, start_ms: position_ms, subs: pre.subs }).await;
+    }
     let c = client_of(&app, &v, &source).await?;
     let pb = c.playback(&kind, id).await.map_err(String::from)?;
     let url = pb.stream.as_ref().filter(|_| pb.method == "direct").map(|s| s.url.clone()).ok_or(IMPOSSIBLE)?;
@@ -432,10 +460,19 @@ async fn reload(handle: &AppHandle, player: &MpvIpc, position_ms: u64) -> Result
 async fn status(app: &App, v: &Video, refresh: bool) -> Value {
     let list = servers(app, v, refresh).await;
     let cfg = app.snapshot().video;
+    if refresh {
+        mix::forget(v).await;
+    }
+    let plex = mix::plex_sources(app, v, refresh).await;
+    let mixed = !cfg.off && mix::mixed(&plex);
     // mpv n'est cherché (et interrogé) que si un serveur vidéo existe.
-    let mpv = if list.iter().any(|d| d.available) { mpv_info(app, v).await } else { Value::Null };
+    let mpv = if mixed || list.iter().any(|d| d.available) { mpv_info(app, v).await } else { Value::Null };
     json!({
         "servers": list,
+        "plex": mix::status(app, &plex),
+        // Vrai quand un serveur Plex sert de la vidéo : les titres portent alors une référence
+        // complète (`ref`) et viennent de toutes les sources, rapprochées.
+        "mixed": mixed,
         "active": active(app, &list),
         "off": cfg.off,
         "settings": cfg,
@@ -455,22 +492,47 @@ pub async fn video_status(refresh: Option<bool>, app: State<'_, App>, v: State<'
 /// Rend la réponse du serveur, URL d'images (poster, backdrop, still) rendues absolues.
 #[tauri::command]
 pub async fn video_get(endpoint: String, params: Option<Vec<(String, String)>>, app: State<'_, App>, v: State<'_, Video>) -> Result<Value, String> {
-    if !api::allowed_get(&endpoint) {
-        return Err(format!("Appel vidéo non pris en charge : {endpoint}"));
-    }
     let params = params.unwrap_or_default();
     if let Some((k, _)) = params.iter().find(|(k, _)| !api::allowed_param(k)) {
         return Err(format!("Paramètre non pris en charge : {k}"));
+    }
+    // Vidéo Plex présente : la réponse vient du catalogue commun (références validées là-bas).
+    let plex = mix::plex_sources(&app, &v, false).await;
+    if !app.snapshot().video.off && mix::mixed(&plex) {
+        return mix::get(&app, &v, &plex, &endpoint, &params).await;
+    }
+    if !api::allowed_get(&endpoint) {
+        return Err(format!("Appel vidéo non pris en charge : {endpoint}"));
     }
     let (_, c) = active_client(&app, &v).await?;
     c.get_value(&endpoint, &params).await.map_err(String::from)
 }
 
+/// Marque un titre vu ou pas vu sur son serveur (Plex ; gregoarr quand il saura le faire).
+#[tauri::command]
+pub async fn video_watched(r: String, watched: bool, app: State<'_, App>, v: State<'_, Video>) -> Result<(), String> {
+    mix::set_watched(&app, &v, &r, watched).await
+}
+
+/// Identifiant donné par la page : un nombre (serveur gregoarr actif) ou une référence complète.
+fn ref_of(id: &Value) -> Option<vlib::Ref> {
+    match id {
+        Value::String(s) => vlib::Ref::parse(s),
+        Value::Number(n) => vlib::Ref::parse(&n.as_i64()?.to_string()),
+        _ => None,
+    }
+}
+
 /// Lien `larsen://open` vers un film, une série ou un épisode du serveur vidéo actif, à copier.
 #[tauri::command]
-pub async fn video_link(kind: String, id: i64, app: State<'_, App>, v: State<'_, Video>) -> Result<String, String> {
+pub async fn video_link(kind: String, id: Value, app: State<'_, App>, v: State<'_, Video>) -> Result<String, String> {
     let list = servers(&app, &v, false).await;
-    let source = active(&app, &list).ok_or("Aucun serveur vidéo.")?;
+    let (source, id) = match ref_of(&id) {
+        Some(vlib::Ref::Greg { source, id }) if source.is_empty() => (active(&app, &list).ok_or("Aucun serveur vidéo.")?, id),
+        Some(vlib::Ref::Greg { source, id }) => (source, id),
+        Some(vlib::Ref::Plex { .. }) => return Err("Pas de lien pour un titre de Plex.".into()),
+        None => return Err("Lien impossible pour cet élément.".into()),
+    };
     let cfg = app.snapshot().sources.into_iter().find(|s| s.id == source).ok_or("Source introuvable.")?;
     crate::open::build("open", &cfg.url, &kind, &id.to_string(), &cfg.sid).ok_or_else(|| "Lien impossible pour cet élément.".to_string())
 }
@@ -491,7 +553,8 @@ pub struct PlayArgs {
     /// "movie" | "episode"
     #[serde(rename = "type")]
     kind: String,
-    id: i64,
+    /// Nombre (serveur gregoarr actif) ou référence complète (`g~…`, `p~…`).
+    id: Value,
     /// Position de départ ; absente : celle que le serveur propose (`resume`). Un nombre à
     /// virgule est accepté (la page calcule des positions) : il est arrondi.
     start_ms: Option<f64>,
@@ -501,43 +564,80 @@ pub struct PlayArgs {
 /// `resume`, `next`, `method`, `reasons` (et le titre affiché) : jamais l'URL de flux.
 #[tauri::command]
 pub async fn video_play(args: PlayArgs, handle: AppHandle, app: State<'_, App>, v: State<'_, Video>) -> Result<Value, String> {
-    if !matches!(args.kind.as_str(), "movie" | "episode") || args.id <= 0 {
-        return Err("Titre vidéo invalide.".into());
-    }
+    let target = ref_of(&args.id).filter(|_| matches!(args.kind.as_str(), "movie" | "episode")).ok_or("Titre vidéo invalide.")?;
     let _gate = v.gate.lock().await;
-    let (source, c) = active_client(&app, &v).await?;
+    let asked = args.start_ms.filter(|s| s.is_finite()).map(|s| s.max(0.0).round() as u64);
+    let (wanted_source, id) = match target {
+        vlib::Ref::Plex { machine, rk } => return play_plex(&handle, &app, &v, &args.kind, &machine, rk, asked).await,
+        vlib::Ref::Greg { source, id } => (source, id),
+    };
+    let (source, c) = match wanted_source.as_str() {
+        "" => active_client(&app, &v).await?,
+        s => (s.to_string(), client_of(&app, &v, s).await?),
+    };
     let exe = process::find(&app.snapshot().video.mpv_path).ok_or(MPV_MISSING)?;
-    let item_path = format!("{}/{}", if args.kind == "movie" { "movies" } else { "episodes" }, args.id);
-    let (pb, item) = futures::join!(c.playback(&args.kind, args.id), c.get_value(&item_path, &[]));
+    let item_path = format!("{}/{}", if args.kind == "movie" { "movies" } else { "episodes" }, id);
+    let (pb, item) = futures::join!(c.playback(&args.kind, id), c.get_value(&item_path, &[]));
     let pb = pb.map_err(String::from)?;
     let url = match pb.stream.as_ref().filter(|_| pb.method == "direct") {
         Some(s) => s.url.clone(),
         None if pb.reasons.is_empty() => return Err(IMPOSSIBLE.into()),
         None => return Err(format!("{IMPOSSIBLE} ({})", pb.reasons.join(", "))),
     };
-    let item = item.unwrap_or(Value::Null);
+    let mut item = item.unwrap_or(Value::Null);
+    let mut next = serde_json::to_value(&pb.next).unwrap_or(Value::Null);
+    // Source nommée : les titres rendus gardent leur référence complète.
+    if !wanted_source.is_empty() {
+        mix::decorate(&mut item, &source, "");
+        mix::decorate(&mut next, &source, "");
+    }
     let title = serde_json::from_value::<Item>(item.clone()).map(|i| i.display_title()).ok().filter(|t| !t.is_empty()).unwrap_or_else(|| "Vidéo".into());
-    let start_ms = match args.start_ms.filter(|s| s.is_finite()) {
-        Some(s) => s.max(0.0).round() as u64,
-        None => pb.resume.position_ms.max(0) as u64,
-    };
-    let start_ms = bound_start(start_ms, pb.media.duration_ms);
+    let start_ms = bound_start(asked.unwrap_or(pb.resume.position_ms.max(0) as u64), pb.media.duration_ms);
     let info = json!({
-        "type": args.kind, "id": args.id, "title": title, "item": item,
-        "method": pb.method, "reasons": pb.reasons, "media": pb.media, "resume": pb.resume, "next": pb.next,
+        "type": args.kind, "id": id, "ref": item["ref"], "title": title, "item": item,
+        "method": pb.method, "reasons": pb.reasons, "media": pb.media, "resume": pb.resume, "next": next,
     });
 
     let player = ensure_player(&handle, &app, &v, exe).await?;
     *v.live.lock().unwrap() = Some(Live {
-        session: Session::new(&args.kind, args.id, start_ms),
+        session: Session::new(&args.kind, id, start_ms),
         source,
         title: title.clone(),
         info: info.clone(),
         state: player.state(),
         tracks: Vec::new(),
         chapters: Vec::new(),
+        plex: None,
     });
-    if let Err(e) = player.send(Command::Load { url, title, start_ms, subs: subs_of(&pb) }).await {
+    start(&v, &player, Command::Load { url, title, start_ms, subs: subs_of(&pb) }).await?;
+    Ok(info)
+}
+
+/// Lecture d'un film ou d'un épisode d'un serveur Plex : le fichier d'origine, lu par mpv.
+async fn play_plex(handle: &AppHandle, app: &App, v: &Video, kind: &str, machine: &str, rk: i64, asked: Option<u64>) -> Result<Value, String> {
+    let exe = process::find(&app.snapshot().video.mpv_path).ok_or(MPV_MISSING)?;
+    let pre = mix::prepare(app, machine, rk, kind).await?;
+    let start_ms = bound_start(asked.unwrap_or(pre.resume_ms.max(0) as u64), pre.duration_ms);
+    let player = ensure_player(handle, app, v, exe).await?;
+    // Une lecture Plex en cours laisse sa position avant d'être remplacée.
+    let old = v.live.lock().unwrap().replace(Live {
+        session: Session::new(kind, rk, start_ms),
+        source: String::new(),
+        title: pre.title.clone(),
+        info: pre.info.clone(),
+        state: player.state(),
+        tracks: Vec::new(),
+        chapters: Vec::new(),
+        plex: Some(pre.live),
+    });
+    plex_end(handle, old, false);
+    start(v, &player, Command::Load { url: pre.url, title: pre.title, start_ms, subs: pre.subs }).await?;
+    Ok(pre.info)
+}
+
+/// Charge le titre dans mpv ; en cas de refus, la séance est retirée.
+async fn start(v: &Video, player: &Arc<MpvIpc>, load: Command) -> Result<(), String> {
+    if let Err(e) = player.send(load).await {
         *v.live.lock().unwrap() = None;
         // mpv n'a pas pris la vidéo. S'il lisait encore la précédente, elle n'a plus de séance
         // (ni suivi, ni barre) : le lecteur est fermé plutôt que laissé sans suivi. La page
@@ -547,17 +647,18 @@ pub async fn video_play(args: PlayArgs, handle: AppHandle, app: State<'_, App>, 
         }
         return Err(format!("mpv : {}", player.scrub(&e)));
     }
-    Ok(info)
+    Ok(())
 }
 
 /// Commande du lecteur : `{ cmd: "toggle" | "pause" | "seek-to" | "seek-by" | "audio" | "subtitle"
 /// | "volume" | "mute" | "chapter" | "fullscreen" | "stop", value? }` (positions en millisecondes).
 #[tauri::command]
-pub async fn video_ctl(cmd: Value, v: State<'_, Video>) -> Result<(), String> {
+pub async fn video_ctl(cmd: Value, handle: AppHandle, v: State<'_, Video>) -> Result<(), String> {
     let player = v.current().ok_or(NO_SESSION)?;
     let c = command_from_json(&cmd, &player.state())?;
     if c == Command::Stop {
-        *v.live.lock().unwrap() = None;
+        let old = v.live.lock().unwrap().take();
+        plex_end(&handle, old, false);
     }
     player.send(c).await.map_err(|e| player.scrub(&e))
 }
@@ -601,6 +702,12 @@ pub async fn video_set(patch: Value, app: State<'_, App>, v: State<'_, Video>) -
         if let Some(b) = patch["off"].as_bool() {
             cfg.off = b;
         }
+        if let Some(b) = patch["plex"].as_bool() {
+            cfg.plex_off = !b;
+        }
+        if let Some(b) = patch["friends"].as_bool() {
+            cfg.friends = b;
+        }
         if let Some(p) = mpv_path {
             cfg.mpv_path = p;
         }
@@ -637,6 +744,9 @@ pub async fn video_set(patch: Value, app: State<'_, App>, v: State<'_, Video>) -
             }
         }
     })?;
+    if ["off", "plex", "friends", "source"].iter().any(|k| !patch[*k].is_null()) {
+        mix::forget(&v).await;
+    }
     // Lecture en cours : le nouveau style s'applique tout de suite.
     if patch["sub"].is_object() {
         if let Some(p) = v.current() {

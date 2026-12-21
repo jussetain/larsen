@@ -37,6 +37,11 @@ pub struct VideoCfg {
     pub source: String,
     /// Films et séries masqués.
     pub off: bool,
+    /// Films et séries du serveur Plex masqués (ceux de gregoarr restent).
+    pub plex_off: bool,
+    /// Films et séries des serveurs Plex partagés par des amis. Coupé par défaut : aucun appel
+    /// vers ces serveurs pour la vidéo tant que l'utilisateur ne l'a pas demandé.
+    pub friends: bool,
     /// Chemin de mpv ; vide : `mpv` du PATH.
     pub mpv_path: String,
     /// Passthrough audio (S/PDIF, HDMI) : le son part tel quel vers l'ampli.

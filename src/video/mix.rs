@@ -1,0 +1,507 @@
+//! Bibliothèque vidéo commune : gregoarr et les serveurs Plex (maison, et amis sur demande).
+//!
+//! Dès qu'un serveur Plex a des films ou des séries, `video_get` ne relaie plus le serveur
+//! gregoarr tel quel : il répond depuis un catalogue chargé ici (toutes les sources, rapprochées
+//! par `vlib::merge`), trié et paginé de ce côté. Sans vidéo Plex, rien ne change.
+//!
+//! Les serveurs d'amis ne reçoivent AUCUN appel tant que l'option « Films et séries partagés par
+//! des amis » est coupée. Quand elle est active : lecture des bibliothèques, lecture du fichier,
+//! et l'état de lecture du compte de l'utilisateur sur ce serveur (reprise, vu). Rien d'autre.
+
+use super::*;
+use crate::plex::ServerInfo;
+use crate::{multi, plex, pvideo, vlib};
+use reqwest::Method;
+use vlib::Ref;
+
+/// Durée de validité du catalogue commun.
+const CATALOG_TTL: Duration = Duration::from_secs(600);
+/// Écart entre deux signalements de position à Plex.
+const TIMELINE_EVERY: Duration = Duration::from_secs(10);
+/// Pages demandées à gregoarr pour charger une liste entière.
+const GREG_PAGE: usize = 200;
+const GREG_MAX_PAGES: usize = 200;
+
+/// Serveur Plex qui sert de la vidéo.
+#[derive(Clone)]
+pub(super) struct PlexSrc {
+    pub info: ServerInfo,
+    pub home: bool,
+    pub sections: Vec<pvideo::Section>,
+    pub error: String,
+}
+
+#[derive(Default)]
+pub(super) struct PlexCache {
+    key: String,
+    at: Option<Instant>,
+    list: Vec<PlexSrc>,
+}
+
+pub(super) struct Catalog {
+    key: String,
+    at: Instant,
+    movies: Vec<Value>,
+    shows: Vec<Value>,
+}
+
+/// Lecture en cours d'un fichier Plex : de quoi signaler la position.
+#[derive(Clone)]
+pub(super) struct PlexLive {
+    pub machine: String,
+    pub rk: i64,
+    pub duration_ms: i64,
+    last: Option<Instant>,
+    paused: bool,
+}
+
+/// Ce que `video_play` charge dans mpv pour un titre Plex.
+pub(super) struct Prepared {
+    pub url: String,
+    pub title: String,
+    pub resume_ms: i64,
+    pub duration_ms: i64,
+    pub subs: Vec<SubSpec>,
+    pub info: Value,
+    pub live: PlexLive,
+}
+
+/// (vidéo Plex du serveur maison, vidéo des serveurs d'amis) : ce que les réglages demandent.
+fn wanted(app: &App) -> (bool, bool) {
+    let c = app.snapshot();
+    let home = !c.video.off && !c.video.plex_off && c.server.is_some();
+    (home, home && c.video.friends && c.user_token.is_some())
+}
+
+async fn sections_of(app: &App, info: &ServerInfo) -> Result<Vec<pvideo::Section>, String> {
+    let v = multi::send_on(app, &info.machine_id, Method::GET, "/library/sections").await?;
+    Ok(pvideo::sections(&v))
+}
+
+/// Serveurs Plex à interroger, avec leurs bibliothèques de films et de séries.
+pub(super) async fn plex_sources(app: &App, v: &Video, refresh: bool) -> Vec<PlexSrc> {
+    let (home_on, friends_on) = wanted(app);
+    let c = app.snapshot();
+    let Some(home) = c.server.clone().filter(|_| home_on) else {
+        *v.plex.lock().unwrap() = PlexCache::default();
+        return Vec::new();
+    };
+    let key = format!("{}|{friends_on}", home.machine_id);
+    {
+        let cache = v.plex.lock().unwrap();
+        if !refresh && cache.key == key && cache.at.is_some_and(|t| t.elapsed() < DETECT_TTL) {
+            return cache.list.clone();
+        }
+    }
+    let mut list = Vec::new();
+    let mut src = PlexSrc { info: home.clone(), home: true, sections: Vec::new(), error: String::new() };
+    match sections_of(app, &home).await {
+        Ok(s) => src.sections = s,
+        Err(e) => src.error = e,
+    }
+    list.push(src);
+    if friends_on {
+        let tok = c.user_token.clone().unwrap_or_default();
+        match plex::resources(&app.http, &c.client_id, &tok).await {
+            Ok(res) => {
+                let jobs = res.iter().filter(|r| r.client_identifier != home.machine_id).map(|r| async move {
+                    let info = multi::resolve(app, &r.client_identifier).await.ok()?;
+                    let sections = sections_of(app, &info).await.ok()?;
+                    (!sections.is_empty()).then_some(PlexSrc { info, home: false, sections, error: String::new() })
+                });
+                list.extend(futures::future::join_all(jobs).await.into_iter().flatten());
+            }
+            Err(e) => list[0].error = e,
+        }
+    }
+    // Un essai raté ne chasse pas des serveurs qui répondaient : ils restent jusqu'au prochain.
+    let mut cache = v.plex.lock().unwrap();
+    if list.iter().all(|s| s.sections.is_empty()) && cache.key == key && !cache.list.is_empty() && !list[0].error.is_empty() {
+        cache.at = Some(Instant::now());
+        return cache.list.clone();
+    }
+    *cache = PlexCache { key, at: Some(Instant::now()), list: list.clone() };
+    list
+}
+
+/// Vrai quand au moins un serveur Plex sert de la vidéo : le catalogue commun prend le relais.
+pub(super) fn mixed(srcs: &[PlexSrc]) -> bool {
+    srcs.iter().any(|s| !s.sections.is_empty())
+}
+
+/// Ce que `video_status` dit de la vidéo Plex (pour les Réglages).
+pub(super) fn status(app: &App, srcs: &[PlexSrc]) -> Value {
+    let c = app.snapshot();
+    let count = |s: &PlexSrc, k: &str| s.sections.iter().filter(|x| x.kind == k).count();
+    let servers: Vec<Value> = srcs.iter().map(|s| json!({ "id": s.info.machine_id, "name": s.info.name, "home": s.home, "movies": count(s, "movie"), "shows": count(s, "show"), "error": s.error })).collect();
+    json!({ "account": c.server.is_some(), "on": !c.video.plex_off, "friends": c.video.friends, "canShare": c.user_token.is_some(), "servers": servers })
+}
+
+/// Oublie ce qui est en mémoire (réglages changés, sources changées).
+pub(super) async fn forget(v: &Video) {
+    *v.plex.lock().unwrap() = PlexCache::default();
+    *v.catalog.lock().await = None;
+}
+
+/* ───────────────────────── gregoarr dans le catalogue ───────────────────────── */
+
+fn greg_src(source: &str, name: &str) -> Value {
+    json!({ "kind": "gregoarr", "id": source, "name": name, "home": true, "conn": "manual" })
+}
+
+/// Ajoute `ref` et `src` à tout titre d'une réponse de gregoarr (listes, saisons, `show`, `next`).
+pub(super) fn decorate(v: &mut Value, source: &str, name: &str) {
+    match v {
+        Value::Array(a) => a.iter_mut().for_each(|x| decorate(x, source, name)),
+        Value::Object(m) => {
+            let id = m.get("id").and_then(Value::as_i64).filter(|n| *n > 0);
+            let typed = matches!(m.get("type").and_then(Value::as_str), Some("movie" | "show" | "episode"));
+            if let Some(id) = id.filter(|_| typed) {
+                m.insert("ref".into(), json!(vlib::greg_ref(source, id)));
+                m.insert("src".into(), greg_src(source, name));
+            }
+            for (k, x) in m.iter_mut() {
+                // `show` d'un épisode : `{ id, title }`, sans type.
+                if k == "show" {
+                    if let Some(id) = x["id"].as_i64().filter(|n| *n > 0) {
+                        x["ref"] = json!(vlib::greg_ref(source, id));
+                    }
+                }
+                decorate(x, source, name);
+            }
+        }
+        _ => {}
+    }
+}
+
+async fn greg_all(c: &Client, list: &str, source: &str, name: &str) -> Result<Vec<Value>, String> {
+    let mut out: Vec<Value> = Vec::new();
+    for _ in 0..GREG_MAX_PAGES {
+        let params = [("sort".to_string(), "added".to_string()), ("limit".to_string(), GREG_PAGE.to_string()), ("offset".to_string(), out.len().to_string())];
+        let mut r = c.get_value(list, &params).await.map_err(String::from)?;
+        let total = r["total"].as_u64().unwrap_or(0) as usize;
+        let Some(items) = r["items"].as_array_mut().map(std::mem::take).filter(|a| !a.is_empty()) else { break };
+        out.extend(items);
+        if out.len() >= total {
+            break;
+        }
+    }
+    let mut all = Value::Array(out);
+    decorate(&mut all, source, name);
+    Ok(match all {
+        Value::Array(a) => a,
+        _ => Vec::new(),
+    })
+}
+
+/// Le serveur gregoarr actif, s'il y en a un : (source, nom, client).
+async fn greg(app: &App, v: &Video) -> Option<(String, String, Client)> {
+    let list = servers(app, v, false).await;
+    let source = active(app, &list)?;
+    let name = list.iter().find(|d| d.source == source).map(|d| d.name.clone()).unwrap_or_default();
+    let c = client_of(app, v, &source).await.ok()?;
+    Some((source, name, c))
+}
+
+/* ───────────────────────── Catalogue commun ───────────────────────── */
+
+async fn load(app: &App, v: &Video, srcs: &[PlexSrc], key: String) -> Catalog {
+    let mut movies: Vec<Value> = Vec::new();
+    let mut shows: Vec<Value> = Vec::new();
+    // gregoarr d'abord, puis Plex maison, puis les amis : à rang égal, l'ordre d'arrivée décide.
+    if let Some((source, name, c)) = greg(app, v).await {
+        let (m, s) = futures::join!(greg_all(&c, "movies", &source, &name), greg_all(&c, "shows", &source, &name));
+        movies.extend(m.unwrap_or_default());
+        shows.extend(s.unwrap_or_default());
+    }
+    let jobs = srcs.iter().flat_map(|s| s.sections.iter().map(move |sec| (s, sec))).map(|(s, sec)| async move {
+        let kind = if sec.kind == "movie" { 1 } else { 2 };
+        let path = format!("/library/sections/{}/all?type={kind}&includeGuids=1", sec.key);
+        let r = multi::send_on(app, &s.info.machine_id, Method::GET, &path).await.ok()?;
+        // L'adresse du serveur a pu changer entre-temps (reconnexion) : celle du moment sert aux images.
+        let info = multi::resolve(app, &s.info.machine_id).await.unwrap_or_else(|_| s.info.clone());
+        let items: Vec<Value> = pvideo::metadata(&r).iter().map(|md| pvideo::item(md, &info, s.home)).filter(|it| !it.is_null()).collect();
+        Some((sec.kind.clone(), items))
+    });
+    for (kind, items) in futures::future::join_all(jobs).await.into_iter().flatten() {
+        if kind == "movie" { movies.extend(items) } else { shows.extend(items) }
+    }
+    Catalog { key, at: Instant::now(), movies: vlib::merge(movies), shows: vlib::merge(shows) }
+}
+
+/// Applique `f` au catalogue, chargé au besoin.
+async fn with_catalog<T>(app: &App, v: &Video, srcs: &[PlexSrc], f: impl FnOnce(&Catalog) -> T) -> T {
+    let greg_now = active(app, &servers(app, v, false).await).unwrap_or_default();
+    let key = format!("{greg_now}|{}", srcs.iter().map(|s| format!("{}:{}", s.info.machine_id, s.sections.len())).collect::<Vec<_>>().join(","));
+    let mut cat = v.catalog.lock().await;
+    if !cat.as_ref().is_some_and(|c| c.key == key && c.at.elapsed() < CATALOG_TTL) {
+        *cat = Some(load(app, v, srcs, key).await);
+    }
+    f(cat.as_ref().unwrap())
+}
+
+fn has_ref(it: &Value, r: &str) -> bool {
+    it["ref"].as_str() == Some(r) || it["alts"].as_array().is_some_and(|a| a.iter().any(|x| x["ref"].as_str() == Some(r)))
+}
+
+/// Met à jour l'état de lecture d'un titre du catalogue (après une lecture, ou « vu / pas vu »).
+pub(super) async fn patch_state(v: &Video, r: &str, position_ms: i64, watched: bool) {
+    let mut cat = v.catalog.lock().await;
+    let Some(c) = cat.as_mut() else { return };
+    for it in c.movies.iter_mut().chain(c.shows.iter_mut()).filter(|it| has_ref(it, r)) {
+        let duration = it["state"]["durationMs"].as_i64().unwrap_or(0);
+        it["state"] = json!({ "positionMs": if watched { 0 } else { position_ms }, "durationMs": duration, "watched": watched, "plays": i64::from(watched), "updatedAt": "9999" });
+    }
+}
+
+/// Le catalogue ne connaît que l'état des films : après une lecture d'épisode, il est rechargé
+/// à la prochaine demande (nombre d'épisodes à voir d'une série).
+pub(super) async fn expire(v: &Video) {
+    *v.catalog.lock().await = None;
+}
+
+/* ───────────────────────── Lecture de la bibliothèque ───────────────────────── */
+
+fn param<'a>(params: &'a [(String, String)], k: &str) -> &'a str {
+    params.iter().find(|(x, _)| x == k).map(|(_, v)| v.as_str()).unwrap_or("")
+}
+
+/// `video_get` quand la vidéo Plex est là.
+pub(super) async fn get(app: &App, v: &Video, srcs: &[PlexSrc], endpoint: &str, params: &[(String, String)]) -> Result<Value, String> {
+    let bad = || format!("Appel vidéo non pris en charge : {endpoint}");
+    match endpoint.split_once('/') {
+        None => match endpoint {
+            "server" => match greg(app, v).await {
+                Some((_, _, c)) => c.get_value("server", &[]).await.map_err(String::from),
+                None => Ok(json!({})),
+            },
+            "movies" | "shows" => {
+                let (sort, kind) = (param(params, "sort").to_string(), param(params, "kind").to_string());
+                let offset = param(params, "offset").parse().unwrap_or(0);
+                let limit = param(params, "limit").parse().unwrap_or(60);
+                let shows = endpoint == "shows";
+                Ok(with_catalog(app, v, srcs, |c| {
+                    let mut list: Vec<Value> = if shows { &c.shows } else { &c.movies }
+                        .iter()
+                        // « anime » : les animés ; « series » : le reste (Plex ne fait pas la différence).
+                        .filter(|it| kind.is_empty() || !shows || (it["kind"].as_str() == Some("anime")) == (kind == "anime"))
+                        .filter(|it| sort != "resume" || (it["state"]["positionMs"].as_i64().unwrap_or(0) > 0 && it["state"]["watched"].as_bool() != Some(true)))
+                        .cloned()
+                        .collect();
+                    if sort == "resume" {
+                        list.sort_by(|a, b| b["state"]["updatedAt"].as_str().unwrap_or("").cmp(a["state"]["updatedAt"].as_str().unwrap_or("")));
+                    } else {
+                        vlib::sort(&mut list, &sort);
+                    }
+                    vlib::page(&list, offset, limit)
+                })
+                .await)
+            }
+            "search" => {
+                let q = param(params, "q").to_string();
+                let (movies, shows) = with_catalog(app, v, srcs, |c| (vlib::search(&c.movies, &q, 40), vlib::search(&c.shows, &q, 40))).await;
+                // Épisodes : ceux que gregoarr trouve (Plex : les séries suffisent ici).
+                let mut episodes = Value::Array(Vec::new());
+                if let Some((source, name, c)) = greg(app, v).await {
+                    if let Ok(mut r) = c.get_value("search", &[("q".to_string(), q.clone())]).await {
+                        episodes = r["episodes"].take();
+                        decorate(&mut episodes, &source, &name);
+                    }
+                }
+                Ok(json!({ "movies": movies, "shows": shows, "episodes": if episodes.is_array() { episodes } else { json!([]) } }))
+            }
+            _ => Err(bad()),
+        },
+        Some((list @ ("movies" | "shows" | "episodes"), r)) => {
+            let r = Ref::parse(r).ok_or_else(bad)?;
+            let mut it = item(app, v, list, &r).await?;
+            // Les autres copies du même titre, pour le choix de version.
+            if let (Some(own), true) = (it["ref"].as_str().map(str::to_string), list != "episodes") {
+                let alts = with_catalog(app, v, srcs, |c| c.movies.iter().chain(c.shows.iter()).find(|x| has_ref(x, &own)).map(|x| x["alts"].clone())).await;
+                if let Some(a) = alts.filter(Value::is_array) {
+                    it["alts"] = a;
+                }
+            }
+            Ok(it)
+        }
+        _ => Err(bad()),
+    }
+}
+
+async fn plex_md(app: &App, machine: &str, rk: i64) -> Result<(ServerInfo, Value), String> {
+    let r = multi::send_on(app, machine, Method::GET, &format!("/library/metadata/{rk}?includeGuids=1")).await?;
+    let md = pvideo::metadata(&r).first().cloned().ok_or("Ce titre n'est plus sur le serveur.")?;
+    Ok((multi::resolve(app, machine).await?, md))
+}
+
+fn is_home(app: &App, machine: &str) -> bool {
+    app.snapshot().server.is_some_and(|h| h.machine_id == machine)
+}
+
+/// Un serveur d'ami n'est lu que si l'option est active.
+fn allowed(app: &App, machine: &str) -> Result<(), String> {
+    let (home, friends) = wanted(app);
+    match (is_home(app, machine), home, friends) {
+        (true, true, _) | (false, _, true) => Ok(()),
+        (true, ..) => Err("Les films et séries de Plex sont masqués (Réglages › Vidéo).".into()),
+        _ => Err("Les films et séries partagés par des amis ne sont pas activés (Réglages › Vidéo).".into()),
+    }
+}
+
+async fn item(app: &App, v: &Video, list: &str, r: &Ref) -> Result<Value, String> {
+    match r {
+        Ref::Greg { source, id } => {
+            let (active_src, name, c) = greg(app, v).await.ok_or("Aucun serveur vidéo.")?;
+            let (src, c) = if source.is_empty() || *source == active_src { (active_src, c) } else { (source.clone(), client_of(app, v, source).await?) };
+            let mut it = c.get_value(&format!("{list}/{id}"), &[]).await.map_err(String::from)?;
+            decorate(&mut it, &src, &name);
+            Ok(it)
+        }
+        Ref::Plex { machine, rk } => {
+            allowed(app, machine)?;
+            let (info, md) = plex_md(app, machine, *rk).await?;
+            let home = is_home(app, machine);
+            let mut it = pvideo::item(&md, &info, home);
+            let want = match list {
+                "movies" => "movie",
+                "shows" => "show",
+                _ => "episode",
+            };
+            if it["type"].as_str() != Some(want) {
+                return Err("Ce titre n'est plus sur le serveur.".into());
+            }
+            if want == "show" {
+                let leaves = multi::send_on(app, machine, Method::GET, &format!("/library/metadata/{rk}/allLeaves")).await?;
+                it["seasons"] = json!(pvideo::seasons(pvideo::metadata(&leaves), &info, home));
+            }
+            Ok(it)
+        }
+    }
+}
+
+/* ───────────────────────── Lecture d'un titre Plex ───────────────────────── */
+
+/// Prépare la lecture directe d'un film ou d'un épisode Plex.
+pub(super) async fn prepare(app: &App, machine: &str, rk: i64, kind: &str) -> Result<Prepared, String> {
+    allowed(app, machine)?;
+    let (info, md) = plex_md(app, machine, rk).await?;
+    let home = is_home(app, machine);
+    let item = pvideo::item(&md, &info, home);
+    if item["type"].as_str() != Some(kind) {
+        return Err("Titre vidéo invalide.".into());
+    }
+    let p = pvideo::play(&md, &info).ok_or(IMPOSSIBLE)?;
+    let title = serde_json::from_value::<Item>(item.clone()).map(|i| i.display_title()).ok().filter(|t| !t.is_empty()).unwrap_or_else(|| "Vidéo".into());
+    // Épisode : celui qui suit dans la série, s'il a un fichier.
+    let mut next = Value::Null;
+    if let (true, Some(show)) = (kind == "episode", item["show"]["id"].as_i64().filter(|n| *n > 0)) {
+        if let Ok(leaves) = multi::send_on(app, machine, Method::GET, &format!("/library/metadata/{show}/allLeaves")).await {
+            let all = pvideo::metadata(&leaves);
+            if let Some(i) = all.iter().position(|m| m["ratingKey"].as_str() == Some(rk.to_string().as_str())) {
+                next = all[i + 1..].iter().map(|m| pvideo::item(m, &info, home)).find(|n| n["available"].as_bool() == Some(true)).unwrap_or(Value::Null);
+            }
+        }
+    }
+    let info_json = json!({
+        "type": kind, "id": rk, "ref": pvideo::make_ref(machine, rk), "title": title, "item": item,
+        "method": "direct", "reasons": [], "media": p.media, "resume": { "positionMs": p.resume_ms }, "next": next,
+    });
+    Ok(Prepared {
+        url: p.url,
+        title,
+        resume_ms: p.resume_ms,
+        duration_ms: p.duration_ms,
+        subs: p.subs.into_iter().map(|(url, title, lang)| SubSpec { url, title, lang }).collect(),
+        info: info_json,
+        live: PlexLive { machine: machine.to_string(), rk, duration_ms: p.duration_ms, last: None, paused: false },
+    })
+}
+
+impl PlexLive {
+    /// Position à signaler maintenant ? Toutes les dix secondes, et à chaque pause ou reprise.
+    pub(super) fn tick(&mut self, s: &PlayerState) -> Option<(String, String)> {
+        let due = self.last.is_none_or(|t| t.elapsed() >= TIMELINE_EVERY) || self.paused != s.paused;
+        if !due || s.position_ms == 0 {
+            return None;
+        }
+        self.last = Some(Instant::now());
+        self.paused = s.paused;
+        Some((self.machine.clone(), pvideo::timeline_path(self.rk, if s.paused { "paused" } else { "playing" }, s.position_ms, self.duration_ms)))
+    }
+}
+
+/// Envoie un signalement à Plex sans attendre la réponse (la lecture ne dépend pas de lui).
+pub(super) fn report(handle: &AppHandle, machine: String, path: String) {
+    let handle = handle.clone();
+    tauri::async_runtime::spawn(async move {
+        let app = handle.state::<App>();
+        let _ = multi::send_on(&app, &machine, Method::GET, &path).await;
+    });
+}
+
+/// Fin d'une lecture Plex : dernière position (« stopped »), et « vu » si le film est allé au bout.
+pub(super) fn end(handle: &AppHandle, live: PlexLive, position_ms: u64, eof: bool, episode: bool) {
+    let handle = handle.clone();
+    tauri::async_runtime::spawn(async move {
+        let app = handle.state::<App>();
+        let v = handle.state::<Video>();
+        let at = if eof { live.duration_ms.max(0) as u64 } else { position_ms };
+        let _ = multi::send_on(&app, &live.machine, Method::GET, &pvideo::timeline_path(live.rk, "stopped", at, live.duration_ms)).await;
+        if eof {
+            let _ = multi::send_on(&app, &live.machine, Method::GET, &pvideo::watched_path(live.rk, true)).await;
+        }
+        if episode {
+            expire(&v).await;
+        } else if eof || position_ms > 0 {
+            patch_state(&v, &pvideo::make_ref(&live.machine, live.rk), position_ms as i64, eof).await;
+        }
+    });
+}
+
+/// Marque un film, un épisode ou une série vu ou pas vu sur son serveur Plex.
+pub(super) async fn set_watched(app: &App, v: &Video, r: &str, watched: bool) -> Result<(), String> {
+    match Ref::parse(r).ok_or("Titre vidéo invalide.")? {
+        Ref::Plex { machine, rk } => {
+            allowed(app, &machine)?;
+            multi::send_on(app, &machine, Method::GET, &pvideo::watched_path(rk, watched)).await?;
+            patch_state(v, r, 0, watched).await;
+            Ok(())
+        }
+        Ref::Greg { .. } => Err("Ce serveur ne sait pas encore enregistrer « vu ».".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decorates_gregoarr_items_at_any_depth() {
+        let mut v = json!({ "type": "show", "id": 7, "title": "Les Quais", "seasons": [{ "number": 1, "episodes": [
+            { "type": "episode", "id": 71, "show": { "id": 7, "title": "Les Quais" } }, { "type": "episode", "id": 0 }] }],
+            "next": { "type": "episode", "id": 72 }, "media": { "id": 3 } });
+        decorate(&mut v, "ss-1a", "Maison");
+        assert_eq!(v["ref"].as_str(), Some("g~ss-1a~7"));
+        assert_eq!((v["src"]["kind"].as_str(), v["src"]["home"].as_bool(), v["src"]["name"].as_str()), (Some("gregoarr"), Some(true), Some("Maison")));
+        let ep = &v["seasons"][0]["episodes"][0];
+        assert_eq!((ep["ref"].as_str(), ep["show"]["ref"].as_str()), (Some("g~ss-1a~71"), Some("g~ss-1a~7")));
+        assert_eq!(v["next"]["ref"].as_str(), Some("g~ss-1a~72"));
+        // Sans identifiant, ou sans type : rien n'est ajouté.
+        assert!(v["seasons"][0]["episodes"][1].get("ref").is_none() && v["media"].get("ref").is_none());
+    }
+
+    #[test]
+    fn timeline_is_reported_every_ten_seconds_and_on_pause() {
+        let mut l = PlexLive { machine: "abc123".into(), rk: 812, duration_ms: 6_720_000, last: None, paused: false };
+        let at = |ms: u64, paused: bool| PlayerState { position_ms: ms, paused, ..Default::default() };
+        // Rien tant que la lecture n'a pas commencé.
+        assert!(l.tick(&at(0, false)).is_none());
+        let (m, p) = l.tick(&at(5_000, false)).unwrap();
+        assert_eq!(m, "abc123");
+        assert!(p.contains("state=playing&time=5000&duration=6720000"));
+        // Moins de dix secondes après : rien ; mais une pause est signalée tout de suite.
+        assert!(l.tick(&at(6_000, false)).is_none());
+        assert!(l.tick(&at(6_500, true)).unwrap().1.contains("state=paused&time=6500"));
+        assert!(l.tick(&at(6_500, true)).is_none());
+    }
+}

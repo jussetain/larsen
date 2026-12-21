@@ -34,7 +34,11 @@ mod update;
 #[path = "update_mobile.rs"]
 mod update;
 #[cfg(desktop)]
+mod pvideo;
+#[cfg(desktop)]
 mod video;
+#[cfg(desktop)]
+mod vlib;
 
 use plex::{Config, ServerInfo};
 use serde::Serialize;
@@ -401,7 +405,9 @@ pub fn run() {
             #[cfg(desktop)]
             video::video_state,
             #[cfg(desktop)]
-            video::video_set
+            video::video_set,
+            #[cfg(desktop)]
+            video::video_watched
         ])
         .build(tauri::generate_context!())
         .expect("erreur au lancement de Larsen")
