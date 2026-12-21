@@ -87,8 +87,9 @@
   I.gregoarr = stroke('<rect x="3.5" y="5" width="17" height="14" rx="3.5"/><path d="M10.2 9.4v5.2l4.4-2.6z"/>');
   const GL_NOTE = 'Larsen ouvre gregoarr dans ton navigateur : tu t’y connectes comme d’habitude, puis tu autorises cet ordinateur. Aucun mot de passe n’est saisi dans Larsen, et l’accès se retire à tout moment dans gregoarr › Compte › Appareils connectés.';
   // box : conteneur vide. id : source à reconnecter (pas de champ d'adresse). onDone(source) ; onCancel() en reconnexion.
-  function bindLink(box, { id = null, onDone, onCancel }) {
-    let timer = 0, url = '';
+  // preset : adresse déjà connue (lien « Lire dans Larsen ») : la demande de code part sans formulaire.
+  function bindLink(box, { id = null, preset = '', onDone, onCancel }) {
+    let timer = 0, url = preset;
     const gone = () => !box.isConnected;
     const cancel = () => { clearTimeout(timer); invoke('gregoarr_link_cancel').catch(() => {}); };
     const wait = (text) => `<div class="ss-result wait"><div class="spinner sm"></div>${text}</div>`;
@@ -144,7 +145,7 @@
       else if (b.dataset.gl === 'again') start();
       else if (b.dataset.gl === 'cancel') { cancel(); if (id) onCancel?.(); else form(); }
     });
-    if (id) start(); else form();
+    if (id || preset) start(); else form();
   }
 
   /* ───────────────────────── Premier lancement ───────────────────────── */
@@ -281,6 +282,24 @@
       bindForm($('.ss-form', m.body), { onDone: async (v) => { toast(`Source « ${v.name} » ajoutée`); m.close(); await afterChange(); } });
     });
   }
+  /* Lien « Lire dans Larsen » vers un serveur que Larsen ne connaît pas (ui/open.js) : rien n'est
+     lancé, aucune requête ne part avant que la personne ait lu l'adresse et choisi « Connecter ». */
+  function connectDialog({ host, server, insecure, onDone }) {
+    const m = modal('Connecter ce serveur ?', `<p class="gl-lead">Ce lien veut ouvrir un contenu d’un serveur auquel Larsen n’est pas connecté :</p>
+      <div class="oc-host">${esc(host)}</div>
+      ${insecure ? '<div class="ss-result err">Cette adresse est en http, hors de ton réseau local : la connexion ne serait pas chiffrée.</div>' : ''}
+      <p class="ss-note">Ne connecte qu’un serveur que tu connais. Rien n’est lu tant que tu ne l’as pas autorisé dans ton navigateur.</p>
+      <div class="ss-actions"><button type="button" class="btn-primary" data-oc="yes">Connecter</button></div>`);
+    $('[data-oc="yes"]', m.body).addEventListener('click', () => {
+      m.body.innerHTML = '<div class="gl-box"></div>';
+      bindLink($('.gl-box', m.body), { preset: server, onDone: async (v) => {
+        toast(`Source « ${v.name} » ajoutée`); m.close(); await afterChange();
+        // L'adresse a pu être corrigée après un échec : l'action ne reprend que sur le serveur du lien.
+        let same = false; try { same = new URL(v.url).origin === server; } catch { /* adresse illisible */ }
+        if (same) onDone?.(v);
+      } });
+    });
+  }
   // Clé retirée dans gregoarr (ou refusée) : nouvelle autorisation, pour la même source.
   function relinkDialog(s) {
     const m = modal(`Se reconnecter à « ${s.name} »`, '<div class="gl-box"></div>');
@@ -354,5 +373,5 @@
     }
   }, true);
 
-  window.OndeSources = { welcome, subsonicForm, gregoarrForm, offline, settingsSection, paint, addDialog, formHtml, bindForm };
+  window.OndeSources = { welcome, subsonicForm, gregoarrForm, offline, settingsSection, paint, addDialog, connectDialog, formHtml, bindForm };
 })();

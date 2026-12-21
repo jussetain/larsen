@@ -48,11 +48,15 @@ pub struct SubCfg {
     /// Serveur gregoarr joint par une clé d'appareil : si la clé est refusée (retirée dans
     /// gregoarr), elle est effacée du trousseau et l'interface propose « Se reconnecter ».
     pub gregoarr: bool,
+    /// Identifiant d'instance annoncé par gregoarr (`sid` de `/api/player/v1/server`), retenu à
+    /// chaque sonde réussie ; vide tant que le serveur ne l'annonce pas. Sert à reconnaître la
+    /// source d'un lien « Lire dans Larsen » quand l'adresse diffère (src/open.rs).
+    pub sid: String,
 }
 
 impl Default for SubCfg {
     fn default() -> Self {
-        Self { id: String::new(), name: String::new(), url: String::new(), username: String::new(), auth: "password".into(), enabled: true, gregoarr: false }
+        Self { id: String::new(), name: String::new(), url: String::new(), username: String::new(), auth: "password".into(), enabled: true, gregoarr: false, sid: String::new() }
     }
 }
 
@@ -414,7 +418,7 @@ pub(crate) async fn link_save(app: &App, id: Option<String>, base: &str, key: &s
         Some(s) => SubCfg { url: base.to_string(), username: String::new(), auth: "apikey".into(), enabled: true, gregoarr: true, ..s },
         None => {
             let input = SourceInput { name: String::new(), url: base.to_string(), username: String::new(), secret: String::new(), apikey: true };
-            SubCfg { id: id.clone(), name: display_name(&input, base, &st), url: base.to_string(), username: String::new(), auth: "apikey".into(), enabled: true, gregoarr: true }
+            SubCfg { id: id.clone(), name: display_name(&input, base, &st), url: base.to_string(), username: String::new(), auth: "apikey".into(), enabled: true, gregoarr: true, sid: String::new() }
         }
     };
     statuses().lock().unwrap().insert(id.clone(), st);
@@ -693,6 +697,7 @@ pub async fn sources_add(input: SourceInput, app: State<'_, App>) -> Result<Sour
         auth: if input.apikey { "apikey" } else { "password" }.into(),
         enabled: true,
         gregoarr: input.apikey && st.server_type.eq_ignore_ascii_case(GREGOARR),
+        sid: String::new(),
     };
     statuses().lock().unwrap().insert(id.clone(), st);
     let saved = cfg.clone();

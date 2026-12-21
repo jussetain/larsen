@@ -42,7 +42,7 @@ pub fn parse_code(input: &str) -> Option<String> {
     }
 }
 
-fn show_main<R: Runtime>(app: &AppHandle<R>) {
+pub(crate) fn show_main<R: Runtime>(app: &AppHandle<R>) {
     // Mobile : l'application est déjà au premier plan quand iOS lui transmet le lien.
     #[cfg(mobile)]
     let _ = app;
@@ -55,6 +55,11 @@ fn show_main<R: Runtime>(app: &AppHandle<R>) {
 }
 
 fn deliver<R: Runtime>(app: &AppHandle<R>, url: &str) {
+    // Liens « Lire dans Larsen » (larsen://play, larsen://open) : src/open.rs.
+    if crate::open::deliver(app, url) {
+        show_main(app);
+        return;
+    }
     let Some(code) = parse_code(url) else { return };
     if let Some(p) = app.try_state::<Pending>() {
         *p.0.lock().unwrap() = Some(code.clone());
@@ -75,6 +80,7 @@ pub fn single_instance<R: Runtime>() -> tauri::plugin::TauriPlugin<R> {
 pub fn setup<R: Runtime>(app: &tauri::App<R>) {
     use tauri_plugin_deep_link::DeepLinkExt;
     app.manage(Pending::default());
+    app.manage(crate::open::Pending::default());
     let dl = app.deep_link();
     // Windows : le schéma est enregistré par l'installateur ; on le réenregistre pour l'exécutable
     // courant (HKCU, sans droits administrateur), utile aussi en développement.
@@ -86,6 +92,9 @@ pub fn setup<R: Runtime>(app: &tauri::App<R>) {
         let _ = dl.register_all();
     }
     if let Ok(Some(urls)) = dl.get_current() {
+        if let Some(u) = urls.iter().find(|u| crate::open::is_link(u.as_str())) {
+            crate::open::keep(app.handle(), u.as_str());
+        }
         if let Some(code) = urls.iter().find_map(|u| parse_code(u.as_str())) {
             *app.state::<Pending>().0.lock().unwrap() = Some(code);
         }

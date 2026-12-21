@@ -156,6 +156,7 @@ async fn detect(app: &App, v: &Video) -> Vec<Detected> {
     let urls = app.snapshot().sources;
     let jobs = subsonic::of_type(app, SERVER_TYPE).into_iter().map(|(id, name)| {
         let unencrypted = urls.iter().find(|s| s.id == id).is_some_and(|s| api::unencrypted(&s.url));
+        let known_sid = urls.iter().find(|s| s.id == id).map(|s| s.sid.clone());
         async move {
             let mut d = Detected { source: id.clone(), name, available: false, forbidden: false, error: String::new(), version: String::new(), username: String::new(), unencrypted, network: false };
             let res = match client_of(app, v, &id).await {
@@ -171,6 +172,15 @@ async fn detect(app: &App, v: &Video) -> Vec<Detected> {
             match res {
                 Ok(s) => {
                     d.available = true;
+                    // Identifiant d'instance : retenu (ou effacé s'il n'est plus annoncé) pour les liens.
+                    let sid = crate::open::valid_sid(&s.sid).then(|| s.sid.clone()).unwrap_or_default();
+                    if known_sid.as_ref().is_some_and(|k| *k != sid) {
+                        let _ = app.update(|c| {
+                            if let Some(x) = c.sources.iter_mut().find(|x| x.id == id) {
+                                x.sid = sid;
+                            }
+                        });
+                    }
                     d.version = s.version;
                     d.username = s.user.username;
                 }

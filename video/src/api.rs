@@ -33,6 +33,8 @@ pub struct ServerInfo {
     pub api: i64,
     pub user: User,
     pub features: Vec<String>,
+    /// Identifiant stable de l'instance (32 caractères hexadécimaux) ; vide sur un serveur plus ancien.
+    pub sid: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

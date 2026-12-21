@@ -25,6 +25,7 @@ mod plex;
 mod reco;
 mod stream;
 mod link;
+mod open;
 mod subsonic;
 mod system;
 #[cfg(desktop)]
@@ -383,6 +384,7 @@ pub fn run() {
             update::update_check,
             update::update_install,
             jam::jam_take_link,
+            open::open_take,
             jam::jam_identity,
             #[cfg(desktop)]
             video::video_status,
