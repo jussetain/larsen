@@ -8,8 +8,8 @@ struct SettingsView: View {
     @Environment(Downloads.self) private var downloads
     @Environment(Player.self) private var player
     @State private var addSheet: SourceSheet?
-    /// Adresse reprise par « Se reconnecter » (source gregoarr dont la clé a été révoquée).
-    @State private var relinkURL = ""
+    /// « Se reconnecter » : source gregoarr dont la clé a été révoquée (adresse reprise).
+    @State private var relink: Relink?
     @State private var pendingRemoval: SourceInfo?
     @State private var confirmSignOut = false
     @AppStorage(AppearanceChoice.key) private var appearance = AppearanceChoice.system.rawValue
@@ -32,8 +32,7 @@ struct SettingsView: View {
                                     .lineLimit(2)
                                 if let address = s.relinkUrl {
                                     Button("Se reconnecter") {
-                                        relinkURL = address
-                                        addSheet = .gregoarr
+                                        relink = Relink(url: address)
                                     }
                                     .font(.caption.bold())
                                     .buttonStyle(.borderless)
@@ -69,7 +68,6 @@ struct SettingsView: View {
                             Label("Serveur Plex (adresse et jeton)", systemImage: "link")
                         }
                         Button {
-                            relinkURL = ""
                             addSheet = .gregoarr
                         } label: {
                             Label("Se connecter avec gregoarr", systemImage: "person.badge.key")
@@ -195,15 +193,19 @@ struct SettingsView: View {
         }
         .auraScreen()
         .navigationTitle("Réglages")
+        .onAppear { model.refreshSources() }
         .sheet(item: $addSheet) { s in
             NavigationStack {
                 switch s {
                 case .plex: AddPlexView()
                 case .plexManual: AddPlexManualView()
                 case .subsonic: AddSubsonicView()
-                case .gregoarr: AddGregoarrView(prefill: relinkURL)
+                case .gregoarr: AddGregoarrView()
                 }
             }
+        }
+        .sheet(item: $relink) { r in
+            NavigationStack { AddGregoarrView(prefill: r.url) }
         }
         .confirmationDialog("Se déconnecter de tous les serveurs ?", isPresented: $confirmSignOut, titleVisibility: .visible) {
             Button("Se déconnecter", role: .destructive) {
@@ -371,4 +373,10 @@ struct PlaybackLogView: View {
             .disabled(player.events.isEmpty)
         }
     }
+}
+
+/// Adresse d'une source à reconnecter (feuille « Se connecter avec gregoarr » pré-remplie).
+private struct Relink: Identifiable {
+    let url: String
+    var id: String { url }
 }

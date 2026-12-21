@@ -181,6 +181,11 @@ final class AppModel {
         }
     }
 
+    /// Relit l'état des sources (sans réseau) : une clé révoquée affiche « Se reconnecter ».
+    func refreshSources() {
+        sources = core.sources()
+    }
+
     /// Relit l'état du cœur (sans réseau).
     func reload() {
         sources = core.sources()
