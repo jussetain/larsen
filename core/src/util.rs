@@ -80,30 +80,10 @@ pub fn enc(x: &str) -> String {
     out
 }
 
-/// Texte normalisé pour comparer (multi.js `norm`) : sans accents, minuscules, espaces réduits.
+/// Texte normalisé pour comparer : la règle commune de larsen-index (NFD, sans diacritiques,
+/// minuscules, espaces réduits), la même que le bureau.
 pub fn norm(x: &str) -> String {
-    let mut out = String::with_capacity(x.len());
-    for c in x.chars().flat_map(char::to_lowercase) {
-        out.push(match c {
-            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => 'a',
-            'ç' | 'ć' | 'č' => 'c',
-            'ď' => 'd',
-            'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ė' | 'ę' | 'ě' => 'e',
-            'ì' | 'í' | 'î' | 'ï' | 'ī' | 'į' => 'i',
-            'ñ' | 'ń' | 'ň' => 'n',
-            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ő' => 'o',
-            'ř' => 'r',
-            'ś' | 'š' | 'ş' => 's',
-            'ť' | 'ţ' => 't',
-            'ù' | 'ú' | 'û' | 'ü' | 'ū' | 'ů' | 'ű' => 'u',
-            'ý' | 'ÿ' => 'y',
-            'ź' | 'ż' | 'ž' => 'z',
-            '\u{300}'..='\u{36f}' => continue,
-            c if c.is_whitespace() => ' ',
-            c => c,
-        });
-    }
-    out.split(' ').filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+    larsen_index::norm(x)
 }
 
 /// Mélange de Fisher-Yates (xorshift amorcé par un UUID aléatoire : pas de dépendance `rand`).

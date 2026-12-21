@@ -3,8 +3,9 @@
 //! Titres de A à Z). Partagé par l'app de bureau (src/index.rs) et le cœur iOS (core/src/index.rs),
 //! qui gardent chacun leur synchronisation (réseau propre à chaque app).
 //!
-//! Dédoublonnage entre sources : GUID Plex, sinon identifiant MusicBrainz, sinon artiste / album /
-//! titre normalisés ; puis `link_sources` rapproche les sources Subsonic (« ss-… ») de Plex.
+//! Dédoublonnage entre sources : règle commune du module [`dedupe`] (la même que le bureau et le
+//! cœur iOS). Chaque ligne garde son GUID, son MBID, sa clé texte et sa durée ; `link_sources`
+//! calcule ensuite la clé de groupe `dkey` de toutes les lignes, après la synchronisation.
 //!
 //! Colonne `obj` : objet déjà converti par l'app (le cœur iOS y range son Album / Artist / Track
 //! en JSON) ; vide pour le bureau, qui relit les colonnes.
@@ -14,27 +15,12 @@ use serde_json::{json, Value};
 
 pub use rusqlite;
 
-/// Clé de tri : minuscules, sans accents courants.
+pub mod dedupe;
+pub use dedupe::norm;
+
+/// Clé de tri : la même normalisation que le dédoublonnage (`norm`).
 pub fn fold(s: &str) -> String {
-    s.chars()
-        .flat_map(|c| c.to_lowercase())
-        .map(|c| match c {
-            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' => 'a',
-            'ç' | 'č' => 'c',
-            'è' | 'é' | 'ê' | 'ë' | 'ē' => 'e',
-            'ì' | 'í' | 'î' | 'ï' => 'i',
-            'ñ' => 'n',
-            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' => 'o',
-            'ù' | 'ú' | 'û' | 'ü' | 'ū' => 'u',
-            'ý' | 'ÿ' => 'y',
-            'œ' => 'o',
-            'æ' => 'a',
-            other => other,
-        })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    norm(s)
 }
 
 /// Lettre de l'index alphabétique (« # » hors A–Z).
@@ -105,6 +91,8 @@ pub struct Row {
     /// Titre : artiste de l'album.
     pub gp_rk: String,
     pub gp_title: String,
+    /// Titre : artiste du titre, s'il diffère de celui de l'album (Plex : originalTitle).
+    pub artist: String,
     pub year: i64,
     pub leaf_count: i64,
     pub duration: i64,
@@ -138,6 +126,7 @@ impl Row {
             parent_title: s(v, "parentTitle"),
             gp_rk: s(v, "grandparentRatingKey"),
             gp_title: s(v, "grandparentTitle"),
+            artist: s(v, "originalTitle"),
             year: n(v, "year"),
             leaf_count: n(v, "leafCount"),
             duration: n(v, "duration"),
@@ -146,17 +135,6 @@ impl Row {
             codec: s(m, "audioCodec"),
             bitrate: n(m, "bitrate"),
             obj: None,
-        }
-    }
-
-    /// Clé de dédoublonnage : GUID Plex, sinon MusicBrainz, sinon le texte normalisé.
-    fn dkey(&self, tkey: &str) -> String {
-        if self.guid.starts_with("plex://") {
-            return self.guid.clone();
-        }
-        match &self.mbid {
-            Some(m) => format!("mb:{m}"),
-            None => format!("t:{tkey}"),
         }
     }
 }
@@ -265,33 +243,35 @@ pub fn upsert_rows(c: &Connection, table: &str, lib: &str, mid: &str, gen: i64, 
         }
         let ts = if v.title_sort.is_empty() { v.title.clone() } else { v.title_sort.clone() };
         let sk = fold(&ts);
+        // Clé provisoire (la ligne seule) jusqu'au regroupement de `link_sources`.
+        let dk = solo_key(mid, &v.rk);
         match table {
             "artists" => {
-                let tk = fold(&v.title);
+                let tk = dedupe::artist_key(&v.title);
                 tx.execute(
                     "INSERT OR REPLACE INTO artists(lib, rk, machine_id, guid, title, title_sort, sort_key, letter, thumb, added_at, updated_at, dkey, gen, mbid, tkey, obj)
                      VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
-                    params![lib, v.rk, mid, v.guid, v.title, ts, sk, letter(&sk), v.thumb, v.added_at, v.updated_at, v.dkey(&tk), gen, v.mbid, tk, v.obj],
+                    params![lib, v.rk, mid, v.guid, v.title, ts, sk, letter(&sk), v.thumb, v.added_at, v.updated_at, dk, gen, v.mbid, tk, v.obj],
                 )?;
             }
             "albums" => {
-                let tk = format!("{}|{}", fold(&v.parent_title), fold(&v.title));
+                let tk = dedupe::album_key(&v.parent_title, &v.title);
                 tx.execute(
                     "INSERT OR REPLACE INTO albums(lib, rk, machine_id, guid, title, title_sort, sort_key, letter, parent_rk, parent_title, artist_sort, year,
                        leaf_count, thumb, added_at, updated_at, dkey, gen, mbid, tkey, obj)
                      VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)",
                     params![lib, v.rk, mid, v.guid, v.title, ts, sk, letter(&sk), v.parent_rk, v.parent_title, fold(&v.parent_title), v.year,
-                        v.leaf_count, v.thumb, v.added_at, v.updated_at, v.dkey(&tk), gen, v.mbid, tk, v.obj],
+                        v.leaf_count, v.thumb, v.added_at, v.updated_at, dk, gen, v.mbid, tk, v.obj],
                 )?;
             }
             _ => {
-                let tk = format!("{}|{}|{}", fold(&v.gp_title), fold(&v.parent_title), fold(&v.title));
+                let tk = dedupe::track_key(&v.artist, &v.gp_title, &v.parent_title, &v.title);
                 tx.execute(
                     "INSERT OR REPLACE INTO tracks(lib, rk, machine_id, guid, title, sort_key, parent_rk, parent_title, gp_rk, gp_title, duration, idx,
                        thumb, part_key, codec, bitrate, added_at, updated_at, dkey, gen, mbid, tkey, obj)
                      VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)",
                     params![lib, v.rk, mid, v.guid, v.title, sk, v.parent_rk, v.parent_title, v.gp_rk, v.gp_title, v.duration, v.idx,
-                        v.parent_thumb, v.part_key, v.codec, v.bitrate, v.added_at, v.updated_at, v.dkey(&tk), gen, v.mbid, tk, v.obj],
+                        v.parent_thumb, v.part_key, v.codec, v.bitrate, v.added_at, v.updated_at, dk, gen, v.mbid, tk, v.obj],
                 )?;
             }
         }
@@ -299,30 +279,51 @@ pub fn upsert_rows(c: &Connection, table: &str, lib: &str, mid: &str, gen: i64, 
     tx.commit()
 }
 
-/// Rapproche les éléments des sources Subsonic de ceux de Plex (qui gardent leur GUID Plex) :
-/// même identifiant MusicBrainz, sinon même texte normalisé sans identifiants MusicBrainz
-/// contradictoires (titres : ± 2 s). L'élément Subsonic prend alors la clé de l'élément Plex.
+/// Clé d'une ligne seule : serveur et identifiant.
+fn solo_key(mid: &str, rk: &str) -> String {
+    format!("{mid}\u{1f}{rk}")
+}
+
+/// Regroupe les copies de toutes les sources (règle de [`dedupe::cluster`]) et écrit la clé de
+/// groupe `dkey` de chaque ligne. À appeler après une synchronisation.
 pub fn link_sources(c: &Connection) -> rusqlite::Result<()> {
+    let tx = c.unchecked_transaction()?;
     for t in TABLES {
-        let dur = if t == "tracks" { format!("AND abs(p.duration - {t}.duration) <= 2000") } else { String::new() };
-        let by_mb = format!("SELECT p.dkey FROM {t} p WHERE p.machine_id NOT LIKE 'ss-%' AND p.mbid = {t}.mbid LIMIT 1");
-        c.execute(
-            &format!("UPDATE {t} SET dkey = ({by_mb}) WHERE machine_id LIKE 'ss-%' AND COALESCE(mbid,'') <> '' AND EXISTS ({by_mb})"),
-            [],
-        )?;
-        let by_text = format!(
-            "SELECT p.dkey FROM {t} p WHERE p.machine_id NOT LIKE 'ss-%' AND p.tkey = {t}.tkey \
-             AND NOT (COALESCE(p.mbid,'') <> '' AND COALESCE({t}.mbid,'') <> '' AND p.mbid <> {t}.mbid) {dur} LIMIT 1"
-        );
-        c.execute(
-            &format!(
-                "UPDATE {t} SET dkey = ({by_text}) WHERE machine_id LIKE 'ss-%' \
-                 AND dkey NOT IN (SELECT dkey FROM {t} WHERE machine_id NOT LIKE 'ss-%') AND EXISTS ({by_text})"
-            ),
-            [],
-        )?;
+        let track = t == "tracks";
+        let dur = if track { "duration" } else { "0" };
+        let mut st = tx.prepare(&format!("SELECT rowid, machine_id, rk, guid, mbid, tkey, {dur}, dkey FROM {t}"))?;
+        let rows: Vec<(i64, dedupe::Item, String)> = st
+            .query_map([], |r| {
+                let opt = |i: usize| -> rusqlite::Result<String> { Ok(r.get::<_, Option<String>>(i)?.unwrap_or_default()) };
+                let mbid = opt(4)?;
+                Ok((
+                    r.get(0)?,
+                    dedupe::Item {
+                        server: opt(1)?,
+                        id: opt(2)?,
+                        guid: dedupe::plex_guid(&opt(3)?),
+                        mbid: (!mbid.is_empty()).then_some(mbid),
+                        tkey: opt(5)?,
+                        duration_ms: r.get::<_, Option<i64>>(6)?.unwrap_or(0).max(0),
+                        track,
+                    },
+                    opt(7)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        drop(st);
+        let items: Vec<dedupe::Item> = rows.iter().map(|(_, it, _)| it.clone()).collect();
+        let groups = dedupe::cluster(&items);
+        let mut up = tx.prepare(&format!("UPDATE {t} SET dkey=?2 WHERE rowid=?1"))?;
+        for (k, (rowid, _, old)) in rows.iter().enumerate() {
+            let head = &items[groups[k]];
+            let key = solo_key(&head.server, &head.id);
+            if *old != key {
+                up.execute(params![rowid, key])?;
+            }
+        }
     }
-    Ok(())
+    tx.commit()
 }
 
 /// Forme des éléments rendus par `query` : colonnes façon Plex (bureau) ou objet de l'app (iOS).
@@ -432,15 +433,17 @@ mod tests {
         init(&c).unwrap();
         let a = |rk: &str, guid: &str, t: &str| json!({ "ratingKey": rk, "guid": guid, "title": t, "parentTitle": "Daft Punk", "year": 2001, "addedAt": 5 });
         upsert(&c, "albums", "abc/3", "abc", 1, &[a("1", "plex://album/x", "Discovery"), a("2", "local://2", "Électrique")]).unwrap();
-        upsert(&c, "albums", "lea/7", "lea", 1, &[a("9", "plex://album/x", "Discovery"), a("8", "local://8", "Zéro")]).unwrap();
+        upsert(&c, "albums", "lea/7", "lea", 1, &[a("9", "plex://album/x", "Discovery"), a("8", "local://8", "Zéro"), a("6", "local://6", "ELECTRIQUE")]).unwrap();
+        link_sources(&c).unwrap();
         let v = query(&c, "albums", "titleSort", 0, 50, &libs(&["abc/3", "lea/7"]), Shape::Plex).unwrap();
         assert_eq!(v["total"], 3);
         assert_eq!(v["items"][0][0]["title"], "Discovery");
         assert_eq!(v["items"][0].as_array().unwrap().len(), 2);
         assert_eq!(v["items"][1][0]["title"], "Électrique");
+        assert_eq!(v["items"][1].as_array().unwrap().len(), 2, "un local:// ne compte pas : réunis par le texte");
         assert_eq!(v["letters"][1]["l"], "E");
         let only = query(&c, "albums", "titleSort", 0, 50, &libs(&["lea/7"]), Shape::Plex).unwrap();
-        assert_eq!(only["total"], 2);
+        assert_eq!(only["total"], 3);
     }
 
     #[test]

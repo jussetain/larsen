@@ -2,17 +2,19 @@
 //! puisent dans plusieurs bibliothèques (Plex, y compris des amis, et Subsonic), interrogées
 //! en parallèle ; une bibliothèque lente ou hors ligne est ignorée.
 //!
-//! Dédoublonnage (`Merger`, comme multi.js `merger`) : même GUID Plex, sinon même MBID, sinon
-//! artiste / album / titre normalisés (+ durée à ±2 s pour un titre), sauf si deux identifiants
-//! se contredisent. Les groupes de doublons de titres sont gardés en mémoire : `track_alternates`
-//! propose une autre copie quand un serveur ne répond pas.
+//! Dédoublonnage (`Merger`) : règle commune de larsen-index (`dedupe`), la même que le bureau :
+//! même GUID Plex ou même MBID, puis même texte normalisé (titres : ± 2 s) sauf identifiants
+//! contradictoires, et un serveur une seule fois par œuvre. Les groupes de doublons de titres
+//! sont gardés en mémoire : `track_alternates` propose une autre copie quand un serveur ne
+//! répond pas.
 
 use crate::matching::Query;
 use crate::model::*;
-use crate::util::{self, norm};
+use crate::util;
+use larsen_index::dedupe;
 use crate::{on_rt, parse_library, plex, subsonic, Inner, LarsenCore, Lib, Res};
 use futures::future::join_all;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -22,15 +24,8 @@ const SIZE_TTL: Duration = Duration::from_secs(600);
 /// Au-delà, la mémoire des doublons repart de zéro.
 const MAX_ALTS: usize = 20_000;
 
-/// Clés de dédoublonnage d'un élément.
-pub struct Keys {
-    src: String,
-    id: String,
-    guid: Option<String>,
-    mbid: Option<String>,
-    text: String,
-    duration_ms: Option<u64>,
-}
+/// Clés de dédoublonnage d'un élément (règle commune de larsen-index, comme le bureau).
+pub type Keys = dedupe::Item;
 
 pub trait Mergeable: Clone {
     fn keys(&self) -> Keys;
@@ -39,106 +34,85 @@ pub trait Mergeable: Clone {
 impl Mergeable for Track {
     fn keys(&self) -> Keys {
         Keys {
-            src: self.source_id.clone(),
+            server: self.source_id.clone(),
             id: self.id.clone(),
-            guid: self.guid.clone().filter(|g| g.starts_with("plex://")),
+            guid: self.guid.as_deref().and_then(dedupe::plex_guid),
             mbid: self.mbid.clone().filter(|m| !m.is_empty()),
-            text: format!("{}|{}|{}", norm(&self.artist), norm(&self.album), norm(&self.title)),
-            duration_ms: Some(self.duration_ms),
+            tkey: dedupe::track_key(&self.artist, "", &self.album, &self.title),
+            duration_ms: self.duration_ms as i64,
+            track: true,
         }
     }
 }
 
 impl Mergeable for Album {
     fn keys(&self) -> Keys {
-        Keys { src: self.source_id.clone(), id: self.id.clone(), guid: None, mbid: None, text: format!("{}|{}", norm(&self.artist), norm(&self.title)), duration_ms: None }
+        Keys { server: self.source_id.clone(), id: self.id.clone(), tkey: dedupe::album_key(&self.artist, &self.title), ..Default::default() }
     }
 }
 
 impl Mergeable for Artist {
     fn keys(&self) -> Keys {
-        Keys { src: self.source_id.clone(), id: self.id.clone(), guid: None, mbid: None, text: norm(&self.name), duration_ms: None }
+        Keys { server: self.source_id.clone(), id: self.id.clone(), tkey: dedupe::artist_key(&self.name), ..Default::default() }
     }
 }
 
-struct Group<T> {
-    alts: Vec<(T, Keys)>,
-    rank: usize,
-    order: usize,
+struct Entry<T> {
+    item: T,
+    keys: Keys,
+    /// Position dans sa liste, rang de la bibliothèque, ordre d'arrivée.
+    rank: (usize, usize, usize),
 }
 
+/// Regroupe des éléments de plusieurs bibliothèques. Les groupes sont calculés d'un coup
+/// (`dedupe::cluster`) : ils ne dépendent pas de l'ordre d'arrivée.
 pub struct Merger<T> {
-    groups: Vec<Group<T>>,
-    by_guid: HashMap<String, usize>,
-    by_mb: HashMap<String, usize>,
-    by_text: HashMap<String, Vec<usize>>,
+    entries: Vec<Entry<T>>,
+    seen: HashSet<(String, String)>,
 }
 
 impl<T: Mergeable> Default for Merger<T> {
     fn default() -> Self {
-        Self { groups: Vec::new(), by_guid: HashMap::new(), by_mb: HashMap::new(), by_text: HashMap::new() }
+        Self { entries: Vec::new(), seen: HashSet::new() }
     }
 }
 
 impl<T: Mergeable> Merger<T> {
     /// `rank` : position dans sa liste ; `order` : rang de la bibliothèque (départage).
     pub fn add(&mut self, item: T, rank: usize, order: usize) {
-        let k = item.keys();
-        let mut g = k.guid.as_ref().and_then(|x| self.by_guid.get(x)).or_else(|| k.mbid.as_ref().and_then(|x| self.by_mb.get(x))).copied();
-        if g.is_none() {
-            g = self.by_text.get(&k.text).and_then(|cands| {
-                cands.iter().copied().find(|&c| {
-                    let alts = &self.groups[c].alts;
-                    let first = &alts[0].1;
-                    // Repli texte seulement si les identifiants ne se contredisent pas.
-                    (k.guid.is_none() || first.guid.is_none())
-                        && !k.mbid.as_ref().is_some_and(|m| alts.iter().any(|(_, x)| x.mbid.as_ref().is_some_and(|y| y != m)))
-                        && match (k.duration_ms, first.duration_ms) {
-                            (Some(a), Some(b)) => a.abs_diff(b) <= 2000,
-                            _ => true,
-                        }
-                })
-            });
-        }
-        let g = match g {
-            Some(g) => g,
-            None => {
-                self.groups.push(Group { alts: Vec::new(), rank, order });
-                self.groups.len() - 1
-            }
-        };
+        let keys = item.keys();
         // Un même élément d'un même serveur ne compte qu'une fois.
-        if self.groups[g].alts.iter().any(|(_, x)| x.src == k.src && x.id == k.id) {
+        if !self.seen.insert((keys.server.clone(), keys.id.clone())) {
             return;
         }
-        self.groups[g].rank = self.groups[g].rank.min(rank);
-        if let Some(x) = &k.guid {
-            self.by_guid.insert(x.clone(), g);
-        }
-        if let Some(x) = &k.mbid {
-            self.by_mb.insert(x.clone(), g);
-        }
-        let t = self.by_text.entry(k.text.clone()).or_default();
-        if !t.contains(&g) {
-            t.push(g);
-        }
-        self.groups[g].alts.push((item, k));
+        let seq = self.entries.len();
+        self.entries.push(Entry { item, keys, rank: (rank, order, seq) });
     }
 
-    fn sorted(&self) -> Vec<&Group<T>> {
-        let mut v: Vec<&Group<T>> = self.groups.iter().collect();
-        v.sort_by_key(|g| (g.rank, g.order));
-        v
+    /// Groupes (indices d'entrées), chaque groupe trié par pertinence, les groupes aussi.
+    fn groups(&self) -> Vec<Vec<usize>> {
+        let keys: Vec<Keys> = self.entries.iter().map(|e| e.keys.clone()).collect();
+        let labels = dedupe::cluster(&keys);
+        let mut by: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (i, l) in labels.into_iter().enumerate() {
+            by.entry(l).or_default().push(i);
+        }
+        let mut gs: Vec<Vec<usize>> = by.into_values().collect();
+        for g in gs.iter_mut() {
+            g.sort_by_key(|&i| self.entries[i].rank);
+        }
+        gs.sort_by_key(|g| self.entries[g[0]].rank);
+        gs
     }
 
-    /// Un élément par groupe (la première copie rencontrée), dans l'ordre de pertinence.
+    /// Un élément par groupe (sa copie la plus pertinente), dans l'ordre de pertinence.
     pub fn list(&self) -> Vec<T> {
-        self.sorted().into_iter().map(|g| g.alts[0].0.clone()).collect()
+        self.groups().into_iter().map(|g| self.entries[g[0]].item.clone()).collect()
     }
 
     /// Groupes d'au moins deux copies.
     pub fn duplicates(&self) -> Vec<Vec<T>> {
-        self.groups.iter().filter(|g| g.alts.len() > 1).map(|g| g.alts.iter().map(|(t, _)| t.clone()).collect()).collect()
+        self.groups().into_iter().filter(|g| g.len() > 1).map(|g| g.into_iter().map(|i| self.entries[i].item.clone()).collect()).collect()
     }
 }
 
@@ -357,6 +331,56 @@ mod tests {
         assert_eq!(dedupe(vec![g, k]).list().len(), 1);
         // Le même élément du même serveur n'est compté qu'une fois.
         assert_eq!(dedupe(vec![a.clone(), a]).duplicates().len(), 0);
+    }
+
+    /// Cas d'essai de la règle commune (mêmes attendus que le bureau).
+    #[test]
+    fn regle_commune() {
+        let with = |mut x: Track, guid: Option<&str>, mbid: Option<&str>| {
+            x.guid = guid.map(Into::into);
+            x.mbid = mbid.map(Into::into);
+            x
+        };
+        let n = |v: Vec<Track>| dedupe(v).list().len();
+        let base = |src: &str, id: &str| t(src, id, "Daft Punk", "One More Time", 320_000);
+        // Même GUID sur trois serveurs : un groupe.
+        let g = Some("plex://track/x");
+        assert_eq!(n(vec![with(base("plex:a", "1"), g, None), with(base("plex:b", "2"), g, None), with(base("plex:c", "3"), g, None)]), 1);
+        // Deux éditions (GUID différents) et une copie sans identifiant : jamais un seul groupe,
+        // et le même résultat dans tous les ordres.
+        let v = [with(base("plex:a", "1"), Some("plex://track/e1"), None), with(base("plex:b", "2"), Some("plex://track/e2"), None), base("ss-1", "x")];
+        let orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+        let shape = |o: &[usize; 3]| {
+            let mut d: Vec<Vec<String>> = dedupe(o.iter().map(|&i| v[i].clone()).collect()).duplicates().into_iter().map(|g| {
+                let mut u: Vec<String> = g.into_iter().map(|x| x.uid).collect();
+                u.sort();
+                u
+            }).collect();
+            d.sort();
+            (dedupe(o.iter().map(|&i| v[i].clone()).collect()).list().len(), d)
+        };
+        let first = shape(&orders[0]);
+        assert_eq!(first.0, 2);
+        for o in &orders {
+            assert_eq!(shape(o), first);
+        }
+        // Pont GUID + MBID, quel que soit l'ordre.
+        let a = with(t("plex:a", "1", "A", "Un", 200_000), Some("plex://track/x"), None);
+        let b = with(t("ss-1", "2", "B", "Deux", 200_000), None, Some("m"));
+        let c = with(t("plex:c", "3", "C", "Trois", 200_000), Some("plex://track/x"), Some("m"));
+        assert_eq!(n(vec![a.clone(), b.clone(), c.clone()]), 1);
+        assert_eq!(n(vec![b, c, a]), 1);
+        // Durées : 1,5 s d'écart réunis, 112 s séparés, inconnue d'un seul côté séparés.
+        assert_eq!(n(vec![t("plex:a", "1", "Air", "Kelly", 200_000), t("ss-1", "x", "Air", "Kelly", 201_500)]), 1);
+        assert_eq!(n(vec![t("plex:a", "1", "Air", "Kelly", 200_000), t("ss-1", "x", "Air", "Kelly", 312_000)]), 2);
+        assert_eq!(n(vec![t("plex:a", "1", "Air", "Kelly", 200_000), t("ss-1", "x", "Air", "Kelly", 0)]), 2);
+        // Deux copies sur un même serveur : deux entrées.
+        assert_eq!(n(vec![t("plex:a", "1", "Air", "Kelly", 200_000), t("plex:a", "2", "Air", "Kelly", 200_000)]), 2);
+        // Accents et casse.
+        assert_eq!(n(vec![t("plex:a", "1", "Beyoncé", "Halo", 200_000), t("ss-1", "x", "BEYONCE", "HALO", 200_000)]), 1);
+        // Artistes homonymes : sans identifiant dans le modèle iOS, réunis par le nom.
+        let ar = |src: &str, id: &str| Artist { uid: crate::model::uid(src, id), source_id: src.into(), id: id.into(), name: "Nirvana".into(), artwork: None, album_count: 0, liked: false };
+        assert_eq!(dedupe(vec![ar("plex:a", "1"), ar("ss-1", "2")]).list().len(), 1);
     }
 
     #[test]

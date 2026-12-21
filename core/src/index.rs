@@ -464,6 +464,7 @@ fn ss_track_row(t: &Value, src: &str) -> Row {
         parent_title: s(t, "album"),
         gp_rk,
         gp_title,
+        artist: s(t, "artist"),
         duration: n(t, "duration") * 1000,
         idx: n(t, "track"),
         part_key: id.clone(),
