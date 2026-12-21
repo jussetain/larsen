@@ -233,3 +233,25 @@ html.v-pip body:not(.mini) .player { display: none; }
 .ctx .vsub button.vsub-sw { flex: none; width: 26px; height: 26px; padding: 0; border-radius: 50%; }
 .ctx .vsub button.vsub-sw:hover { background: var(--sw); }
 .ctx .vsub-row { flex-wrap: wrap; }
+
+/* ── Fiche riche : réalisation et genres, distribution, titres associés, personne ── */
+.v-byline { margin-top: 6px; }
+.v-person { color: var(--text); font-weight: 700; cursor: pointer; text-decoration: underline; text-decoration-color: rgba(255, 255, 255, .28); text-underline-offset: 3px; }
+.v-person:hover { text-decoration-color: currentColor; }
+.v-detail > .shelf, .v-related > .shelf, .v-detail > .v-pgrid { margin-top: 34px; margin-bottom: 0; padding-left: 26px; }
+.v-related:empty { display: none; }
+.v-pcard { cursor: default; }
+.v-pcard[data-go] { cursor: pointer; }
+.v-pcard .cover { aspect-ratio: 1; }
+.v-pcard .cover img { object-fit: cover; }
+.v-pcard .card-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.v-absent { cursor: default; }
+.v-absent[data-act] { cursor: pointer; }
+.v-absent .cover { opacity: .42; }
+.v-absent .card-title { color: var(--text-dim, rgba(245, 243, 240, .66)); }
+.v-role { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.v-portrait { width: 220px; aspect-ratio: 1; border-radius: 50%; overflow: hidden; }
+.v-portrait img { width: 100%; height: 100%; object-fit: cover; }
+.v-pgrid .section-title { margin-bottom: 18px; }
+.v-pgrid .section-title .count { margin-left: 10px; }
+@media (max-width: 760px) { .v-detail > .shelf, .v-related > .shelf, .v-detail > .v-pgrid { padding-left: 0; } .v-portrait { width: 140px; } }

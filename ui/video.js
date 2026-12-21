@@ -18,7 +18,7 @@
 (() => {
   if (window.LARSEN_MOBILE || document.documentElement.classList.contains('ios')) return;
 
-  const VIEW_NAMES = new Set(['movies', 'shows', 'movie', 'show', 'vsearch']);
+  const VIEW_NAMES = new Set(['movies', 'shows', 'movie', 'show', 'vsearch', 'person']);
   const PAGE = 60;
   const SEARCH_PH = 'Rechercher un film, une série, un artiste, un titre';
   const musicPh = $('#search').placeholder;
@@ -37,6 +37,11 @@
   const rid = (it) => (REF.test(it?.ref || '') ? it.ref : int(it?.id));
   const idOf = (s) => (REF.test(String(s)) ? String(s) : int(s));
   const isPlex = (id) => String(id).startsWith('p~');
+  // Ce que le serveur gregoarr actif annonce (`features` de /server) : chaque bloc de la fiche
+  // riche reste masqué tant que le serveur ne l'annonce pas.
+  const feat = (f) => !!ST?.servers?.find((s) => s.source === ST.active)?.features?.includes(f);
+  const fromGreg = (it) => !it?.src || it.src.kind === 'gregoarr';
+  const openWeb = (url) => invoke('sys_open_url', { url }).catch((e) => toast(String(e)));
   const get = (endpoint, params) => invoke('video_get', {
     endpoint, params: Object.entries(params || {}).filter(([, v]) => v != null && v !== '').map(([k, v]) => [k, String(v)]),
   });
@@ -179,19 +184,41 @@
     },
     async movie(id) {
       const it = await get(`movies/${idOf(id)}`);
-      const sub = [it.year || '', runtime(it)].filter(Boolean);
-      return { html: detail(it, 'Film', sub, actions(it, '', it), details(it)), after: (root) => { const d = root.querySelector('.v-detail'); if (d) { d.__of = it; d.__play = it; } tint(it, root); fitSummary(root); } };
+      const sub = [it.year || '', runtime(it), it.certification || '', ratingText(it)].filter(Boolean);
+      return { html: detail(it, 'Film', sub, actions(it, '', it), `${extras(it)}${details(it)}`), after: (root) => { const d = root.querySelector('.v-detail'); if (d) { d.__of = it; d.__play = it; } tint(it, root); fitSummary(root); loadRelated(it, root); } };
     },
     async show(id) {
       const it = await get(`shows/${idOf(id)}`);
       // Épisodes spéciaux (saison 0) après les saisons.
       const seasons = [...(it.seasons || [])].sort((a, b) => (a.number === 0) - (b.number === 0) || a.number - b.number);
-      const sub = [it.year || '', seasons.length ? plural(seasons.filter((s) => s.number > 0).length || seasons.length, 'saison') : ''].filter(Boolean);
+      const sub = [it.year || '', seasons.length ? plural(seasons.filter((s) => s.number > 0).length || seasons.length, 'saison') : '', it.certification || '', ratingText(it)].filter(Boolean);
       const next = nextEpisode(seasons);
       const body = seasons.length ? `<div class="v-season" data-show="${rid(it)}">${seasonBlock(rid(it), seasons)}</div>` : emptyState('Aucun épisode');
       return {
-        html: detail(it, it.kind === 'anime' ? 'Animé' : 'Série', sub, actions(next, next ? [epCode(next), next.title].filter(Boolean).join(' · ') : '', it), `${body}${details(it, seasons)}`),
-        after: (root) => { const d = root.querySelector('.v-detail'); d.__seasons = seasons; d.__of = it; d.__play = next; tint(it, root); fitSummary(root); },
+        html: detail(it, it.kind === 'anime' ? 'Animé' : 'Série', sub, actions(next, next ? [epCode(next), next.title].filter(Boolean).join(' · ') : '', it), `${body}${extras(it)}${details(it, seasons)}`),
+        after: (root) => { const d = root.querySelector('.v-detail'); d.__seasons = seasons; d.__of = it; d.__play = next; tint(it, root); fitSummary(root); loadRelated(it, root); },
+      };
+    },
+    async person(id) {
+      let p;
+      try { p = await get(`people/${int(id)}`, { limit: 200 }); }
+      catch (e) { return { html: `<div class="page">${emptyState('Personne introuvable', esc(String(e)))}</div>` }; }
+      const credits = p.credits || [], here = credits.filter((c) => c.available && (c.id || c.ref)), away = credits.filter((c) => !(c.available && (c.id || c.ref)));
+      const year = (d) => (d ? String(d).slice(0, 4) : '');
+      const life = [p.birthday ? (p.deathday ? `${year(p.birthday)} – ${year(p.deathday)}` : `Naissance : ${dateFr(p.birthday)}`) : '', p.placeOfBirth || ''].filter(Boolean);
+      const role = (c) => c.character || c.job || '';
+      const card = (c) => anyCard(c).replace('<div class="card-sub">', `<div class="card-sub v-role" title="${esc(role(c))}">${esc(role(c))}</div><div class="card-sub">`);
+      const grid = (title, list) => (list.length ? `<section class="v-pgrid"><h2 class="section-title">${esc(title)}<span class="count">${list.length}</span></h2><div class="grid v-grid">${list.map(card).join('')}</div></section>` : '');
+      return {
+        html: `<div class="page v-detail v-person-page"><header class="v-hero"><div class="page-tint"></div>
+          <div class="cover v-portrait">${pic(p.photo)}<span class="ph">${I.user}</span></div>
+          <div class="v-hero-main"><div class="kicker">${esc(p.department === 'Acting' ? 'Interprète' : p.department === 'Directing' ? 'Réalisation' : p.department === 'Writing' ? 'Écriture' : 'Personne')}</div>
+            <h1 class="v-title" title="${esc(p.name)}">${esc(p.name)}</h1>
+            <div class="album-sub">${life.map((s, i) => `<span>${i ? '· ' : ''}${esc(s)}</span>`).join('')}</div>
+            ${p.biography ? `<p class="summary v-summary">${esc(p.biography)}</p><button class="link v-summary-more" data-act="v-summary" hidden>Plus</button>` : ''}</div></header>
+          ${grid('Dans la bibliothèque', here)}${grid('Autres titres', away)}
+          ${credits.length ? '' : emptyState('Aucun titre', 'Rien de connu pour cette personne.')}</div>`,
+        after: (root) => fitSummary(root),
       };
     },
     // Même structure que la recherche de musique : meilleur résultat, étagères, liste.
@@ -263,9 +290,11 @@
   // Bouton « Version » : la copie à lire (serveur), l'audio et les sous-titres, choisis avant de lancer.
   const PICK = new Map(); // titre → { audio, sub } ; chaque choix : { key, pick } (`pick` part vers Rust)
   function trackChoices(it, kind) {
-    if (Array.isArray(it?.tracks)) {
+    const detailed = Array.isArray(it?.tracks) ? it.tracks.filter((t) => t.type === kind)
+      : kind === 'audio' ? it?.media?.audioTracks : it?.media?.subtitleTracks;
+    if (Array.isArray(detailed)) {
       // Pistes du fichier, puis fichiers séparés : le rang est celui que le lecteur leur donnera.
-      const list = it.tracks.filter((t) => t.type === kind).sort((a, b) => (a.external ? 1 : 0) - (b.external ? 1 : 0));
+      const list = [...detailed].sort((a, b) => (a.external ? 1 : 0) - (b.external ? 1 : 0));
       return list.map((t, i) => ({
         key: `n${i + 1}`, pick: { n: i + 1, lang: t.language || '' },
         label: [langName(t.language) || `Piste ${i + 1}`, t.title, kind === 'audio' ? [codecName(t.codec), t.channels > 2 ? `${t.channels - 1}.1` : ''].filter(Boolean).join(' ') : (t.forced ? 'forcés' : t.sdh ? 'malentendants' : '')].filter(Boolean).join(' · '),
@@ -297,18 +326,21 @@
     const r = el.getBoundingClientRect();
     openMenu(r.left, r.bottom + 6, entries);
   }
+  // Bande-annonce : la première que le serveur donne (sa langue d'abord), ouverte dans le navigateur.
+  const trailerOf = (it) => (it?.trailers || []).find((t) => /^youtube$/i.test(t.site || '') && /^[\w-]{6,20}$/.test(t.key || ''));
+  const trailerBtn = (it) => (trailerOf(it) ? '<button class="btn-pill" data-act="v-trailer">Bande-annonce</button>' : '');
   // Boutons de la fiche : grand bouton de lecture (reprend là où on s'était arrêté), « Depuis le début ».
   // `of` : la fiche affichée (film ou série), pour le menu « … » ; `it` : ce qui se lit (film, épisode).
   function actions(it, label = '', of = null) {
     const more = of ? `<button class="icon-btn v-more" data-act="v-more" data-type="${esc(of.type)}" data-id="${rid(of)}" data-seen="${seen(of) ? 1 : 0}" ${tip('Plus d’actions')}>${I.more}</button>` : '';
-    if (!it) return more ? `<div class="actions">${more}</div>` : '';
-    if (!it.available) return `<div class="v-missing">Fichier indisponible</div>${more ? `<div class="actions">${more}</div>` : ''}`;
+    if (!it) return more ? `<div class="actions">${trailerBtn(of)}${more}</div>` : '';
+    if (!it.available) return `<div class="v-missing">Fichier indisponible</div>${more ? `<div class="actions">${trailerBtn(of)}${more}</div>` : ''}`;
     const attrs = `data-act="v-play" data-type="${esc(it.type)}" data-id="${rid(it)}"`;
     const pos = resumeMs(it), left = leftText(it);
     // Plusieurs copies : la reprise affichée est la plus récente, d'où qu'elle vienne ; elle est donnée au lecteur.
     const from = pos && it.alts?.length > 1 ? ` data-start="${int(pos)}"` : '';
     const version = hasVersion(it, of) ? `<button class="btn-pill v-version" data-act="v-version">Version${I.chevronDown}</button>` : '';
-    return `<div class="actions"><button class="btn-play-big" ${attrs}${from} title="${pos ? `Reprendre à ${fmt(pos)}` : 'Lire'}">${I.play}</button>${pos ? `<button class="btn-pill" ${attrs} data-start="0">Depuis le début</button>` : ''}${version}${more}</div>
+    return `<div class="actions"><button class="btn-play-big" ${attrs}${from} title="${pos ? `Reprendre à ${fmt(pos)}` : 'Lire'}">${I.play}</button>${pos ? `<button class="btn-pill" ${attrs} data-start="0">Depuis le début</button>` : ''}${version}${trailerBtn(of)}${more}</div>
       ${label || pos ? `<div class="v-next">${label ? `<div class="v-next-t" title="${esc(label)}">${esc(label)}</div>` : ''}${pos ? `${progBar(it)}<div class="v-next-s">Reprise à ${fmt(pos)}${left ? ` · ${esc(left)}` : ''}</div>` : ''}</div>` : ''}`;
   }
   const overview = (it) => (it.overview ? `<p class="summary v-summary">${esc(it.overview)}</p><button class="link v-summary-more" data-act="v-summary" hidden>Plus</button>` : '');
@@ -358,13 +390,54 @@
   }
   // Fiche d'un film ou d'une série : en-tête (affiche, titre, lecture, résumé), puis le contenu
   // sur toute la largeur. La teinte et l'image de fond restent à l'intérieur de l'en-tête.
+  const ratingText = (it) => { const r = Number(it?.rating?.tmdb ?? it?.rating?.value); return r > 0 ? `Note ${r.toFixed(1).replace('.', ',')}` : ''; };
+  // Lien vers la page d'une personne, quand le serveur sait la servir.
+  const canPeople = (it) => feat('people') && fromGreg(it);
+  const personLink = (p, it) => (canPeople(it) && int(p.personId) > 0 ? `<a class="v-person" data-go="person" data-id="${int(p.personId)}">${esc(p.name)}</a>` : esc(p.name));
+  function byline(it) {
+    const crew = it.credits?.crew || [];
+    const show = it.type === 'show';
+    const who = crew.filter((p) => (show ? ['Creator'] : ['Director', 'Réalisation']).includes(p.job)).slice(0, 3);
+    const parts = [who.length ? `${show ? 'Créée par' : 'Réalisé par'} ${who.map((p) => personLink(p, it)).join(', ')}` : '', esc((it.genres || []).slice(0, 3).join(', '))].filter(Boolean);
+    return parts.length ? `<div class="album-sub v-byline">${parts.map((s, i) => `<span>${i ? '· ' : ''}${s}</span>`).join('')}</div>` : '';
+  }
+  // Distribution : photo ronde, nom, rôle.
+  function castShelf(it) {
+    const cast = (it.credits?.cast || []).slice(0, 20), link = canPeople(it);
+    return shelf('Distribution', cast, (p) => `<div class="card round v-pcard"${link && int(p.personId) > 0 ? ` data-go="person" data-id="${int(p.personId)}"` : ''}>
+      <div class="cover">${pic(p.photo)}<span class="ph">${I.user}</span></div>
+      <div class="card-title" title="${esc(p.name)}">${esc(p.name)}</div><div class="card-sub" title="${esc(p.character || '')}">${esc(p.character || '')}</div></div>`);
+  }
+  // Titre connu de TMDB mais absent de la bibliothèque : la carte ouvre sa demande dans gregoarr (navigateur).
+  function absentCard(it) {
+    const url = /^https:\/\//.test(it.requestUrl || '') ? it.requestUrl : '';
+    return `<div class="card v-card v-absent"${url ? ` data-act="v-web" data-url="${esc(url)}" title="Demander dans gregoarr"` : ''}>
+      <div class="cover v-poster">${pic(it.poster)}<span class="ph">${I[it.type === 'show' ? 'tv' : 'film']}</span></div>
+      <div class="card-title" title="${esc(it.title)}">${esc(it.title)}</div>
+      <div class="card-sub">${esc([it.year || '', 'À demander'].filter(Boolean).join(' · '))}</div></div>`;
+  }
+  const anyCard = (it) => (it.available && (it.id || it.ref) ? posterCard(it) : absentCard(it));
+  // Titres associés : chargés après la fiche, pour ne pas la retarder.
+  async function loadRelated(it, root) {
+    const box = $('.v-related', root);
+    if (!box || !(feat('related') || ST?.mixed)) return;
+    try {
+      const r = await get(`${it.type === 'show' ? 'shows' : 'movies'}/${rid(it)}/related`);
+      const same = r.sameDirector || r.sameCreator;
+      const html = (same?.items?.length ? shelf(`${it.type === 'show' ? 'Par' : 'De'} ${same.person?.name || ''}`.trim(), same.items, anyCard) : '')
+        + (r.withLead?.items?.length ? shelf(`Avec ${r.withLead.person?.name || ''}`.trim(), r.withLead.items, anyCard) : '')
+        + shelf('Titres similaires', r.similar?.items || [], anyCard);
+      if (box.isConnected) box.innerHTML = html;
+    } catch { /* serveur sans TMDB (503) ou injoignable : pas de titres associés */ }
+  }
+  const extras = (it) => `${castShelf(it)}<div class="v-related"></div>`;
   function detail(it, kicker, sub, acts, body = '') {
     const pills = [definition(it.media?.height), hdrName(it.media?.hdr).split(' · ')[0], seen(it) ? 'Vu' : ''].filter(Boolean);
     return `<div class="page v-detail"><header class="v-hero"><div class="page-tint"></div>${it.backdrop ? `<div class="v-backdrop">${pic(it.backdrop)}</div>` : ''}
         <div class="cover v-poster v-poster-lg">${pic(it.poster)}<span class="ph">${I[it.type === 'show' ? 'tv' : 'film']}</span></div>
         <div class="v-hero-main"><div class="kicker">${esc(kicker)}</div><h1 class="v-title" title="${esc(it.title)}">${esc(it.title)}</h1>
           <div class="album-sub">${sub.map((s, i) => `<span>${i ? '· ' : ''}${esc(s)}</span>`).join('')}${pills.map((t) => `<span class="chip">${esc(t)}</span>`).join('')}</div>
-          ${acts}${overview(it)}</div></header>
+          ${byline(it)}${acts}${overview(it)}</div></header>
       ${body}</div>`;
   }
   Object.assign(VIEWS, VIDEO_VIEWS);
@@ -444,11 +517,16 @@
     'v-more': (el) => {
       const r = el.getBoundingClientRect(), type = el.dataset.type, id = idOf(el.dataset.id), was = el.dataset.seen === '1';
       const all = type === 'show' ? 'tout ' : '';
-      openMenu(r.left, r.bottom + 6, isPlex(id)
-        ? [{ label: was ? `Marquer ${all}comme non vu` : `Marquer ${all}comme vu`, run: () => setSeen(type, id, !was) }]
-        : [{ label: 'Copier le lien', run: () => copyLink(type, id) }]);
+      const of = el.closest('.v-detail')?.__of, web = /^https:\/\//.test(of?.webUrl || '') ? of.webUrl : '';
+      openMenu(r.left, r.bottom + 6, [
+        (isPlex(id) || feat('state')) && { label: was ? `Marquer ${all}comme non vu` : `Marquer ${all}comme vu`, run: () => setSeen(type, id, !was) },
+        !isPlex(id) && { label: 'Copier le lien', run: () => copyLink(type, id) },
+        web && { label: 'Ouvrir dans gregoarr', run: () => openWeb(web) },
+      ].filter(Boolean));
     },
     'v-version': versionMenu,
+    'v-trailer': (el) => { const t = trailerOf(el.closest('.v-detail')?.__of); if (t) openWeb(`https://www.youtube.com/watch?v=${t.key}`); },
+    'v-web': (el) => { if (/^https:\/\//.test(el.dataset.url || '')) openWeb(el.dataset.url); },
     'v-play': (el) => {
       const id = idOf(el.dataset.id), p = PICK.get(String(id)) || {};
       play({ type: el.dataset.type, id, startMs: el.dataset.start != null ? +el.dataset.start : null, audio: p.audio?.pick ?? null, sub: p.sub?.pick ?? null });
