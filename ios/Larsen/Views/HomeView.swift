@@ -85,7 +85,7 @@ struct HomeView: View {
                 ContentUnavailableView(
                     "Aucune bibliothèque",
                     systemImage: "music.note.house",
-                    description: Text("Aucun serveur ne répond pour l'instant. Tire vers le bas pour réessayer, ou ajoute une source dans les Réglages.")
+                    description: Text("Aucun serveur ne répond pour l'instant. Tirez vers le bas pour réessayer, ou ajoutez une source dans les Réglages.")
                 )
             } else if shelves.isEmpty && loading {
                 ProgressView()

@@ -68,7 +68,7 @@ pub fn worth(l: &Listen) -> bool {
 pub async fn post(http: &Client, url: &str, key: &str, plays: &[Listen]) -> Result<Value, String> {
     let base = norm_url(url);
     if base.is_empty() {
-        return Err("Saisis l'adresse du service.".into());
+        return Err("Saisissez l'adresse du service.".into());
     }
     let r = http
         .post(format!("{base}/api/music/plays"))

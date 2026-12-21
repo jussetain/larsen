@@ -124,7 +124,7 @@ fn fr_error(code: i64, msg: &str) -> String {
     }
 }
 
-const NOT_SUBSONIC: &str = "Réponse inattendue : ce n'est pas un serveur Subsonic (vérifie l'adresse).";
+const NOT_SUBSONIC: &str = "Réponse inattendue : ce n'est pas un serveur Subsonic (vérifiez l'adresse).";
 
 /// Lit une réponse JSON Subsonic : renvoie l'objet « subsonic-response » si status = ok.
 pub fn parse_response(bytes: &[u8]) -> Result<Value, Fail> {
@@ -159,7 +159,7 @@ pub async fn call(http: &Client, c: &Conn, endpoint: &str, extra: &[(&str, Strin
 pub fn normalize_url(u: &str) -> Result<String, String> {
     let mut s = u.trim().trim_end_matches('/').to_string();
     if s.is_empty() {
-        return Err("Indique l'adresse du serveur.".into());
+        return Err("Indiquez l'adresse du serveur.".into());
     }
     if !s.contains("://") {
         s = format!("https://{s}");

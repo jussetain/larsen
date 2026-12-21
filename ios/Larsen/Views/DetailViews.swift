@@ -264,7 +264,7 @@ struct PlaylistView: View {
         .confirmationDialog("Supprimer « \(title ?? playlist.title) » ?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Supprimer", role: .destructive) { Task { await deletePlaylist() } }
         } message: {
-            Text("La playlist est supprimée sur le serveur ; les titres restent dans ta bibliothèque.")
+            Text("La playlist est supprimée sur le serveur ; les titres restent dans la bibliothèque.")
         }
         .overlay {
             if tracks.isEmpty && loading {

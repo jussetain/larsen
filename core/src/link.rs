@@ -93,7 +93,7 @@ pub fn parse_poll(status: u16, body: &Value) -> Poll {
                 if key_ok(&key) {
                     Poll::Granted { username: util::s(body, "username"), key }
                 } else {
-                    Poll::Error("Clé reçue invalide : recommence la connexion.".into())
+                    Poll::Error("Clé reçue invalide : recommencez la connexion.".into())
                 }
             }
             _ => Poll::Error("Réponse du service inattendue.".into()),

@@ -85,7 +85,7 @@ struct SearchView: View {
                 }
             }
             if !downloads.enabled, !query.trimmingCharacters(in: .whitespaces).isEmpty, !searching {
-                Label("Pour chercher aussi hors de ta bibliothèque : Réglages › Service musical › Recherche et téléchargements.", systemImage: "arrow.down.circle")
+                Label("Pour chercher aussi hors de votre bibliothèque : Réglages › Service musical › Recherche et téléchargements.", systemImage: "arrow.down.circle")
                     .font(.aura(.caption, .semibold))
                     .foregroundStyle(Color.auraFaint)
                     .auraRow()
@@ -106,7 +106,7 @@ struct SearchView: View {
                 ContentUnavailableView(
                     "Rechercher",
                     systemImage: "magnifyingglass",
-                    description: Text(model.selectedLibrary.map { "Artistes, albums et titres de « \($0.title) »." } ?? "Ajoute d'abord une source.")
+                    description: Text(model.selectedLibrary.map { "Artistes, albums et titres de « \($0.title) »." } ?? "Ajoutez d'abord une source.")
                 )
             } else if isEmpty && searching {
                 ProgressView()

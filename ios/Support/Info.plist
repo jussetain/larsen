@@ -52,7 +52,7 @@
 		<true/>
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Larsen se connecte à ton serveur Plex ou Subsonic sur le réseau local pour lire ta musique.</string>
+	<string>Larsen se connecte à votre serveur Plex ou Subsonic sur le réseau local pour lire vos médias.</string>
 	<!-- Uniquement du HTTPS / TLS standard : exempté des formalités d'exportation (TestFlight). -->
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>

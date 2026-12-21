@@ -39,7 +39,7 @@ struct AddGregoarrView: View {
             } header: {
                 Text("Serveur gregoarr")
             } footer: {
-                Text("Pas de mot de passe à recopier : tu valides cet iPhone dans gregoarr, qui lui donne sa propre clé. Tu pourras la révoquer dans gregoarr › Compte › Appareils connectés.")
+                Text("Pas de mot de passe à recopier : vous validez cet iPhone dans gregoarr, qui lui donne sa propre clé. Vous pourrez la révoquer dans gregoarr › Compte › Appareils connectés.")
             }
             if let link {
                 Section("Code à valider") {
@@ -144,7 +144,7 @@ struct AddGregoarrView: View {
                 finish(error: "Accès refusé dans gregoarr.")
                 return
             case .expired:
-                finish(error: "Le code a expiré : recommence.")
+                finish(error: "Le code a expiré : recommencez.")
                 return
             case .linked(let source):
                 page = nil

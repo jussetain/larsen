@@ -24,7 +24,7 @@ const CHUNK: usize = 100;
 fn check_title(title: &str) -> Res<String> {
     let t = title.trim();
     if t.is_empty() {
-        return Err(CoreError::msg("Indique un nom de playlist."));
+        return Err(CoreError::msg("Indiquez un nom de playlist."));
     }
     Ok(t.chars().take(200).collect())
 }
@@ -53,7 +53,7 @@ impl LarsenCore {
                     let machine = plex::machine_of(&source).ok_or("Source Plex invalide.")?.to_string();
                     let ids = i.ids_on(&source, &tracks);
                     let mut chunks = ids.chunks(CHUNK);
-                    let first = chunks.next().ok_or("Ajoute au moins un titre de ce serveur à la playlist.")?;
+                    let first = chunks.next().ok_or("Ajoutez au moins un titre de ce serveur à la playlist.")?;
                     let path = format!("/playlists?type=audio&title={}&smart=0&uri={}", enc(&title), enc(&plex::items_uri(&machine, first)));
                     let v = i.plex_send(&source, Method::POST, &path).await?;
                     let mut p = match plex::items(&v).first() {

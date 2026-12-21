@@ -88,7 +88,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Sources")
                 } footer: {
-                    Text("Balaie une source vers la gauche pour la retirer seule. Les jetons et mots de passe sont rangés dans le trousseau de l'iPhone.")
+                    Text("Balayez une source vers la gauche pour la retirer seule. Les jetons et mots de passe sont rangés dans le trousseau de l'iPhone.")
                 }
 
                 Section {
@@ -118,7 +118,7 @@ struct SettingsView: View {
                     Text("Bibliothèque")
                 } footer: {
                     if model.hasPlex {
-                        Text("Les bibliothèques musicales que tes amis partagent avec toi sur Plex apparaissent aussi.")
+                        Text("Les bibliothèques musicales que vos amis partagent avec vous sur Plex apparaissent aussi.")
                     }
                 }
 
@@ -167,7 +167,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Paroles")
                 } footer: {
-                    Text("Quand ton serveur n'a pas de paroles synchronisées, Larsen peut demander à LRCLIB (lrclib.net) ; le service reçoit l'artiste, le titre, l'album et la durée du morceau. Désactivé par défaut.")
+                    Text("Quand le serveur n'a pas de paroles synchronisées, Larsen peut demander à LRCLIB (lrclib.net) ; le service reçoit l'artiste, le titre, l'album et la durée du morceau. Désactivé par défaut.")
                 }
 
                 CommonLibrarySection()
@@ -228,7 +228,7 @@ struct SettingsView: View {
             }
         } message: { s in
             Text(s.kind == .plex
-                 ? "Les jetons Plex seront effacés du trousseau. Tu pourras te reconnecter plus tard."
+                 ? "Les jetons Plex seront effacés du trousseau. Vous pourrez vous reconnecter plus tard."
                  : "« \(s.name) » et son mot de passe seront retirés de cet iPhone (rien n'est supprimé sur le serveur).")
         }
     }
@@ -298,7 +298,7 @@ struct ListensSection: View {
         } header: {
             Text("Service musical")
         } footer: {
-            Text("Branche Larsen à un logiciel qui trouve et télécharge de la musique (Gregoarr). Recherche et téléchargements : la recherche propose aussi ce qui manque à ta bibliothèque, à télécharger puis écouter. Découvertes du jour : une playlist quotidienne sur l'Accueil. Envoyer mes écoutes : chaque écoute (artiste, titre, album, durée écoutée) est transmise au service. La clé d'API est gardée dans le trousseau de l'iPhone.")
+            Text("Ce réglage relie Larsen à un logiciel qui trouve et télécharge de la musique (Gregoarr). Recherche et téléchargements : la recherche propose aussi ce qui manque à votre bibliothèque, à télécharger puis écouter. Découvertes du jour : une playlist quotidienne sur l'Accueil. Envoyer mes écoutes : chaque écoute (artiste, titre, album, durée écoutée) est transmise au service. La clé d'API est gardée dans le trousseau de l'iPhone.")
         }
         .onAppear { refresh(fill: true) }
     }
@@ -355,7 +355,7 @@ struct PlaybackLogView: View {
     var body: some View {
         List {
             if player.events.isEmpty {
-                Text("Rien pour l'instant : lance un titre.")
+                Text("Rien pour l'instant : lancez un titre.")
                     .foregroundStyle(.secondary)
             }
             ForEach(Array(player.events.enumerated().reversed()), id: \.offset) { _, line in

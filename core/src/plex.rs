@@ -128,7 +128,7 @@ pub async fn check_pin(http: &Client, cid: &str, id: u64) -> Result<Option<Strin
     let url = format!("https://plex.tv/api/v2/pins/{id}");
     let r = req(http, Method::GET, &url, cid, None).timeout(TIMEOUT).send().await.map_err(|e| e.to_string())?;
     if r.status().as_u16() == 404 {
-        return Err("Code expiré : recommence la connexion.".into());
+        return Err("Code expiré : recommencez la connexion.".into());
     }
     if !r.status().is_success() {
         return Err(format!("plex.tv a répondu {}", r.status()));
@@ -186,7 +186,7 @@ pub async fn resources(http: &Client, cid: &str, account_token: &str) -> Result<
     .await
     .map_err(|e| format!("Impossible de joindre plex.tv : {e}"))?;
     if r.status().as_u16() == 401 {
-        return Err("Session Plex expirée, reconnecte-toi.".into());
+        return Err("Session Plex expirée, reconnectez-vous.".into());
     }
     if !r.status().is_success() {
         return Err(format!("plex.tv a répondu {}", r.status()));
@@ -265,7 +265,7 @@ pub async fn send(http: &Client, cid: &str, c: &Conn, method: Method, path: &str
         .map_err(|e| Fail { net: true, msg: format!("Serveur Plex injoignable : {e}") })?;
     let st = r.status();
     if st.as_u16() == 401 {
-        return Err(Fail { net: false, msg: "Accès refusé par le serveur Plex (reconnecte-toi).".into() });
+        return Err(Fail { net: false, msg: "Accès refusé par le serveur Plex (reconnectez-vous).".into() });
     }
     if !st.is_success() {
         return Err(Fail { net: false, msg: format!("Plex a répondu {st}") });
@@ -594,7 +594,7 @@ pub fn parse_identity(v: &Value, uri: &str) -> Result<Server, String> {
 pub fn normalize_url(u: &str) -> Result<String, String> {
     let mut x = u.trim().trim_end_matches('/').to_string();
     if x.is_empty() {
-        return Err("Indique l'adresse du serveur Plex.".into());
+        return Err("Indiquez l'adresse du serveur Plex.".into());
     }
     if !x.contains("://") {
         x = format!("http://{x}");

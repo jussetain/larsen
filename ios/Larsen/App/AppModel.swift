@@ -174,7 +174,7 @@ final class AppModel {
         daily?.tracks[i].kept = kept
         do {
             try await core.dailyKeep(playlistId: id, position: position, kept: kept)
-            toast(kept ? "Gardé : ajouté à ta bibliothèque" : "Ne sera pas gardé")
+            toast(kept ? "Gardé : ajouté à la bibliothèque" : "Ne sera pas gardé")
         } catch {
             if daily?.id == id { daily?.tracks[i].kept = !kept }
             toast(describe(error))

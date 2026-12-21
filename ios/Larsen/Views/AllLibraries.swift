@@ -382,7 +382,7 @@ private struct IndexOverlay: View {
             ContentUnavailableView("Index indisponible", systemImage: "exclamationmark.triangle", description: Text(error))
         } else if empty {
             ContentUnavailableView("Index vide", systemImage: "tray",
-                                   description: Text("Lance une synchronisation dans Réglages › Bibliothèque commune."))
+                                   description: Text("Lancez une synchronisation dans Réglages › Bibliothèque commune."))
         }
     }
 }
@@ -435,7 +435,7 @@ struct IndexSection: View {
         } header: {
             Text("Index local")
         } footer: {
-            Text("Pour parcourir toutes les bibliothèques cochées comme une seule (Bibliothèque › Toutes les bibliothèques). Larsen recopie sur l'iPhone leurs titres, artistes et albums — jamais l'audio — en restant doux avec les serveurs de tes amis.")
+            Text("Pour parcourir toutes les bibliothèques cochées comme une seule (Bibliothèque › Toutes les bibliothèques). Larsen recopie sur l'iPhone leurs titres, artistes et albums — jamais l'audio — en restant doux avec les serveurs de vos amis.")
         }
         .confirmationDialog("Supprimer l'index local ?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Supprimer", role: .destructive) {

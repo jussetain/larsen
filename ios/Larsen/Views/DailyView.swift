@@ -152,7 +152,7 @@ struct DailyView: View {
                         }
                         .disabled(daily.playable.isEmpty)
                         .padding(.top, 6)
-                        Text("Garde un titre pour l'ajouter à ta bibliothèque ; les autres disparaissent au bout de 7 jours.")
+                        Text("Gardez un titre pour l'ajouter à votre bibliothèque ; les autres disparaissent au bout de 7 jours.")
                             .font(.aura(.footnote, .semibold))
                             .foregroundStyle(Color.auraFaint)
                             .multilineTextAlignment(.center)
@@ -255,7 +255,7 @@ struct DailyRow: View {
 
     /// « d'après Gotye – Hearts A Mess · ServeurAmi » (serveur d'un ami seulement), ou la raison de l'absence.
     private var subtitle: String {
-        guard let t = item.track else { return "Introuvable sur tes serveurs pour l'instant" }
+        guard let t = item.track else { return "Introuvable sur vos serveurs pour l'instant" }
         var parts: [String] = []
         if !item.because.isEmpty { parts.append("d'après \(item.because)") }
         // Serveur réellement utilisé (le titre a pu être trouvé ailleurs que là où le service l'annonçait).

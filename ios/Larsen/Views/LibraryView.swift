@@ -61,7 +61,7 @@ struct LibraryView: View {
         .auraScreen()
         .overlay {
             if model.selectedLibrary == nil {
-                ContentUnavailableView("Aucune bibliothèque", systemImage: "music.note.house", description: Text("Ajoute une source dans les Réglages."))
+                ContentUnavailableView("Aucune bibliothèque", systemImage: "music.note.house", description: Text("Ajoutez une source dans les Réglages."))
             }
         }
         .navigationTitle("Bibliothèque")
@@ -307,7 +307,7 @@ struct PlaylistsListView: View {
             } else if playlists.isEmpty, let errorText {
                 ContentUnavailableView("Playlists indisponibles", systemImage: "wifi.exclamationmark", description: Text(errorText))
             } else if playlists.isEmpty && !loading {
-                ContentUnavailableView("Aucune playlist", systemImage: "music.note.list", description: Text("Crée des playlists sur ton serveur, elles apparaîtront ici."))
+                ContentUnavailableView("Aucune playlist", systemImage: "music.note.list", description: Text("Créez des playlists sur votre serveur, elles apparaîtront ici."))
             }
         }
         .auraScreen()
@@ -356,7 +356,7 @@ struct LikedTracksView: View {
             } else if tracks.isEmpty, let errorText {
                 ContentUnavailableView("Titres indisponibles", systemImage: "wifi.exclamationmark", description: Text(errorText))
             } else if tracks.isEmpty && !loading {
-                ContentUnavailableView("Aucun titre aimé", systemImage: "heart", description: Text("Touche le cœur d'un titre pour le retrouver ici."))
+                ContentUnavailableView("Aucun titre aimé", systemImage: "heart", description: Text("Touchez le cœur d'un titre pour le retrouver ici."))
             }
         }
         .navigationTitle("Titres aimés")

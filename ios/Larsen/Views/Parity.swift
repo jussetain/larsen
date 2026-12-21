@@ -167,7 +167,7 @@ struct ExploreView: View {
                 if !decades.isEmpty {
                     VStack(alignment: .leading, spacing: 12) {
                         Text("Voyage dans le temps").auraTitle().accessibilityAddTraits(.isHeader)
-                        Text("Un mix au hasard d'une décennie de ta bibliothèque.")
+                        Text("Un mix au hasard d'une décennie de votre bibliothèque.")
                             .font(.aura(.subheadline, .semibold))
                             .foregroundStyle(Color.auraMuted)
                         LazyVGrid(columns: columns, spacing: 10) {
@@ -295,7 +295,7 @@ struct TracksListView: View {
             } else if tracks.isEmpty, let errorText {
                 ContentUnavailableView("Titres indisponibles", systemImage: "wifi.exclamationmark", description: Text(errorText))
             } else if tracks.isEmpty && !loading {
-                ContentUnavailableView("Aucun titre", systemImage: "music.note", description: Text("Ce tri n'est pas proposé par ton serveur."))
+                ContentUnavailableView("Aucun titre", systemImage: "music.note", description: Text("Ce tri n'est pas proposé par ce serveur."))
             }
         }
         .navigationTitle("Titres")
@@ -427,7 +427,7 @@ struct CommonLibrarySection: View {
         } header: {
             Text("Bibliothèque commune")
         } footer: {
-            Text("La recherche et les mix aléatoires réunissent les bibliothèques cochées (les tiennes, celles de tes amis et tes serveurs Subsonic). Les doublons sont fusionnés, et si un serveur est hors ligne, Larsen lit la copie d'un autre.")
+            Text("La recherche et les mix aléatoires réunissent les bibliothèques cochées (les vôtres, celles de vos amis et vos serveurs Subsonic). Les doublons sont fusionnés, et si un serveur est hors ligne, Larsen lit la copie d'un autre.")
         }
         if model.commonEnabled {
             IndexSection()
@@ -472,7 +472,7 @@ struct LastfmSection: View {
         } header: {
             Text("Last.fm")
         } footer: {
-            Text("Scrobble à la moitié du titre (ou après 4 minutes). Crée une clé sur last.fm/api/account/create ; clé, secret et session restent dans le trousseau de l'iPhone. Si ton compte Plex est déjà relié à Last.fm, délie-le pour éviter les doublons.")
+            Text("Scrobble à la moitié du titre (ou après 4 minutes). Créez une clé sur last.fm/api/account/create ; clé, secret et session restent dans le trousseau de l'iPhone. Si votre compte Plex est déjà relié à Last.fm, déliez-le pour éviter les doublons.")
         }
     }
 

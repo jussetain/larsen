@@ -119,7 +119,7 @@ impl LarsenCore {
     pub async fn lastfm_finish(&self, token: String) -> Res<String> {
         let i = self.inner.clone();
         on_rt(async move {
-            let (key, secret) = i.lastfm_keys().ok_or("Recommence la connexion à Last.fm.")?;
+            let (key, secret) = i.lastfm_keys().ok_or("Recommencez la connexion à Last.fm.")?;
             let mut p = base("auth.getSession", &key);
             p.insert("token".into(), token.trim().to_string());
             let v = call(&i.http, p, &secret, false).await.map_err(|e| CoreError::msg(format!("Autorisation non confirmée : {e}")))?;

@@ -79,7 +79,7 @@ private func stateText(_ s: Downloads.SongState) -> String? {
     switch s {
     case .waiting: "En attente de téléchargement"
     case .downloading: "Téléchargement…"
-    case .importing: "Import sur ton serveur…"
+    case .importing: "Import sur le serveur…"
     case .ready: "Prêt à écouter"
     case .failed(let m): m
     case .none: nil
@@ -175,7 +175,7 @@ struct RemoteAlbumRow: View {
 func progress(_ r: RemoteRequest, ready: Int) -> String {
     var parts = ["\(r.done) sur \(r.wanted) titre\(r.wanted > 1 ? "s" : "") téléchargé\(r.done > 1 ? "s" : "")"]
     if r.failed > 0 { parts.append("\(r.failed) en échec") }
-    if r.done > 0 && ready < r.done && r.pending == 0 { parts.append("import sur ton serveur…") }
+    if r.done > 0 && ready < r.done && r.pending == 0 { parts.append("import sur le serveur…") }
     return parts.joined(separator: " · ")
 }
 

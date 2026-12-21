@@ -391,7 +391,7 @@ struct LyricsView: View {
                     systemImage: "quote.bubble",
                     description: Text(model.preferences.lrclib
                         ? "Aucune parole trouvée pour ce titre."
-                        : "Aucune parole sur le serveur. Tu peux activer LRCLIB dans Réglages › Paroles.")
+                        : "Aucune parole sur le serveur. Vous pouvez activer LRCLIB dans Réglages › Paroles.")
                 )
             }
         }

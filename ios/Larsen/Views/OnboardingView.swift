@@ -23,7 +23,7 @@ struct OnboardingView: View {
             VStack(spacing: 10) {
                 Text("Larsen")
                     .auraTitle(.largeTitle)
-                Text("Ta musique, depuis ton serveur Plex ou Subsonic.")
+                Text("Votre musique, depuis votre serveur Plex ou Subsonic.")
                     .font(.aura(.title3, .semibold))
                     .multilineTextAlignment(.center)
                     .foregroundStyle(Color.auraMuted)
@@ -48,7 +48,7 @@ struct OnboardingView: View {
                     Label("Se connecter avec gregoarr", systemImage: "person.badge.key")
                 }
                 .buttonStyle(AuraSecondaryButtonStyle())
-                Text("Plex et Subsonic sont facultatifs : tu peux en ajouter un, l'autre ou les deux.")
+                Text("Plex et Subsonic sont facultatifs : vous pouvez en ajouter un, l'autre ou les deux.")
                     .font(.aura(.footnote, .semibold))
                     .foregroundStyle(Color.auraFaint)
                     .padding(.top, 4)
@@ -123,7 +123,7 @@ final class WebAuth: NSObject, WKNavigationDelegate, WKUIDelegate, UIAdaptivePre
     /// Bandeau « Ton code : ABCD » au-dessus de la page, à saisir une fois connecté.
     private static func withCodeBanner(_ web: WKWebView, code: String) -> UIView {
         let hint = UILabel()
-        hint.text = "Connecte-toi, puis saisis ce code :"
+        hint.text = "Connectez-vous, puis saisissez ce code :"
         hint.font = .preferredFont(forTextStyle: .subheadline)
         hint.textColor = .secondaryLabel
         hint.adjustsFontForContentSizeCategory = true
@@ -189,7 +189,7 @@ struct AddPlexView: View {
     var body: some View {
         Form {
             Section {
-                Text("Connecte ton compte Plex : Larsen trouve tes serveurs et ceux que tes amis partagent avec toi.")
+                Text("Connectez votre compte Plex : Larsen trouve vos serveurs et ceux que vos amis partagent avec vous.")
                     .foregroundStyle(.secondary)
             }
             Section {
@@ -285,7 +285,7 @@ struct AddPlexView: View {
                     dismiss()
                 } else {
                     code = nil
-                    errorText = "Connexion non confirmée. Réessaie."
+                    errorText = "Connexion non confirmée. Réessayez."
                 }
             } catch is CancellationError {
             } catch {

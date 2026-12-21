@@ -207,7 +207,7 @@ impl LarsenCore {
                 id: s.id.clone(),
                 kind: SourceKind::Subsonic,
                 name: s.name.clone(),
-                detail: if revoked { "Accès révoqué : reconnecte-toi".into() } else { format!("{} · {}", s.url, s.username) },
+                detail: if revoked { "Accès révoqué : reconnectez-vous".into() } else { format!("{} · {}", s.url, s.username) },
                 relink_url: revoked.then(|| s.url.clone()),
             });
         }
@@ -287,7 +287,7 @@ impl LarsenCore {
             let uri = plex::normalize_url(&url)?;
             let token = token.trim().to_string();
             if token.is_empty() {
-                return Err(CoreError::msg("Indique le jeton X-Plex-Token."));
+                return Err(CoreError::msg("Indiquez le jeton X-Plex-Token."));
             }
             let cid = i.cfg().client_id;
             let srv = plex::identify(&i.http, &cid, &uri, &token).await?;
@@ -324,10 +324,10 @@ impl LarsenCore {
             let user = username.trim().to_string();
             let key = api_key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
             if key.is_none() && user.is_empty() {
-                return Err(CoreError::msg("Indique le nom d'utilisateur."));
+                return Err(CoreError::msg("Indiquez le nom d'utilisateur."));
             }
             if key.is_none() && password.is_empty() {
-                return Err(CoreError::msg("Indique le mot de passe."));
+                return Err(CoreError::msg("Indiquez le mot de passe."));
             }
             let apikey = key.is_some();
             let secret = key.unwrap_or(password);
@@ -351,7 +351,7 @@ impl LarsenCore {
                 Err(e) => return Err(CoreError::msg(format!("Serveur injoignable : {e}"))),
             };
             if !link::is_gregoarr(&ping) {
-                return Err(CoreError::msg("Ce serveur ne s'annonce pas comme gregoarr (vérifie l'adresse, préfixe compris)."));
+                return Err(CoreError::msg("Ce serveur ne s'annonce pas comme gregoarr (vérifiez l'adresse, préfixe compris)."));
             }
             let device: String = device.trim().chars().take(60).collect();
             let device = if device.is_empty() { "iPhone".to_string() } else { device };
@@ -909,7 +909,7 @@ impl LarsenCore {
         on_rt(async move {
             let key = match api_key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty()) {
                 Some(k) => k,
-                None => i.secrets.get(KEY_LISTENS).ok_or("Saisis la clé d'API.")?,
+                None => i.secrets.get(KEY_LISTENS).ok_or("Saisissez la clé d'API.")?,
             };
             listens::post(&i.http, &url, &key, &[]).await?;
             Ok(())
@@ -986,7 +986,7 @@ impl Inner {
     /// Un serveur injoignable garde ses bibliothèques connues (il reviendra).
     async fn discover_plex(&self) -> Res<()> {
         let cid = self.cfg().client_id;
-        let tok = self.secrets.get(KEY_PLEX_ACCOUNT).ok_or("Session Plex absente : reconnecte-toi.")?;
+        let tok = self.secrets.get(KEY_PLEX_ACCOUNT).ok_or("Session Plex absente : reconnectez-vous.")?;
         let res = plex::resources(&self.http, &cid, &tok).await?;
         let http = &self.http;
         let jobs = res.iter().map(|r| {
@@ -1054,7 +1054,7 @@ impl Inner {
             c.plex_servers.iter().find(|s| s.machine_id == machine).cloned()
         }
         .ok_or("Serveur Plex inconnu : actualise les bibliothèques.")?;
-        let token = self.secrets.get(&key_plex_server(machine)).ok_or("Jeton du serveur introuvable : reconnecte-toi à Plex.")?;
+        let token = self.secrets.get(&key_plex_server(machine)).ok_or("Jeton du serveur introuvable : reconnectez-vous à Plex.")?;
         Ok(plex::Conn { machine_id: srv.machine_id, uri: srv.uri, token })
     }
 
@@ -1137,9 +1137,9 @@ impl Inner {
         }
         .ok_or("Source Subsonic inconnue.")?;
         if s.auth == subsonic::REVOKED {
-            return Err(CoreError::msg("Accès révoqué par le serveur : reconnecte la source (Réglages › Sources)."));
+            return Err(CoreError::msg("Accès révoqué par le serveur : reconnectez la source (Réglages › Sources)."));
         }
-        let secret = self.secrets.get(&key_subsonic(id)).ok_or("Mot de passe introuvable dans le trousseau : ajoute la source à nouveau.")?;
+        let secret = self.secrets.get(&key_subsonic(id)).ok_or("Mot de passe introuvable dans le trousseau : ajoutez la source à nouveau.")?;
         let legacy = self.legacy.lock().unwrap().contains(&s.url);
         Ok(subsonic::Conn { id: s.id, base: s.url, user: s.username, secret, legacy, salt: self.salt.clone(), apikey: s.auth == "apikey" })
     }
@@ -1161,7 +1161,7 @@ impl Inner {
             // la source propose « Se reconnecter ».
             Err(f) if f.code == 44 && c.apikey => {
                 self.revoke_subsonic(&c.id);
-                Err(CoreError::msg("Accès révoqué par le serveur : reconnecte la source (Réglages › Sources)."))
+                Err(CoreError::msg("Accès révoqué par le serveur : reconnectez la source (Réglages › Sources)."))
             }
             r => Ok(r?),
         }

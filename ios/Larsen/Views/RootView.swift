@@ -134,7 +134,7 @@ struct MiniPlayer: View {
                     .foregroundStyle(Color.auraText)
                     .lineLimit(1)
                 if !compact {
-                    Text(player.current?.artist ?? "Mélange toute ta bibliothèque")
+                    Text(player.current?.artist ?? "Toute la bibliothèque en aléatoire")
                         .font(.aura(.caption, .semibold))
                         .foregroundStyle(player.current == nil ? Color.auraFaint : Color.auraMuted)
                         .lineLimit(1)
