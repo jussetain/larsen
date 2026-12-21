@@ -2,7 +2,7 @@
 
 *Dernière mise à jour : 19 décembre 2026*
 
-Larsen est un lecteur de musique pour vos propres serveurs Plex et OpenSubsonic. L'application ne fournit aucun contenu et **ne collecte aucune donnée** : pas de compte Larsen, pas de publicité, pas de statistiques d'usage, pas de traceur.
+Larsen est un lecteur de musique, de films et de séries pour vos propres serveurs Plex, OpenSubsonic et gregoarr. L'application ne fournit aucun contenu et **ne collecte aucune donnée** : pas de compte Larsen, pas de publicité, pas de statistiques d'usage, pas de traceur.
 
 ## Ce que l'application contacte
 

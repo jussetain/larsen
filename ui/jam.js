@@ -938,7 +938,7 @@
       if (P.cur) { P.restorePos = s.pos || 0; load(false); }
       else {
         OndeEngine.stop();
-        $('#pbTitle').textContent = 'Rien en lecture'; $('#pbArtist').textContent = 'Choisis un album pour commencer'; $('#pbCover').innerHTML = '';
+        $('#pbTitle').textContent = 'Rien en lecture'; $('#pbArtist').textContent = 'Choisissez un film ou un album'; $('#pbCover').innerHTML = '';
       }
       saveQueue();
     } else if (j.role === 'guest') { OndeEngine.stop(); }

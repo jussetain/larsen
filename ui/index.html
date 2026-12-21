@@ -33,17 +33,19 @@
 
   <nav class="rail">
     <div class="rail-logo" data-tauri-drag-region><span class="logo-mark"></span></div>
-    <a class="nav-item" data-go="home" data-tip="Accueil"><span data-i="home"></span></a>
-    <a class="nav-item" data-go="explore" data-tip="Explorer"><span data-i="sparkle"></span></a>
-    <a class="nav-item" data-go="albums" data-tip="Albums"><span data-i="disc"></span></a>
-    <a class="nav-item" data-go="artists" data-tip="Artistes"><span data-i="user"></span></a>
-    <a class="nav-item" data-go="tracks" data-tip="Titres"><span data-i="note"></span></a>
-    <a class="nav-item" data-go="recent" data-tip="Récemment ajoutés"><span data-i="added"></span></a>
-    <a class="nav-item" data-go="playlists" data-tip="Playlists"><span data-i="playlist"></span></a>
-    <a class="nav-item" data-go="liked" data-tip="Titres aimés"><span data-i="heart"></span></a>
-    <!-- Vidéo (video.js) : révélés seulement si un serveur vidéo répond -->
-    <a class="nav-item" data-go="movies" data-tip="Films" hidden><span data-i="film"></span></a>
-    <a class="nav-item" data-go="shows" data-tip="Séries" hidden><span data-i="tv"></span></a>
+    <a class="nav-item" data-go="home" data-tip="Accueil"><span data-i="home"></span><span class="nav-l">Accueil</span></a>
+    <!-- Vidéo (video.js) : groupe révélé seulement si un serveur vidéo répond -->
+    <div class="nav-group" data-group="video" hidden>Vidéo</div>
+    <a class="nav-item" data-go="movies" data-tip="Films" hidden><span data-i="film"></span><span class="nav-l">Films</span></a>
+    <a class="nav-item" data-go="shows" data-tip="Séries" hidden><span data-i="tv"></span><span class="nav-l">Séries</span></a>
+    <div class="nav-group" data-group="music">Musique</div>
+    <a class="nav-item" data-go="explore" data-tip="Explorer"><span data-i="sparkle"></span><span class="nav-l">Explorer</span></a>
+    <a class="nav-item" data-go="albums" data-tip="Albums"><span data-i="disc"></span><span class="nav-l">Albums</span></a>
+    <a class="nav-item" data-go="artists" data-tip="Artistes"><span data-i="user"></span><span class="nav-l">Artistes</span></a>
+    <a class="nav-item" data-go="tracks" data-tip="Titres"><span data-i="note"></span><span class="nav-l">Titres</span></a>
+    <a class="nav-item" data-go="recent" data-tip="Récemment ajoutés"><span data-i="added"></span><span class="nav-l">Ajouts récents</span></a>
+    <a class="nav-item" data-go="playlists" data-tip="Playlists"><span data-i="playlist"></span><span class="nav-l">Playlists</span></a>
+    <a class="nav-item" data-go="liked" data-tip="Titres aimés"><span data-i="heart"></span><span class="nav-l">Titres aimés</span></a>
     <div class="rail-sp" data-tauri-drag-region></div>
     <button class="server" data-act="server-menu" data-tip="Serveur et réglages">
       <span class="dot"></span><span class="server-name" id="serverName">—</span>
@@ -78,7 +80,7 @@
       <div class="pb-disc" data-act="np-open" title="Plein écran"><div id="pbCover" class="pb-cover"></div></div>
       <div class="pb-meta">
         <div id="pbTitle" class="pb-title">Rien en lecture</div>
-        <div id="pbArtist" class="pb-artist">Choisis un album pour commencer</div>
+        <div id="pbArtist" class="pb-artist">Choisissez un film ou un album</div>
       </div>
     </div>
     <div class="pb-center">
@@ -155,7 +157,7 @@
     <div class="auth-card">
       <div class="auth-logo"><span class="logo-mark big"></span></div>
       <h1>Larsen</h1>
-      <p class="tag">Ta musique, enfin belle.</p>
+      <p class="tag">Musique et films, chez vous.</p>
       <div id="authBody"></div>
     </div>
   </section>

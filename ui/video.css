@@ -163,6 +163,8 @@ html.v-pip body::before { content: ""; position: fixed; inset: 0; z-index: -1; b
 /* ── Barre vidéo : remplace le pied lecteur tant qu'une séance est active (lecture dans mpv).
       Mêmes dimensions, même fond et mêmes boutons que `.player`. ── */
 html:not(.v-embed) body.video-on:not(.mini) .player { display: none; }
+/* Windows : film réduit en incrustation, la barre vidéo tient le pied lecteur. */
+html.v-pip body:not(.mini) .player { display: none; }
 .vbar {
   position: fixed; z-index: 30; bottom: 20px; left: calc(var(--rail) + (100vw - var(--rail) - var(--queue)) / 2); transform: translateX(-50%);
   width: min(880px, calc(100vw - var(--rail) - var(--queue) - 48px)); height: 88px; border-radius: 32px; padding: 0 18px 0 13px;

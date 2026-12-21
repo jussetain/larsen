@@ -1,6 +1,6 @@
 # Larsen
 
-Un lecteur de musique pour **Plex** et **Subsonic / OpenSubsonic** (Navidrome, Gonic, Airsonic…), rapide et soigné, pour Windows et Linux.
+Un lecteur de musique, de films et de séries pour vos propres serveurs : **Plex**, **Subsonic / OpenSubsonic** (Navidrome, Gonic, Airsonic…) et **gregoarr**. Rapide et soigné, pour Windows et Linux.
 Tauri 2 (Rust) + interface web légère, sans Electron.
 
 ## Télécharger
@@ -12,6 +12,8 @@ Les versions prêtes à installer sont dans les [Releases](../../releases) :
 
 ## Fonctions
 
+- Musique et vidéo dans la même application : accueil commun (« Reprendre », ajouts récents), une seule recherche, une seule barre de lecture
+- Films et séries d'un serveur gregoarr : fiches, reprise de lecture, lecture par mpv dans la fenêtre de Larsen (Windows), pistes audio et sous-titres, liens `larsen://`
 - Sources : Plex (connexion par le navigateur, choix du serveur, connexion locale / distante / relais) et/ou serveurs Subsonic / OpenSubsonic (jeton salé ou clé d'API ; mots de passe dans le trousseau du système)
 - Sur les titres Subsonic, seulement les fonctions natives de l'API : listes d'albums, recherche, titres similaires, meilleurs titres, favoris, notes, playlists, paroles (songLyrics), ReplayGain
 - Lecture sans blanc, fondu enchaîné (« fondus intelligents »), nivellement du volume via l'analyse Plex, égaliseur 10 bandes

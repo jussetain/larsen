@@ -1033,11 +1033,14 @@
   function searchPage(q, r) {
     lastSearch = { q, r };
     const busy = r.pending ? '<span class="sr-pending inline">Recherche dans les autres bibliothèques…</span>' : '';
+    // Films, séries et épisodes trouvés par le serveur vidéo (video.js), en tête de page.
+    const video = window.OndeVideo?.searchHtml(q) || '';
     if (!r.artists.length && !r.albums.length && !r.tracks.length && !r.playlists.length) {
+      if (video) return `<div class="page lib-page"><div class="page-head"><div><div class="kicker">Recherche</div><h1 class="page-title">« ${esc(q)} »</h1></div>${busy}</div>${video}</div>`;
       return r.pending ? `<div class="page lib-page"><div class="page-head"><div><div class="kicker">Recherche</div><h1 class="page-title">« ${esc(q)} »</h1></div></div>${busy}</div>`
         : `<div class="page">${emptyState('Aucun résultat', `Rien trouvé pour « ${q} ».`)}</div>`;
     }
-    let html = `<div class="page lib-page"><div class="page-head"><div><div class="kicker">Recherche${window.OndeMulti?.merged() ? ` · ${plural(OndeMulti.libCount(), 'bibliothèque')}` : ''}</div><h1 class="page-title">« ${esc(q)} »</h1></div>${busy}</div>`;
+    let html = `<div class="page lib-page"><div class="page-head"><div><div class="kicker">Recherche${window.OndeMulti?.merged() ? ` · ${plural(OndeMulti.libCount(), 'bibliothèque')}` : ''}</div><h1 class="page-title">« ${esc(q)} »</h1></div>${busy}</div>${video}`;
     const b = r.best;
     if (b) {
       const bm = pickSource(b.m);

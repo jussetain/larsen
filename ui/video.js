@@ -5,7 +5,7 @@
    • Rail : « Films » et « Séries » (les animés sont un onglet de Séries), masqués tant qu'aucun
      serveur vidéo ne répond. Sans serveur vidéo, rien ne change dans l'application.
    • Vues : movies, shows (grilles d'affiches, tri, chargement par pages), movie, show
-     (saisons, épisodes), vsearch (le champ du haut cherche dans la vidéo sur ces vues).
+     (saisons, épisodes), vsearch. Le champ du haut cherche partout : les résultats vidéo ouvrent la page de recherche.
    • Les images viennent directement du serveur (URL à jeton rendues absolues par Rust),
      sans en-tête Referer.
    • Lecture : mpv dans sa propre fenêtre, lancé et piloté par Rust (`video_play`, `video_ctl`).
@@ -20,7 +20,7 @@
 
   const VIEW_NAMES = new Set(['movies', 'shows', 'movie', 'show', 'vsearch']);
   const PAGE = 60;
-  const SEARCH_PH = 'Rechercher un film, une série, un épisode';
+  const SEARCH_PH = 'Rechercher un film, une série, un artiste, un titre';
   const musicPh = $('#search').placeholder;
 
   /* ───────────────────────── État et appels ───────────────────────── */
@@ -35,7 +35,7 @@
   });
   async function refresh(force = false) {
     try { ST = await invoke('video_status', { refresh: force }); } catch { ST = null; }
-    $$('.nav-item[data-go="movies"], .nav-item[data-go="shows"]').forEach((n) => { n.hidden = !on(); });
+    $$('.nav-item[data-go="movies"], .nav-item[data-go="shows"], .nav-group[data-group="video"]').forEach((n) => { n.hidden = !on(); });
     window.OndeSources?.paint();
     return on();
   }
@@ -316,6 +316,66 @@
   }
   Object.assign(VIEWS, VIDEO_VIEWS);
 
+  /* ───────────────────────── Accueil et recherche : vidéo et musique ensemble ───────────────────────── */
+  // Recherche : les films, séries et épisodes trouvés se placent en tête de la page de résultats
+  // de la musique. `searchHtml` rend ce qui est déjà connu (library.js s'en sert à chaque rendu).
+  const FOUND = new Map(); // requête → HTML ('' : rien trouvé)
+  async function searchFetch(q) {
+    if (FOUND.has(q)) return FOUND.get(q);
+    let html = '';
+    try {
+      const r = await get('search', { q });
+      const ep = r.episodes || [];
+      html = shelf('Films', r.movies || [], posterCard) + shelf('Séries', r.shows || [], posterCard)
+        + (ep.length ? `<section class="shelf"><div class="shelf-head"><h2>Épisodes</h2></div><div class="v-eps">${ep.slice(0, 6).map((e) => episodeRow(e, { showTitle: true })).join('')}</div></section>` : '');
+      if (html) html = `<div class="v-sr">${html}</div>`;
+    } catch { /* serveur vidéo injoignable : la recherche reste celle de la musique */ }
+    if (FOUND.size > 30) FOUND.clear();
+    FOUND.set(q, html);
+    return html;
+  }
+  const searchHtml = (q) => (on() && FOUND.get(q)) || '';
+  function placeSearch(root, q, html) {
+    const cur = H.stack[H.i];
+    if (!html || cur?.name !== 'search' || cur.arg !== q || $('.v-sr', root)) return;
+    const head = $('.page-head', root);
+    if (head) head.insertAdjacentHTML('afterend', html);
+    else ($('.view', root) || root).innerHTML = `<div class="page lib-page"><div class="page-head"><div><div class="kicker">Recherche</div><h1 class="page-title">« ${esc(q)} »</h1></div></div>${html}</div>`;
+  }
+  // Accueil : « Reprendre », films et séries récents, avant les étagères de musique.
+  let homeHtml = '';
+  function placeHome(root, html) {
+    const old = $('.v-home', root), hero = $('.hero', root);
+    if (old && old.dataset.k === String(html.length)) return;
+    old?.remove();
+    if (html && hero) hero.insertAdjacentHTML('afterend', `<div class="v-home" data-k="${html.length}">${html}</div>`);
+  }
+  async function homeVideo(root) {
+    if (!on()) return;
+    const entry = H.stack[H.i];
+    if (homeHtml) placeHome(root, homeHtml);
+    try {
+      const [mv, sh] = await Promise.all([get('movies', { sort: 'added', limit: 40 }), get('shows', { sort: 'added', limit: 40 })]);
+      const movies = mv.items || [], shows = sh.items || [];
+      const going = [...movies.filter((m) => m.available && resumeMs(m) > 0), ...shows.filter((s) => !seen(s) && int(s.state?.plays) > 0 && int(s.unwatchedCount) > 0)];
+      homeHtml = shelf('Reprendre', going, posterCard) + shelf('Films récents', movies.slice(0, 20), posterCard) + shelf('Séries récentes', shows.slice(0, 20), posterCard);
+      if (H.stack[H.i] === entry) placeHome(root, homeHtml);
+    } catch { /* serveur vidéo injoignable : accueil de la musique seule */ }
+  }
+  // Les vues « home » et « search » sont posées par des scripts chargés après celui-ci.
+  document.addEventListener('DOMContentLoaded', () => {
+    const baseHome = VIEWS.home, baseSearch = VIEWS.search;
+    VIEWS.home = async (arg) => {
+      const out = await baseHome(arg);
+      return { html: out.html, after: (root) => { const r = out.after?.(root); homeVideo(root); return r; } };
+    };
+    VIEWS.search = async (q) => {
+      const found = q && on() ? searchFetch(q) : null;
+      const out = await baseSearch(q);
+      return { html: out.html, after: (root) => { const r = out.after?.(root); found?.then((html) => placeSearch(root, q, html)); return r; } };
+    };
+  });
+
   /* ───────────────────────── Actions ───────────────────────── */
   Object.assign(ACTIONS, {
     'v-sort': (el) => { localStorage.setItem(`onde.video.sort.${el.dataset.k}`, el.dataset.v); H.stack[H.i].scroll = 0; render(); },
@@ -404,6 +464,42 @@
     document.body.append(ui);
   }
   const q = (sel) => ui.querySelector(sel);
+  // Windows : quand le film est réduit en incrustation, il tient aussi le pied lecteur (même
+  // gabarit que celui de la musique). L'écran de lecture a ses propres contrôles.
+  let bar = null;
+  if (EMBED) {
+    bar = document.createElement('footer');
+    bar.className = 'vbar';
+    bar.hidden = true;
+    bar.innerHTML = `<div class="pb-left"><div class="pb-disc" data-tip="Ouvrir la fiche"><div class="pb-cover"></div></div>
+        <div class="pb-meta"><div class="pb-title v-t"></div><div class="pb-artist v-s"></div></div></div>
+      <div class="pb-center"><div class="controls">${B.back}${B.toggle}${B.fwd}${B.next}</div>${B.seek}</div>
+      <div class="pb-right">${B.audio}${B.subs}${B.chap}${B.mute}${B.vol}<button class="ctl" data-act="v-grow" ${tip('Agrandir')}>${I.expand}</button>${B.stop}</div>`;
+    document.body.append(bar);
+  }
+  const bq = (sel) => bar.querySelector(sel);
+  function paintBar() {
+    if (!bar || !SES) return;
+    const st = SES.state, d = durationMs(), f = d ? clamp(st.positionMs / d, 0, 1) : 0;
+    bq('.v-toggle').innerHTML = st.paused ? I.play : I.pause;
+    bq('.v-mute').innerHTML = q('.v-mute').innerHTML;
+    bq('.v-subs').classList.toggle('on', st.sid != null);
+    bq('.vvol').style.setProperty('--v', clamp((st.volume ?? 100) / 100, 0, 1));
+    bar.classList.toggle('buffering', !!st.buffering);
+    if (!dragging) { bq('.vseek').style.setProperty('--v', f); bq('.vt-cur').textContent = fmt(st.positionMs); }
+    bq('.vt-dur').textContent = fmt(d);
+    bq('.v-chap').hidden = (SES.chapters?.length || 0) < 2;
+  }
+  function paintBarInfo() {
+    if (!bar || !SES) return;
+    const it = SES.info.item || {}, ep = it.type === 'episode';
+    bq('.v-t').textContent = q('.v-t').textContent;
+    bq('.v-s').textContent = q('.v-s').textContent;
+    bq('.v-next').hidden = !SES.info.next;
+    bq('.pb-cover').innerHTML = `${pic(it.poster)}<span class="ph">${I[ep ? 'tv' : 'film']}</span>`;
+    const disc = bq('.pb-disc'), id = ep ? int(it.show?.id) : int(it.id);
+    if (id) { disc.dataset.go = ep ? 'show' : 'movie'; disc.dataset.id = id; } else { delete disc.dataset.go; delete disc.dataset.id; }
+  }
 
   const ctl = (cmd, value) => invoke('video_ctl', { cmd: value === undefined ? { cmd } : { cmd, value } }).catch((e) => { if (SES) toast(String(e)); });
   const durationMs = () => SES?.state?.durationMs || SES?.info?.media?.durationMs || 0;
@@ -425,6 +521,7 @@
     if (EMBED) q('.vs-line i').style.width = `${f * 100}%`;
     q('.vt-dur').textContent = EMBED && REMAIN && d ? `-${fmt(Math.max(0, d - st.positionMs))}` : fmt(d);
     q('.v-chap').hidden = (SES.chapters?.length || 0) < 2;
+    paintBar();
   }
   function paintInfo() {
     const it = SES.info.item || {}, ep = it.type === 'episode';
@@ -433,6 +530,7 @@
     q('.v-next').hidden = !SES.info.next;
     const nt = SES.info.next ? `Épisode suivant : ${fullTitle(SES.info.next)}` : 'Épisode suivant';
     if (EMBED) { q('.v-next').dataset.tip = nt; q('.v-next').setAttribute('aria-label', nt); } else q('.v-next').title = nt;
+    paintBarInfo();
     if (EMBED) {
       // Le cadre de l'incrustation prend les proportions de l'image.
       const vt = (SES.info.media?.tracks || it.media?.tracks || []).find((t) => t.type === 'video');
@@ -482,6 +580,7 @@
     root.classList.toggle('v-full', !!SES && m === 'full');
     root.classList.toggle('v-pip', !!SES && m === 'pip');
     ui.classList.toggle('pip', m === 'pip');
+    bar.hidden = !SES || m !== 'pip';
     if (m === 'pip') fullscreen(false);
     closeMenu();
     wake();
@@ -517,6 +616,7 @@
     if (!SES) return;
     SES = null;
     ui.hidden = true;
+    if (bar) bar.hidden = true;
     ui.classList.remove('wait');
     document.body.classList.remove('video-on');
     if (EMBED) { root.classList.remove('v-full', 'v-pip'); clearTimeout(idleT); frameKey = ''; fullscreen(false); }
@@ -643,14 +743,23 @@
     onInput: (f) => { dragging = true; q('.vt-cur').textContent = fmt(f * durationMs()); },
     onCommit: (f) => { dragging = false; if (SES && durationMs()) { SES.state.positionMs = f * durationMs(); ctl('seek-to', Math.round(SES.state.positionMs)); } },
   });
-  bindSlider(q('.vvol'), { onInput: (f) => { if (SES) { SES.state.volume = f * 100; if (SES.state.muted) ctl('mute', false); ctl('volume', Math.round(f * 100)); } } });
+  const volume = (f) => { if (SES) { SES.state.volume = f * 100; if (SES.state.muted) ctl('mute', false); ctl('volume', Math.round(f * 100)); } };
+  bindSlider(q('.vvol'), { onInput: volume });
+  if (bar) {
+    bindSlider(bq('.vseek'), {
+      onInput: (f) => { dragging = true; bq('.vt-cur').textContent = fmt(f * durationMs()); },
+      onCommit: (f) => { dragging = false; if (SES && durationMs()) { SES.state.positionMs = f * durationMs(); ctl('seek-to', Math.round(SES.state.positionMs)); } },
+    });
+    bindSlider(bq('.vvol'), { onInput: volume });
+  }
   q('.vvol').addEventListener('wheel', (e) => { e.preventDefault(); if (SES) ctl('volume', clamp(Math.round((SES.state.volume ?? 100) - Math.sign(e.deltaY) * 5), 0, 100)); }, { passive: false });
 
   // Menu au-dessus des contrôles sans les recouvrir, centré sur son bouton, ramené dans la fenêtre au besoin.
   function placeMenu(m, r) {
-    const M = EMBED ? parseFloat(getComputedStyle(ui).getPropertyValue('--vs-m')) || 24 : 12, G = 12;
+    const inBar = EMBED && MODE === 'pip';   // menu ouvert depuis le pied lecteur
+    const M = EMBED && !inBar ? parseFloat(getComputedStyle(ui).getPropertyValue('--vs-m')) || 24 : 12, G = 12;
     m.classList.add('ctx-wrap');
-    const w = m.offsetWidth, top = (EMBED ? q('.vs-seek') : ui).getBoundingClientRect().top - G;
+    const w = m.offsetWidth, top = (inBar ? bar : EMBED ? q('.vs-seek') : ui).getBoundingClientRect().top - G;
     m.style.maxHeight = `${Math.max(120, top - M)}px`;
     m.style.left = `${clamp(r.left + r.width / 2 - w / 2, M, Math.max(M, innerWidth - w - M))}px`;
     m.style.top = `${Math.max(M, top - m.offsetHeight)}px`;
@@ -772,7 +881,7 @@
   async function setVideo(patch, done = '') {
     try {
       ST = await invoke('video_set', { patch });
-      $$('.nav-item[data-go="movies"], .nav-item[data-go="shows"]').forEach((n) => { n.hidden = !on(); });
+      $$('.nav-item[data-go="movies"], .nav-item[data-go="shows"], .nav-group[data-group="video"]').forEach((n) => { n.hidden = !on(); });
       const box = document.getElementById('vidSet');
       if (box) box.innerHTML = settingsBody();
       if (done) toast(done);
@@ -802,7 +911,7 @@
   function onRender(name) {
     const v = VIEW_NAMES.has(name);
     document.body.classList.toggle('video-view', v);
-    $('#search').placeholder = v ? SEARCH_PH : musicPh;
+    $('#search').placeholder = on() ? SEARCH_PH : musicPh;
     if (name === 'movie') $('.nav-item[data-go="movies"]')?.classList.add('active');
     if (name === 'show') $('.nav-item[data-go="shows"]')?.classList.add('active');
   }
@@ -819,6 +928,6 @@
 
   window.OndeVideo = {
     ready: () => first, refresh, active: on, hasServer, isView: (name) => VIEW_NAMES.has(name), onRender, sourceRow,
-    play, key, media, playing: () => !!SES, settingsSection,
+    play, key, media, playing: () => !!SES, settingsSection, searchHtml,
   };
 })();

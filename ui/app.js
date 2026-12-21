@@ -899,7 +899,7 @@ function renderQueue() {
   $('#npNext').innerHTML = upcoming.slice(0, 4).map((t, k) => qItem(t, P.i + 1 + k, false)).join('')
     || '<div class="q-a" style="padding:8px 0">Fin de la file d’attente.</div>';
   if (document.body.classList.contains('queue-open')) {
-    $('#qList').innerHTML = !P.cur ? '<div class="q-empty">La file d’attente est vide.<br>Lance un album pour commencer.</div>'
+    $('#qList').innerHTML = !P.cur ? '<div class="q-empty">La file d’attente est vide.<br>Lancez un album pour la remplir.</div>'
       : `<div class="q-label">En cours</div>${qItem(P.cur, P.i, true)}
     ${upcoming.length ? `<div class="q-label">À suivre · ${P.queue.length - P.i - 1}</div>${upcoming.map((t, k) => qItem(t, P.i + 1 + k, false)).join('')}` : ''}`;
   }
@@ -1048,8 +1048,8 @@ let searchTimer;
 $('#search').addEventListener('input', (e) => {
   clearTimeout(searchTimer);
   const q = e.target.value.trim();
-  // Sur une vue vidéo (video.js), le champ cherche dans les films et les séries.
-  searchTimer = setTimeout(() => { if (q) go(window.OndeVideo?.isView(H.stack[H.i]?.name) ? 'vsearch' : 'search', q); }, 260);
+  // Une seule recherche : musique, et films et séries quand un serveur vidéo répond (video.js).
+  searchTimer = setTimeout(() => { if (q) go('search', q); }, 260);
 });
 $('#search').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.target.value = ''; e.target.blur(); } });
 
@@ -1098,7 +1098,7 @@ function showAuth(state, data) {
   clearInterval(pollTimer);
   const b = $('#authBody');
   const msg = typeof data === 'string' && data ? `<div class="auth-msg">${esc(data)}</div>` : '';
-  $('.auth .tag').textContent = 'Ta musique, enfin belle.';
+  $('.auth .tag').textContent = 'Musique et films, chez vous.';
   if (state === 'welcome' && window.OndeSources) {
     // Aucune source : Plex (connexion par le navigateur) ou Subsonic / OpenSubsonic.
     OndeSources.welcome(b, msg);

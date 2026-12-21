@@ -21,7 +21,7 @@
   function formHtml(src = null) {
     const apikey = src?.auth === 'apikey';
     return `<form class="ss-form" novalidate data-apikey="${apikey ? 1 : 0}">
-      <input class="field" name="url" placeholder="Adresse du serveur (https://musique.exemple.fr)" value="${esc(src?.url || '')}" spellcheck="false" autocomplete="url" required>
+      <input class="field" name="url" placeholder="Adresse du serveur (https://serveur.exemple.fr)" value="${esc(src?.url || '')}" spellcheck="false" autocomplete="url" required>
       <input class="field ss-user" name="username" placeholder="Nom d’utilisateur" value="${esc(src?.username || '')}" spellcheck="false" autocomplete="username"${apikey ? ' hidden' : ''}>
       <input class="field" name="secret" type="password" placeholder="${src ? (apikey ? 'Clé d’API (vide : inchangée)' : 'Mot de passe (vide : inchangé)') : apikey ? 'Clé d’API' : 'Mot de passe'}" autocomplete="${apikey ? 'off' : 'current-password'}">
       ${src ? `<input class="field" name="name" placeholder="Nom affiché" value="${esc(src.name || '')}" maxlength="80" spellcheck="false">` : ''}

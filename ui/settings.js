@@ -39,7 +39,7 @@
 
   /* ── Rail : roue crantée au-dessus du serveur ── */
   $('.rail .server')?.insertAdjacentHTML('beforebegin',
-    `<button class="nav-item nav-gear" data-go="settings" data-tip="Réglages (Ctrl+,)" aria-label="Réglages">${I.gear}</button>`);
+    `<button class="nav-item nav-gear" data-go="settings" data-tip="Réglages (Ctrl+,)" aria-label="Réglages">${I.gear}<span class="nav-l">Réglages</span></button>`);
 
   /* ───────────────────────── Réglages système (Rust) ───────────────────────── */
   let SYS = null;           // vue renvoyée par sys_get / sys_set
@@ -710,7 +710,7 @@
         <h2 id="h-systeme">Système</h2>
         ${row('autostart', 'Lancer Larsen à l’ouverture de session', 'Larsen démarre avec Windows.', sw('autostart', 'Lancer Larsen à l’ouverture de session'))}
         ${row('startMin', 'Démarrer dans la zone de notification', 'Au lancement avec Windows, la fenêtre reste cachée : un clic sur l’icône l’affiche.', sw('startMin', 'Démarrer dans la zone de notification'), { sub: true })}
-        ${row('closeToTray', 'Fermer dans la zone de notification', 'Le bouton Fermer cache la fenêtre et la musique continue. « Quitter » depuis l’icône pour fermer vraiment.', sw('closeToTray', 'Fermer dans la zone de notification'))}
+        ${row('closeToTray', 'Fermer dans la zone de notification', 'Le bouton Fermer cache la fenêtre et la lecture continue. « Quitter » depuis l’icône pour fermer vraiment.', sw('closeToTray', 'Fermer dans la zone de notification'))}
         ${row('notify', 'Notification au changement de titre', 'Une notification Windows quand un nouveau titre démarre, seulement si Larsen est en arrière-plan.', sw('notify', 'Notification au changement de titre'))}
         ${group('Raccourcis globaux')}
         ${row('hotkeysOn', 'Raccourcis clavier globaux', 'Contrôle Larsen depuis n’importe quelle application, même fenêtre réduite. Clique sur un raccourci pour le changer.', sw('hotkeysOn', 'Raccourcis clavier globaux'))}
@@ -756,7 +756,7 @@
       <section class="set-sec" id="set-apropos" aria-labelledby="h-apropos">
         <h2 id="h-apropos">À propos</h2>
         <div class="about"><span class="logo-mark big"></span>
-          <div><b class="about-name">Larsen</b><p class="set-faint">Un lecteur de musique pour Plex et Subsonic, beau et rapide.</p>
+          <div><b class="about-name">Larsen</b><p class="set-faint">Musique, films et séries de vos serveurs Plex, Subsonic et gregoarr.</p>
             <p class="about-v" data-live="version"></p></div></div>
         ${window.OndeUpdater?.settingsRow() || ''}
         <div class="set-actions">
