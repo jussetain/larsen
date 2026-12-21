@@ -101,52 +101,29 @@
     return l ? l.key : null;
   }
 
-  /* ── Fusion / dédoublonnage ──
-     Clé globale : GUID Plex (plex://album/…, plex://artist/…, plex://track/…), identique d'un
-     serveur à l'autre. Sinon : artiste / album / titre normalisés (+ durée à ±2 s pour un titre). */
-  const plexGuid = (m) => (typeof m.guid === 'string' && m.guid.startsWith('plex://') ? m.guid : null);
-  // Identifiant MusicBrainz : Guid[] de Plex (includeGuids=1) ou guid « mbid://… » des éléments Subsonic.
-  const mbOf = (m) => m._mbid || (Array.isArray(m.Guid) && m.Guid.map((g) => String(g.id || '')).find((g) => g.startsWith('mbid://'))?.slice(7))
-    || (typeof m.guid === 'string' && m.guid.startsWith('mbid://') ? m.guid.slice(7) : null) || null;
-  function textKey(type, m) {
-    if (type === 'artist') return norm(m.title);
-    if (type === 'album') return `${norm(m.parentTitle)}|${norm(m.title)}`;
-    return `${norm(m.grandparentTitle || m.originalTitle)}|${norm(m.parentTitle)}|${norm(m.title)}`;
+  /* ── Fusion / dédoublonnage ── règle dans dedupe.js (testée) : identifiants, puis texte sans
+     contradiction ; un serveur une fois par œuvre ; résultat indépendant de l'ordre des réponses. */
+  // Une œuvre et ses copies : la copie préférée, la note de l'œuvre, et les copies de rechange.
+  function work(alts) {
+    if (alts.length === 1) return alts[0];
+    const best = pickSource({ _alts: alts }), r = OndeDedupe.rating(alts);
+    return { ...best, ...(r != null ? { userRating: r } : {}), _alts: alts };
   }
   function merger(type) {
-    const groups = [], byGuid = new Map(), byMb = new Map(), byText = new Map();
+    const all = [], rank = new Map();
     return {
-      add(m, rank, order) {
-        const g0 = plexGuid(m), mb = mbOf(m), tk = textKey(type, m);
-        let g = (g0 && byGuid.get(g0)) || (mb && byMb.get(mb)) || null;
-        if (!g) {
-          const cands = byText.get(tk) || [];
-          // Repli texte seulement si les identifiants ne se contredisent pas (deux GUID Plex ou deux MBID différents = deux œuvres).
-          g = cands.find((c) => (!g0 || !plexGuid(c.alts[0])) && !(mb && c.alts.some((x) => mbOf(x) && mbOf(x) !== mb))
-            && (type !== 'track' || Math.abs((c.alts[0].duration || 0) - (m.duration || 0)) <= 2000)) || null;
-        }
-        if (!g) { g = { alts: [], rank, order }; groups.push(g); }
-        // Un même serveur ne compte qu'une fois par groupe.
-        if (g.alts.some((x) => srvOf(x) === srvOf(m) && String(x.ratingKey) === String(m.ratingKey))) return;
-        g.alts.push(m);
-        g.rank = Math.min(g.rank, rank);
-        if (g0) byGuid.set(g0, g);
-        if (mb) byMb.set(mb, g);
-        if (!byText.has(tk)) byText.set(tk, []);
-        if (!byText.get(tk).includes(g)) byText.get(tk).push(g);
-      },
+      add(m, r) { all.push(m); rank.set(m, r); },
       list() {
-        return [...groups].sort((a, b) => a.rank - b.rank || a.order - b.order).map((g) => {
-          if (g.alts.length === 1) return g.alts[0];
-          const best = pickSource({ _alts: g.alts });
-          return { ...best, _alts: g.alts };
-        });
+        // Regroupé à chaque lecture, sur tout ce qui est arrivé : l'ordre d'arrivée ne compte pas.
+        const key = (g) => `${srvOf(g[0])}\u0000${g[0].ratingKey}`;
+        const at = (g) => Math.min(...g.map((m) => rank.get(m) ?? 0));
+        return OndeDedupe.cluster(type, all, srvOf).sort((a, b) => at(a) - at(b) || (key(a) < key(b) ? -1 : 1)).map(work);
       },
     };
   }
   function dedupe(type, list) {
     const m = merger(type);
-    list.forEach((x, i) => m.add(x, i, i));
+    list.forEach((x, i) => m.add(x, i));
     return m.list();
   }
 
@@ -271,7 +248,7 @@
       if (a.srv !== S.home || isSubSrv(a.srv)) m._srv = a.srv;
       return m;
     });
-    return list.length > 1 ? { ...pickSource({ _alts: list }), _alts: list } : list[0];
+    return work(list);
   }
   async function indexPage(kind, sort, start, size) {
     const r = await invoke('index_query', { kind, sort, start, size, libs: idxLibs().map((l) => libId(l.machine_id, l.key)) });

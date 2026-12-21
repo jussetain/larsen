@@ -50,15 +50,20 @@
     return `<span class="trate" role="img" title="${l}" aria-label="${l}">${starsSvg(h)}</span>`;
   }
   async function rate(item, rating) {
-    const rk = String(item.ratingKey), srv = srvOf(item);
-    const same = (t) => String(t.ratingKey) === rk && srvOf(t) === srv;
-    try {
-      // Subsonic : setRating 1–5 (0 efface). Plex : -1 efface la note (comme python-plexapi).
-      if (isSubSrv(srv)) await OndeSub.setRating(item, rating < 0 ? 0 : Math.round(rating / 2));
-      else await send('PUT', `/:/rate?key=${enc(rk)}&identifier=${LIB}&rating=${rating}`, srv);
-    } catch (e) { return toast(`Note non enregistrée : ${e}`); }
+    const srv = srvOf(item);
+    // L'œuvre, pas la copie : la note est écrite sur chaque serveur où le titre existe.
+    const copies = item._alts?.length ? item._alts : [item];
+    const same = (t) => copies.some((c) => String(t.ratingKey) === String(c.ratingKey) && srvOf(t) === srvOf(c));
+    // Subsonic : setRating 1–5 (0 efface). Plex : -1 efface la note (comme python-plexapi).
+    const put = (c) => (isSubSrv(srvOf(c)) ? OndeSub.setRating(c, rating < 0 ? 0 : Math.round(rating / 2))
+      : send('PUT', `/:/rate?key=${enc(String(c.ratingKey))}&identifier=${LIB}&rating=${rating}`, srvOf(c)));
+    const done = await Promise.allSettled(copies.map(put));
+    // Un serveur d'ami hors ligne ne bloque pas : il suffit qu'une copie ait reçu la note.
+    const fail = done.find((d) => d.status === 'rejected');
+    if (done.every((d) => d.status === 'rejected')) return toast(`Note non enregistrée : ${fail.reason}`);
     const v = rating < 0 ? undefined : rating;
     item.userRating = v;
+    copies.forEach((c) => { c.userRating = v; });
     for (const list of LISTS.values()) list.forEach((t) => { if (same(t)) t.userRating = v; });
     P.queue.forEach((t) => { if (same(t)) t.userRating = v; });
     const id = refOf(item);

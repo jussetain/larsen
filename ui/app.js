@@ -582,9 +582,21 @@ function pickSource(t) {
   const rank = (x) => { const c = S.servers[x._srv] || {}; return (CONN_RANK[c.kind] ?? 2) * 1e6 + (c.latency_ms || 9e5); };
   return [...list].sort((a, b) => rank(a) - rank(b))[0];
 }
+// Titre mis en file : la copie choisie, avec ses copies de rechange (`_alts`).
+const queued = (t) => (t?._alts?.length > 1 ? { ...pickSource(t), _alts: t._alts } : pickSource(t));
+// Lisible tel quel, ou par une autre de ses copies.
+const reachable = (t) => playable(t) || OndeDedupe.spares(t, playable).length > 0;
+// Remplace le titre en cours par une autre de ses copies (serveur tombé, fichier illisible). Rend la copie, ou null.
+function swapCopy(t) {
+  const spare = OndeDedupe.spares(t, playable);
+  if (!spare.length) return null;
+  const to = { ...pickSource({ _alts: spare }), _alts: t._alts, _tried: [...(t._tried || []), t] };
+  for (const list of [P.queue, P.original]) { const i = list.indexOf(t); if (i >= 0) list[i] = to; }
+  return to;
+}
 function nextIndex(from = P.i) {
-  for (let i = from + 1; i < P.queue.length; i++) if (playable(P.queue[i])) return i;
-  if (P.repeat === 'all') for (let i = 0; i <= from && i < P.queue.length; i++) if (playable(P.queue[i])) return i;
+  for (let i = from + 1; i < P.queue.length; i++) if (reachable(P.queue[i])) return i;
+  if (P.repeat === 'all') for (let i = 0; i <= from && i < P.queue.length; i++) if (reachable(P.queue[i])) return i;
   return -1;
 }
 function skippedToast(from, to) {
@@ -624,7 +636,7 @@ const duration = () => { const d = audio.duration; return isFinite(d) && d > 0 ?
 
 function playTracks(tracks, start = 0, shuffle = false) {
   if (!tracks?.length) return;
-  tracks = tracks.map(pickSource);
+  tracks = tracks.map(queued);
   P.original = [...tracks];
   if (shuffle) P.shuffle = true;
   if (P.shuffle) {
@@ -642,7 +654,8 @@ function load(play = true) {
   const t = P.cur;
   if (!t) return;
   if (!playable(t)) {
-    // Serveur d'un ami hors ligne : on passe au suivant jouable.
+    // Serveur hors ligne : une autre copie du même titre, sinon le suivant jouable.
+    if (swapCopy(t)) return load(play);
     const i = nextIndex();
     if (i < 0 || i === P.i) { toast(`Serveur « ${srvName(t._srv)} » hors ligne`); return; }
     skippedToast(P.i, i);
@@ -695,7 +708,7 @@ function cycleRepeat() {
 }
 function playNext(tracks) {
   if (!P.cur) return playTracks(tracks);
-  tracks = tracks.map(pickSource);
+  tracks = tracks.map(queued);
   P.queue.splice(P.i + 1, 0, ...tracks);
   const oi = P.original.indexOf(P.cur);
   P.original.splice(oi + 1, 0, ...tracks);
@@ -704,7 +717,7 @@ function playNext(tracks) {
 }
 function enqueue(tracks, { silent = false } = {}) {
   if (!P.cur) return playTracks(tracks);
-  tracks = tracks.map(pickSource);
+  tracks = tracks.map(queued);
   P.queue.push(...tracks);
   P.original.push(...tracks);
   if (!silent) toast(tracks.length > 1 ? `${tracks.length} titres ajoutés à la file` : `« ${tracks[0].title} » ajouté à la file`);
@@ -761,19 +774,24 @@ audio.addEventListener('error', () => {
   // Le moteur a déjà tenté le transcodage avant de signaler l'erreur.
   const t = P.cur;
   if (!t || !P.wantPlay) return;
+  // Le titre existe ailleurs : on bascule sur une autre copie plutôt que de le sauter.
+  const other = () => { const to = P.cur === t && swapCopy(t); if (to) { toast(`« ${t.title} » lu depuis « ${srvName(srvOf(to))} »`); load(true); } return !!to; };
   if (isFar(t)) {
     // Titre d'un ami ou d'une source Subsonic : son serveur répond-il encore ? Sinon on saute ses titres (sans compter d'erreur).
     (isSub(t) ? OndeSub.ping(t._srv) : getOn(t._srv, '/identity')).then(() => {
+      if (other()) return;
       P.errors++;
       toast(`Impossible de lire « ${t.title} »`);
       if (P.errors < 4 && nextIndex() >= 0) setTimeout(next, 600);
     }, () => {
       window.OndeMulti?.markOffline(t._srv);
+      if (other()) return;
       toast(`Serveur « ${srvName(t._srv)} » hors ligne : ses titres sont ignorés`);
       if (P.cur === t && nextIndex() >= 0) setTimeout(next, 300);
     });
     return;
   }
+  if (other()) return;
   P.errors++;
   toast(`Impossible de lire « ${t.title} »`);
   if (P.errors < 4 && nextIndex() >= 0) setTimeout(next, 600);
@@ -913,7 +931,8 @@ function saveQueue() {
   saveTimer = setTimeout(() => {
     try {
       const start = Math.max(0, P.i - 50);
-      const slim = (t) => ({
+      const slim = (t) => ({ ...slim1(t), ...(t._alts?.length > 1 ? { _alts: t._alts.map(slim1) } : {}) });
+      const slim1 = (t) => ({
         ratingKey: t.ratingKey, title: t.title, duration: t.duration, index: t.index,
         parentRatingKey: t.parentRatingKey, parentTitle: t.parentTitle, parentThumb: t.parentThumb, parentYear: t.parentYear,
         grandparentRatingKey: t.grandparentRatingKey, grandparentTitle: t.grandparentTitle, originalTitle: t.originalTitle, thumb: t.thumb,
