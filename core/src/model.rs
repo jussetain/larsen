@@ -483,3 +483,20 @@ pub struct RemoteTrack {
     pub server: Option<String>,
     pub rating_key: Option<String>,
 }
+
+/// Méthode de lecture vidéo qu'un serveur gregoarr peut servir à l'iPhone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum VideoMethod {
+    /// Flux HLS (vidéo copiée, audio AAC ou E-AC-3, sous-titres WebVTT) : lisible par AVPlayer.
+    Hls,
+}
+
+/// Source gregoarr capable de servir de la vidéo à cet iPhone (video.rs).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct VideoSource {
+    pub source_id: String,
+    pub name: String,
+    /// Identifiant d'instance (`sid` de GET /api/player/v1/server), pour les liens larsen://.
+    pub sid: Option<String>,
+    pub method: VideoMethod,
+}

@@ -35,6 +35,7 @@ mod plex;
 mod store;
 mod subsonic;
 mod util;
+mod video;
 
 pub use error::CoreError;
 pub use model::*;
