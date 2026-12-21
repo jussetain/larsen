@@ -76,6 +76,8 @@ struct Live {
     chapters: Vec<PlayerChapter>,
     /// Titre lu depuis un serveur Plex : de quoi lui signaler la position.
     plex: Option<mix::PlexLive>,
+    /// Pistes (audio, sous-titres) choisies avant de lancer, pas encore appliquées.
+    picks: (Option<mix::TrackPick>, Option<mix::TrackPick>),
 }
 
 pub struct Video {
@@ -369,6 +371,7 @@ async fn pump(handle: AppHandle, player: Arc<MpvIpc>, mut rx: UnboundedReceiver<
         if !mine(&v) {
             break;
         }
+        let mut picked: Vec<Command> = Vec::new();
         let action = {
             let mut live = v.live.lock().unwrap();
             match live.as_mut() {
@@ -380,7 +383,10 @@ async fn pump(handle: AppHandle, player: Arc<MpvIpc>, mut rx: UnboundedReceiver<
                                 mix::report(&handle, machine, path);
                             }
                         }
-                        Event::Tracks(t) => l.tracks = t.clone(),
+                        Event::Tracks(t) => {
+                            l.tracks = t.clone();
+                            picked = mix::apply_picks(&mut l.picks, t);
+                        }
                         Event::Chapters(c) => l.chapters = c.clone(),
                         _ => {}
                     }
@@ -396,6 +402,9 @@ async fn pump(handle: AppHandle, player: Arc<MpvIpc>, mut rx: UnboundedReceiver<
             Event::Loaded => emit(&handle, json!({ "type": "loaded" })),
             Event::Error(m) => emit(&handle, json!({ "type": "error", "message": m })),
             Event::Ended { .. } | Event::Closed => {}
+        }
+        for c in picked {
+            let _ = player.send(c).await;
         }
         match action {
             Action::None => {}
@@ -558,6 +567,9 @@ pub struct PlayArgs {
     /// Position de départ ; absente : celle que le serveur propose (`resume`). Un nombre à
     /// virgule est accepté (la page calcule des positions) : il est arrondi.
     start_ms: Option<f64>,
+    /// Pistes choisies sur la fiche avant de lancer.
+    audio: Option<mix::TrackPick>,
+    sub: Option<mix::TrackPick>,
 }
 
 /// Lance la lecture d'un film ou d'un épisode dans mpv. La page ne reçoit que `media`,
@@ -568,7 +580,7 @@ pub async fn video_play(args: PlayArgs, handle: AppHandle, app: State<'_, App>, 
     let _gate = v.gate.lock().await;
     let asked = args.start_ms.filter(|s| s.is_finite()).map(|s| s.max(0.0).round() as u64);
     let (wanted_source, id) = match target {
-        vlib::Ref::Plex { machine, rk } => return play_plex(&handle, &app, &v, &args.kind, &machine, rk, asked).await,
+        vlib::Ref::Plex { machine, rk } => return play_plex(&handle, &app, &v, &args.kind, &machine, rk, asked, (args.audio, args.sub)).await,
         vlib::Ref::Greg { source, id } => (source, id),
     };
     let (source, c) = match wanted_source.as_str() {
@@ -608,13 +620,15 @@ pub async fn video_play(args: PlayArgs, handle: AppHandle, app: State<'_, App>, 
         tracks: Vec::new(),
         chapters: Vec::new(),
         plex: None,
+        picks: (args.audio, args.sub),
     });
     start(&v, &player, Command::Load { url, title, start_ms, subs: subs_of(&pb) }).await?;
     Ok(info)
 }
 
 /// Lecture d'un film ou d'un épisode d'un serveur Plex : le fichier d'origine, lu par mpv.
-async fn play_plex(handle: &AppHandle, app: &App, v: &Video, kind: &str, machine: &str, rk: i64, asked: Option<u64>) -> Result<Value, String> {
+#[allow(clippy::too_many_arguments)]
+async fn play_plex(handle: &AppHandle, app: &App, v: &Video, kind: &str, machine: &str, rk: i64, asked: Option<u64>, picks: (Option<mix::TrackPick>, Option<mix::TrackPick>)) -> Result<Value, String> {
     let exe = process::find(&app.snapshot().video.mpv_path).ok_or(MPV_MISSING)?;
     let pre = mix::prepare(app, machine, rk, kind).await?;
     let start_ms = bound_start(asked.unwrap_or(pre.resume_ms.max(0) as u64), pre.duration_ms);
@@ -629,6 +643,7 @@ async fn play_plex(handle: &AppHandle, app: &App, v: &Video, kind: &str, machine
         tracks: Vec::new(),
         chapters: Vec::new(),
         plex: Some(pre.live),
+        picks,
     });
     plex_end(handle, old, false);
     start(v, &player, Command::Load { url: pre.url, title: pre.title, start_ms, subs: pre.subs }).await?;

@@ -180,7 +180,7 @@
     async movie(id) {
       const it = await get(`movies/${idOf(id)}`);
       const sub = [it.year || '', runtime(it)].filter(Boolean);
-      return { html: detail(it, 'Film', sub, actions(it, '', it), details(it)), after: (root) => { tint(it, root); fitSummary(root); } };
+      return { html: detail(it, 'Film', sub, actions(it, '', it), details(it)), after: (root) => { const d = root.querySelector('.v-detail'); if (d) { d.__of = it; d.__play = it; } tint(it, root); fitSummary(root); } };
     },
     async show(id) {
       const it = await get(`shows/${idOf(id)}`);
@@ -191,7 +191,7 @@
       const body = seasons.length ? `<div class="v-season" data-show="${rid(it)}">${seasonBlock(rid(it), seasons)}</div>` : emptyState('Aucun épisode');
       return {
         html: detail(it, it.kind === 'anime' ? 'Animé' : 'Série', sub, actions(next, next ? [epCode(next), next.title].filter(Boolean).join(' · ') : '', it), `${body}${details(it, seasons)}`),
-        after: (root) => { root.querySelector('.v-detail').__seasons = seasons; tint(it, root); fitSummary(root); },
+        after: (root) => { const d = root.querySelector('.v-detail'); d.__seasons = seasons; d.__of = it; d.__play = next; tint(it, root); fitSummary(root); },
       };
     },
     // Même structure que la recherche de musique : meilleur résultat, étagères, liste.
@@ -260,6 +260,43 @@
     list.forEach((e, i) => { if (seen(e)) last = i; });
     return list.slice(last + 1).find((e) => !seen(e)) || list.find((e) => !seen(e)) || list[0];
   }
+  // Bouton « Version » : la copie à lire (serveur), l'audio et les sous-titres, choisis avant de lancer.
+  const PICK = new Map(); // titre → { audio, sub } ; chaque choix : { key, pick } (`pick` part vers Rust)
+  function trackChoices(it, kind) {
+    if (Array.isArray(it?.tracks)) {
+      // Pistes du fichier, puis fichiers séparés : le rang est celui que le lecteur leur donnera.
+      const list = it.tracks.filter((t) => t.type === kind).sort((a, b) => (a.external ? 1 : 0) - (b.external ? 1 : 0));
+      return list.map((t, i) => ({
+        key: `n${i + 1}`, pick: { n: i + 1, lang: t.language || '' },
+        label: [langName(t.language) || `Piste ${i + 1}`, t.title, kind === 'audio' ? [codecName(t.codec), t.channels > 2 ? `${t.channels - 1}.1` : ''].filter(Boolean).join(' ') : (t.forced ? 'forcés' : t.sdh ? 'malentendants' : '')].filter(Boolean).join(' · '),
+      }));
+    }
+    const langs = kind === 'audio' ? it?.media?.audio : it?.media?.subtitles;
+    return [...new Set(langs || [])].map((l) => ({ key: `l${l}`, pick: { lang: l }, label: langName(l) }));
+  }
+  const hasVersion = (it, of) => !!it?.available && ((of?.alts?.length > 1) || trackChoices(it, 'audio').length > 1 || trackChoices(it, 'subtitle').length > 0);
+  function versionMenu(el) {
+    const root = el.closest('.v-detail'), it = root?.__play, of = root?.__of;
+    if (!it) return;
+    const key = String(rid(it)), cur = PICK.get(key) || {};
+    const set = (k, v) => PICK.set(key, { ...PICK.get(key), [k]: v });
+    const entries = [];
+    if (of?.alts?.length > 1) {
+      entries.push({ head: 'Copie' });
+      of.alts.forEach((a) => entries.push({ label: a.src?.name || 'Serveur', badge: techLine(a.media), on: a.ref === of.ref, disabled: !a.available, run: () => { if (a.ref !== of.ref) go(of.type, a.ref); } }));
+    }
+    const group = (title, k, list, none) => {
+      if (entries.length) entries.push('-');
+      entries.push({ head: title }, { label: 'Par défaut', on: !cur[k], run: () => set(k, null) });
+      if (none) entries.push({ label: 'Aucun', on: cur[k]?.key === 'off', run: () => set(k, { key: 'off', pick: { off: true } }) });
+      list.forEach((c) => entries.push({ label: c.label, on: cur[k]?.key === c.key, run: () => set(k, c) }));
+    };
+    const au = trackChoices(it, 'audio'), su = trackChoices(it, 'subtitle');
+    if (au.length > 1) group('Audio', 'audio', au, false);
+    if (su.length) group('Sous-titres', 'sub', su, true);
+    const r = el.getBoundingClientRect();
+    openMenu(r.left, r.bottom + 6, entries);
+  }
   // Boutons de la fiche : grand bouton de lecture (reprend là où on s'était arrêté), « Depuis le début ».
   // `of` : la fiche affichée (film ou série), pour le menu « … » ; `it` : ce qui se lit (film, épisode).
   function actions(it, label = '', of = null) {
@@ -268,7 +305,10 @@
     if (!it.available) return `<div class="v-missing">Fichier indisponible</div>${more ? `<div class="actions">${more}</div>` : ''}`;
     const attrs = `data-act="v-play" data-type="${esc(it.type)}" data-id="${rid(it)}"`;
     const pos = resumeMs(it), left = leftText(it);
-    return `<div class="actions"><button class="btn-play-big" ${attrs} title="${pos ? `Reprendre à ${fmt(pos)}` : 'Lire'}">${I.play}</button>${pos ? `<button class="btn-pill" ${attrs} data-start="0">Depuis le début</button>` : ''}${more}</div>
+    // Plusieurs copies : la reprise affichée est la plus récente, d'où qu'elle vienne ; elle est donnée au lecteur.
+    const from = pos && it.alts?.length > 1 ? ` data-start="${int(pos)}"` : '';
+    const version = hasVersion(it, of) ? `<button class="btn-pill v-version" data-act="v-version">Version${I.chevronDown}</button>` : '';
+    return `<div class="actions"><button class="btn-play-big" ${attrs}${from} title="${pos ? `Reprendre à ${fmt(pos)}` : 'Lire'}">${I.play}</button>${pos ? `<button class="btn-pill" ${attrs} data-start="0">Depuis le début</button>` : ''}${version}${more}</div>
       ${label || pos ? `<div class="v-next">${label ? `<div class="v-next-t" title="${esc(label)}">${esc(label)}</div>` : ''}${pos ? `${progBar(it)}<div class="v-next-s">Reprise à ${fmt(pos)}${left ? ` · ${esc(left)}` : ''}</div>` : ''}</div>` : ''}`;
   }
   const overview = (it) => (it.overview ? `<p class="summary v-summary">${esc(it.overview)}</p><button class="link v-summary-more" data-act="v-summary" hidden>Plus</button>` : '');
@@ -408,7 +448,11 @@
         ? [{ label: was ? `Marquer ${all}comme non vu` : `Marquer ${all}comme vu`, run: () => setSeen(id, !was) }]
         : [{ label: 'Copier le lien', run: () => copyLink(type, id) }]);
     },
-    'v-play': (el) => play({ type: el.dataset.type, id: idOf(el.dataset.id), startMs: el.dataset.start != null ? +el.dataset.start : null }),
+    'v-version': versionMenu,
+    'v-play': (el) => {
+      const id = idOf(el.dataset.id), p = PICK.get(String(id)) || {};
+      play({ type: el.dataset.type, id, startMs: el.dataset.start != null ? +el.dataset.start : null, audio: p.audio?.pick ?? null, sub: p.sub?.pick ?? null });
+    },
   });
 
   /* ───────────────────────── Lecture (mpv) ───────────────────────── */
@@ -681,11 +725,11 @@
     paint();
   }
 
-  async function play({ type, id, startMs = null }) {
+  async function play({ type, id, startMs = null, audio: wantAudio = null, sub: wantSub = null }) {
     if (starting) return;
     starting = true;
     try {
-      const info = await invoke('video_play', { args: { type, id, startMs } });
+      const info = await invoke('video_play', { args: { type, id, startMs, audio: wantAudio, sub: wantSub } });
       // La vidéo démarre : la musique se met en pause.
       if (!audio.paused) audio.pause();
       const prev = SES?.state || {};

@@ -370,6 +370,10 @@ async fn item(app: &App, v: &Video, list: &str, r: &Ref) -> Result<Value, String
             if it["type"].as_str() != Some(want) {
                 return Err("Ce titre n'est plus sur le serveur.".into());
             }
+            // Pistes du fichier : de quoi choisir l'audio et les sous-titres avant de lancer.
+            if let Some(p) = pvideo::play(&md, &info).filter(|_| want != "show") {
+                it["tracks"] = p.media["tracks"].clone();
+            }
             if want == "show" {
                 let leaves = multi::send_on(app, machine, Method::GET, &format!("/library/metadata/{rk}/allLeaves")).await?;
                 it["seasons"] = json!(pvideo::seasons(pvideo::metadata(&leaves), &info, home));
@@ -471,9 +475,106 @@ pub(super) async fn set_watched(app: &App, v: &Video, r: &str, watched: bool) ->
     }
 }
 
+/* ───────────────────────── Pistes choisies avant de lancer ───────────────────────── */
+
+/// Piste audio ou de sous-titres choisie sur la fiche (bouton « Version »), avant la lecture.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct TrackPick {
+    /// Sous-titres : aucun.
+    pub off: bool,
+    /// Rang parmi les pistes de ce type (à partir de 1) : celles du fichier, puis les fichiers séparés.
+    pub n: Option<usize>,
+    /// Langue attendue (« fr ») : seule indication quand le serveur ne détaille pas les pistes.
+    pub lang: String,
+}
+
+/// Code de langue court : mpv donne souvent trois lettres (« fre », « eng »).
+fn short_lang(l: &str) -> String {
+    let l = l.trim().to_lowercase();
+    let l = l.split(['-', '_']).next().unwrap_or("");
+    match l {
+        "fre" | "fra" => "fr",
+        "eng" => "en",
+        "ger" | "deu" => "de",
+        "spa" => "es",
+        "ita" => "it",
+        "jpn" => "ja",
+        "por" => "pt",
+        "kor" => "ko",
+        "chi" | "zho" => "zh",
+        "rus" => "ru",
+        "dut" | "nld" => "nl",
+        "ara" => "ar",
+        "swe" => "sv",
+        "dan" => "da",
+        "nor" | "nob" => "no",
+        "fin" => "fi",
+        "pol" => "pl",
+        "tur" => "tr",
+        other => other,
+    }
+    .to_string()
+}
+
+/// Identifiant mpv de la piste demandée. `None` : pas (encore) trouvée dans la liste du lecteur ;
+/// `Some(None)` : aucun sous-titre.
+pub(super) fn pick_track(tracks: &[PlayerTrack], kind: &str, p: &TrackPick) -> Option<Option<i64>> {
+    if p.off {
+        return Some(None);
+    }
+    let mut list: Vec<&PlayerTrack> = tracks.iter().filter(|t| t.kind == kind).collect();
+    list.sort_by_key(|t| (t.external, t.id));
+    let lang = short_lang(&p.lang);
+    if let Some(t) = p.n.and_then(|n| n.checked_sub(1)).and_then(|i| list.get(i)) {
+        let have = short_lang(&t.lang);
+        if lang.is_empty() || have.is_empty() || have == lang {
+            return Some(Some(t.id));
+        }
+    }
+    if lang.is_empty() {
+        return None;
+    }
+    list.iter().find(|t| short_lang(&t.lang) == lang).map(|t| Some(t.id))
+}
+
+/// Commandes à envoyer quand la liste des pistes arrive ; un choix appliqué est oublié.
+pub(super) fn apply_picks(picks: &mut (Option<TrackPick>, Option<TrackPick>), tracks: &[PlayerTrack]) -> Vec<Command> {
+    let mut out = Vec::new();
+    if let Some(id) = picks.0.as_ref().and_then(|p| pick_track(tracks, "audio", p)) {
+        picks.0 = None;
+        out.push(Command::Audio(id));
+    }
+    if let Some(id) = picks.1.as_ref().and_then(|p| pick_track(tracks, "subtitle", p)) {
+        picks.1 = None;
+        out.push(Command::Subtitle(id));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picks_tracks_by_rank_then_language() {
+        let t = |id: i64, kind: &str, lang: &str, external: bool| PlayerTrack { id, kind: kind.into(), lang: lang.into(), external, ..Default::default() };
+        let tracks = [t(1, "video", "", false), t(1, "audio", "fre", false), t(2, "audio", "eng", false), t(1, "subtitle", "fre", false), t(3, "subtitle", "eng", true), t(2, "subtitle", "eng", false)];
+        let pick = |n: Option<usize>, lang: &str| TrackPick { off: false, n, lang: lang.into() };
+        assert_eq!(pick_track(&tracks, "audio", &pick(Some(2), "en")), Some(Some(2)));
+        // Les fichiers séparés viennent après les pistes du fichier.
+        assert_eq!(pick_track(&tracks, "subtitle", &pick(Some(3), "en")), Some(Some(3)));
+        // Le rang ne correspond pas à la langue attendue : la langue décide.
+        assert_eq!(pick_track(&tracks, "audio", &pick(Some(1), "en")), Some(Some(2)));
+        assert_eq!(pick_track(&tracks, "audio", &pick(None, "fr")), Some(Some(1)));
+        // Pas encore dans la liste (fichier séparé en cours d'ajout), langue absente : on attend.
+        assert_eq!(pick_track(&tracks, "subtitle", &pick(Some(4), "")), None);
+        assert_eq!(pick_track(&tracks, "audio", &pick(None, "ja")), None);
+        assert_eq!(pick_track(&tracks, "subtitle", &TrackPick { off: true, ..Default::default() }), Some(None));
+        let mut picks = (Some(pick(Some(2), "en")), Some(pick(Some(4), "")));
+        assert_eq!(apply_picks(&mut picks, &tracks), [Command::Audio(Some(2))]);
+        assert_eq!(picks, (None, Some(pick(Some(4), ""))));
+    }
 
     #[test]
     fn decorates_gregoarr_items_at_any_depth() {
