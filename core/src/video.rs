@@ -459,7 +459,7 @@ mod tests {
 
     fn mv(src: &str, id: &str, title: &str, year: u32) -> VideoItem {
         VideoItem {
-            uid: format!("{src}|{id}"), source_id: src.into(), id: id.into(), kind: VideoKind::Movie, title: title.into(), year, summary: String::new(),
+            uid: format!("{src}|{id}"), source_id: src.into(), id: id.into(), kind: VideoKind::Movie, title: title.into(), original_title: String::new(), year, summary: String::new(),
             poster: None, backdrop: None, duration_ms: 6_000_000, view_offset_ms: 0, watched: false, last_viewed_at: 0, added_at: 0,
             tmdb: None, imdb: None, tvdb: None, show_id: None, show_title: String::new(), season: 0, episode: 0, leaf_count: 0, viewed_leaf_count: 0, owned: false,
         }
@@ -506,6 +506,8 @@ mod tests {
         assert_eq!((e.kind, e.show_title.as_str(), e.season, e.episode, e.watched), (VideoKind::Episode, "Les Voyageurs", 2, 5, true));
         assert_eq!(e.poster.as_deref(), Some("plex:m|/library/metadata/200/thumb/1"), "affiche de la série");
         assert!(l[2].watched, "série entièrement vue");
+        assert_eq!(l[2].original_title, "The Travelers", "titre d'origine gardé pour la recherche");
+        assert_eq!(m.original_title, "", "absent quand le serveur n'en donne pas");
         let secs = plex::parse_video_sections(&serde_json::from_str(&std::fs::read_to_string(format!("{}/tests/fixtures/plex_sections.json", env!("CARGO_MANIFEST_DIR"))).unwrap()).unwrap());
         assert_eq!(secs, vec![("1".to_string(), "Films".to_string(), VideoKind::Movie)]);
     }

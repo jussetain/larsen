@@ -105,7 +105,6 @@ final class AppModel {
         guard Date().timeIntervalSince(t) > 120, hasSources else { return }
         Task {
             await refreshLibraries(quiet: true)
-            revision += 1
         }
     }
     /// Message éphémère affiché en haut de l'écran.
@@ -208,6 +207,9 @@ final class AppModel {
             if !quiet { toast(describe(error)) }
         }
         reload()
+        // Écrans à relire, dont les films et séries : les bibliothèques vidéo d'un serveur ne sont
+        // connues qu'après cette découverte (au lancement, elle finit souvent après le 1er affichage).
+        revision += 1
     }
 
     func selectLibrary(id: String) {

@@ -64,7 +64,19 @@ final class VideoCatalog {
     func search(_ q: String) -> [VideoEntry] {
         let q = q.trimmingCharacters(in: .whitespaces)
         guard q.count >= 2 else { return [] }
-        return (movies + shows).filter { $0.item.title.localizedStandardContains(q) }
+        return (movies + shows).filter { Self.matches($0, q) }
+    }
+
+    /// Vrai si le titre, ou le titre d'origine d'une des copies, contient `q`. Les apostrophes
+    /// courbes du clavier de l'iPhone (« Queen’s ») valent l'apostrophe droite des serveurs.
+    static func matches(_ e: VideoEntry, _ q: String) -> Bool {
+        let q = flat(q)
+        let titles = [e.item.title] + e.copies.flatMap { [$0.title, $0.originalTitle] }
+        return titles.contains { !$0.isEmpty && flat($0).localizedStandardContains(q) }
+    }
+
+    private static func flat(_ s: String) -> String {
+        String(s.map { "\u{2019}\u{2018}\u{02BC}\u{0060}\u{00B4}".contains($0) ? "'" : $0 })
     }
 
     /// Une fiche a changé (vu, position) : la recharger au prochain affichage.

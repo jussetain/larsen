@@ -534,6 +534,9 @@ pub struct VideoItem {
     pub id: String,
     pub kind: VideoKind,
     pub title: String,
+    /// Titre d'origine quand le serveur affiche un titre traduit (« The Queen's Gambit » pour
+    /// « Le Jeu de la dame ») ; vide sinon. Sert à la recherche.
+    pub original_title: String,
     pub year: u32,
     pub summary: String,
     /// Affiche (« source|chemin », comme les pochettes).

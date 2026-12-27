@@ -8,6 +8,7 @@ import SwiftUI
 
 struct VideoGridView: View {
     @Environment(VideoCatalog.self) private var catalog
+    @Environment(AppModel.self) private var model
     let kind: VideoKind
     @State private var filter = ""
 
@@ -15,7 +16,7 @@ struct VideoGridView: View {
     private var all: [VideoEntry] { kind == .movie ? catalog.movies : catalog.shows }
     private var shown: [VideoEntry] {
         let q = filter.trimmingCharacters(in: .whitespaces)
-        return q.isEmpty ? all : all.filter { $0.item.title.localizedStandardContains(q) }
+        return q.isEmpty ? all : all.filter { VideoCatalog.matches($0, q) }
     }
 
     var body: some View {
@@ -55,7 +56,7 @@ struct VideoGridView: View {
         .searchable(text: $filter, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Filtrer les \(title.lowercased())")
         .navigationTitle(title)
         .refreshable { await catalog.load(force: true) }
-        .task { await catalog.load() }
+        .task(id: model.revision) { await catalog.load() }
     }
 }
 
@@ -152,6 +153,7 @@ struct PosterShelf: View {
 /// Rangées vidéo de l'Accueil : à reprendre, séries en cours, ajoutés récemment.
 struct VideoHomeShelves: View {
     @Environment(VideoCatalog.self) private var catalog
+    @Environment(AppModel.self) private var model
 
     var body: some View {
         Group {
@@ -159,7 +161,7 @@ struct VideoHomeShelves: View {
             if !catalog.ongoing.isEmpty { PosterShelf(title: "Séries en cours", entries: catalog.ongoing) }
             if !catalog.recent.isEmpty { PosterShelf(title: "Ajoutés récemment", entries: catalog.recent) }
         }
-        .task { await catalog.load() }
+        .task(id: model.revision) { await catalog.load() }
     }
 }
 

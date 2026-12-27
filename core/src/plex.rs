@@ -966,6 +966,7 @@ pub fn video_item(v: &Value, src: &str, owned: bool) -> Option<VideoItem> {
         source_id: src.to_string(),
         kind,
         title: s(v, "title"),
+        original_title: opt(v, "originalTitle").filter(|o| *o != s(v, "title")).unwrap_or_default(),
         year: u32_of(v, "year"),
         summary: s(v, "summary"),
         poster: art(src, poster),
