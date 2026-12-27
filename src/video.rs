@@ -410,6 +410,9 @@ pub async fn video_mpv_remove(app: State<'_, App>, v: State<'_, Video>) -> Resul
     if v.install.lock().unwrap().is_some() {
         return Err("Installation en cours.".into());
     }
+    if v.current().is_some() {
+        return Err(install::Error::Busy.into());
+    }
     install::uninstall(&v.local)?;
     *v.mpv_version.lock().unwrap() = None;
     Ok(status(&app, &v, false).await)

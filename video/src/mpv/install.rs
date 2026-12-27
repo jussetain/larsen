@@ -148,6 +148,13 @@ pub fn dir(root: &Path) -> PathBuf {
     root.join(DIR)
 }
 
+/// `mpv.exe` de ce dossier est-il en cours d'exécution (ou ouvert par un autre programme) ?
+/// Windows refuse alors de l'ouvrir en écriture ; le dossier, lui, se laisserait renommer.
+fn in_use(dir: &Path) -> bool {
+    let exe = dir.join(EXE);
+    exe.is_file() && fs::OpenOptions::new().write(true).open(&exe).is_err()
+}
+
 fn remove(p: &Path) {
     let _ = if p.is_dir() { fs::remove_dir_all(p) } else { fs::remove_file(p) };
 }
@@ -173,11 +180,18 @@ pub fn uninstall(root: &Path) -> Result<(), Error> {
     if !dir.exists() {
         return Ok(());
     }
-    // Renommé d'abord : un `mpv.exe` en cours d'exécution fait échouer ici, sans rien supprimer.
+    if in_use(&dir) {
+        return Err(Error::Busy);
+    }
     let old = root.join(OLD);
     remove(&old);
     fs::rename(&dir, &old).map_err(|_| Error::Busy)?;
     remove(&old);
+    // Suppression incomplète (fichier pris entre-temps) : l'installation est remise en place.
+    if old.exists() {
+        let _ = fs::rename(&old, &dir);
+        return Err(Error::Busy);
+    }
     Ok(())
 }
 
@@ -318,6 +332,9 @@ fn swap(root: &Path) -> Result<(), Error> {
     let (tmp, dir, old) = (root.join(TMP), root.join(DIR), root.join(OLD));
     remove(&old);
     let had = dir.exists();
+    if had && in_use(&dir) {
+        return Err(Error::Busy);
+    }
     if had {
         fs::rename(&dir, &old).map_err(|_| Error::Busy)?;
     }
@@ -568,6 +585,26 @@ mod tests {
         assert_eq!(got.version, "10.0");
         assert_eq!(fs::read(&got.exe).unwrap(), b"deux");
         assert_eq!(entries(&root), [DIR]);
+    }
+
+    /// Un mpv en cours d'exécution n'est ni désinstallé ni remplacé, et rien n'est déplacé.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_running_player_is_left_alone() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (v1, v2, root) = (archive(b"un"), archive(b"deux"), root("occupe"));
+        let url = serve(Reply::Full(v1.clone())).await;
+        let got = go(&url, &v1, &sha(&v1), &root).await.unwrap();
+        // Comme un programme lancé : le fichier est tenu ouvert sans partage en écriture.
+        let held = fs::OpenOptions::new().read(true).share_mode(1).open(&got.exe).unwrap();
+        assert_eq!(uninstall(&root), Err(Error::Busy));
+        let url2 = serve(Reply::Full(v2.clone())).await;
+        assert_eq!(go(&url2, &v2, &sha(&v2), &root).await, Err(Error::Busy));
+        assert_eq!(entries(&root), [DIR]);
+        assert_eq!(installed(&root), Some(got));
+        drop(held);
+        uninstall(&root).unwrap();
+        assert!(entries(&root).is_empty());
     }
 
     #[test]
