@@ -18,12 +18,14 @@
 
 use crate::{subsonic, vlib, App};
 use larsen_video::api::{self, ApiError, Client, Item, Playback};
+use larsen_video::mpv::install;
 use larsen_video::mpv::process::{self, Options, Surface};
 use larsen_video::player::{command_from_json, Command, Event, MpvIpc, PlayerChapter, PlayerState, PlayerTrack, SubSpec, SubStyle, VideoPlayer};
 use larsen_video::session::{Action, Session};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -38,6 +40,10 @@ const DETECT_TTL: Duration = Duration::from_secs(300);
 const MAIN: &str = "main";
 const EVENT: &str = "onde://video";
 const MPV_MISSING: &str = "mpv introuvable";
+/// Avancement de l'installation de mpv : `{ phase, done, total }`.
+const INSTALL_EVENT: &str = "onde://video-install";
+/// L'archive officielle installable est celle de Windows 64 bits (x86).
+const INSTALLABLE: bool = cfg!(all(windows, target_arch = "x86_64"));
 const NO_SESSION: &str = "Aucune lecture vidéo en cours.";
 const IMPOSSIBLE: &str = "Lecture impossible sur cet appareil";
 /// Attente à la sortie de Larsen, après l'envoi de `quit` à mpv.
@@ -85,6 +91,10 @@ struct Live {
 pub struct Video {
     /// Dossier de configuration de l'application (dossier de mpv, socket de l'IPC).
     dir: PathBuf,
+    /// Dossier de données local de l'application : le mpv installé par Larsen y vit (`install`).
+    local: PathBuf,
+    /// Installation de mpv en cours : son drapeau d'annulation.
+    install: Mutex<Option<Arc<AtomicBool>>>,
     /// Client HTTP de la vidéo : sans redirections (le client partagé de l'application les suit).
     http: reqwest::Client,
     servers: Mutex<Vec<Detected>>,
@@ -101,9 +111,13 @@ pub struct Video {
 }
 
 impl Video {
-    pub fn new(dir: PathBuf) -> Self {
+    pub fn new(dir: PathBuf, local: PathBuf) -> Self {
+        // Restes d'une installation de mpv interrompue par un arrêt brutal.
+        install::clean(&local);
         Self {
             dir,
+            local,
+            install: Default::default(),
             http: api::http(),
             servers: Default::default(),
             checked: Default::default(),
@@ -114,6 +128,11 @@ impl Video {
             plex: Default::default(),
             catalog: Default::default(),
         }
+    }
+
+    /// mpv à lancer : chemin des Réglages, puis celui installé par Larsen, puis celui du système.
+    fn mpv_exe(&self, app: &App) -> Option<PathBuf> {
+        process::find(&app.snapshot().video.mpv_path, Some(&install::dir(&self.local)))
     }
 
     /// Le lecteur utilisable : ni fermé, ni en train de se fermer (`quit` envoyé).
@@ -310,8 +329,18 @@ mod embed {
 /// ici est un fichier nommé `mpv` ou `mpv.exe` (`process::find` ne rend rien d'autre), avec `--version`.
 async fn mpv_info(app: &App, v: &Video) -> Value {
     let custom = app.snapshot().video.mpv_path;
-    let Some(path) = process::find(&custom) else {
-        return json!({ "found": false, "path": "", "version": "", "custom": !custom.trim().is_empty() });
+    let own = install::installed(&v.local);
+    // Ce que Larsen peut installer lui-même, et ce qu'il a déjà installé.
+    let with_install = |mut o: Value, path: Option<&PathBuf>| {
+        o["installable"] = json!(INSTALLABLE);
+        o["installing"] = json!(v.install.lock().unwrap().is_some());
+        o["own"] = json!(own.as_ref().is_some_and(|i| Some(&i.exe) == path));
+        o["ownVersion"] = json!(own.as_ref().map(|i| i.version.as_str()).unwrap_or(""));
+        o["pkg"] = json!({ "version": install::OFFICIAL.version, "size": install::OFFICIAL.size, "source": install::SOURCE, "license": install::LICENSE });
+        o
+    };
+    let Some(path) = v.mpv_exe(app) else {
+        return with_install(json!({ "found": false, "path": "", "version": "", "custom": !custom.trim().is_empty() }), None);
     };
     let cached = v.mpv_version.lock().unwrap().as_ref().filter(|(p, _)| *p == path).map(|(_, ver)| ver.clone());
     let version = match cached {
@@ -326,7 +355,64 @@ async fn mpv_info(app: &App, v: &Video) -> Value {
     };
     // `custom` : le chemin des Réglages est celui utilisé (sinon il ne désigne rien, ou est vide).
     let from_settings = process::custom_path(&custom).is_ok_and(|p| !p.is_empty());
-    json!({ "found": true, "path": path.to_string_lossy(), "version": version, "custom": from_settings })
+    with_install(json!({ "found": true, "path": path.to_string_lossy(), "version": version, "custom": from_settings }), Some(&path))
+}
+
+/// Installe (ou met à jour) mpv dans le dossier de données de Larsen : téléchargement de
+/// l'archive officielle, contrôle de son empreinte, extraction. Rend le nouvel état.
+/// L'avancement part sur `onde://video-install`.
+#[tauri::command]
+pub async fn video_mpv_install(handle: AppHandle, app: State<'_, App>, v: State<'_, Video>) -> Result<Value, String> {
+    if !INSTALLABLE {
+        return Err("L’installation automatique n’existe que pour Windows 64 bits.".into());
+    }
+    // Une mise à jour remplace l'exécutable : pas pendant une lecture.
+    if install::installed(&v.local).is_some() && v.current().is_some() {
+        return Err(install::Error::Busy.into());
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut cur = v.install.lock().unwrap();
+        if cur.is_some() {
+            return Err("Installation déjà en cours.".into());
+        }
+        *cur = Some(cancel.clone());
+    }
+    // Un évènement par changement d'étape, à la fin de chacune, et au plus dix par seconde.
+    let (t0, last) = (Instant::now(), Mutex::new((String::new(), 0u128)));
+    let progress: install::Progress = Arc::new(move |phase, done, total| {
+        let now = t0.elapsed().as_millis();
+        let mut l = last.lock().unwrap();
+        if l.0 == phase.name() && done < total && now < l.1 + 100 {
+            return;
+        }
+        *l = (phase.name().to_string(), now);
+        let _ = handle.emit(INSTALL_EVENT, json!({ "phase": phase.name(), "done": done, "total": total }));
+    });
+    let res = install::install(&install::client(), &install::OFFICIAL, &v.local, &cancel, progress).await;
+    *v.install.lock().unwrap() = None;
+    *v.mpv_version.lock().unwrap() = None;
+    res?;
+    Ok(status(&app, &v, false).await)
+}
+
+/// Annule l'installation en cours ; `video_mpv_install` rend alors « Installation annulée. ».
+#[tauri::command]
+pub fn video_mpv_cancel(v: State<'_, Video>) {
+    if let Some(c) = v.install.lock().unwrap().as_ref() {
+        c.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Désinstalle le mpv installé par Larsen (refusé pendant une lecture). Rend le nouvel état.
+#[tauri::command]
+pub async fn video_mpv_remove(app: State<'_, App>, v: State<'_, Video>) -> Result<Value, String> {
+    if v.install.lock().unwrap().is_some() {
+        return Err("Installation en cours.".into());
+    }
+    install::uninstall(&v.local)?;
+    *v.mpv_version.lock().unwrap() = None;
+    Ok(status(&app, &v, false).await)
 }
 
 fn sub_style(c: &crate::plex::SubCfg) -> SubStyle {
@@ -602,7 +688,7 @@ pub async fn video_play(args: PlayArgs, handle: AppHandle, app: State<'_, App>, 
         "" => active_client(&app, &v).await?,
         s => (s.to_string(), client_of(&app, &v, s).await?),
     };
-    let exe = process::find(&app.snapshot().video.mpv_path).ok_or(MPV_MISSING)?;
+    let exe = v.mpv_exe(&app).ok_or(MPV_MISSING)?;
     let item_path = format!("{}/{}", if args.kind == "movie" { "movies" } else { "episodes" }, id);
     let (pb, item) = futures::join!(c.playback(&args.kind, id), c.get_value(&item_path, &[]));
     let pb = pb.map_err(String::from)?;
@@ -644,7 +730,7 @@ pub async fn video_play(args: PlayArgs, handle: AppHandle, app: State<'_, App>, 
 /// Lecture d'un film ou d'un épisode d'un serveur Plex : le fichier d'origine, lu par mpv.
 #[allow(clippy::too_many_arguments)]
 async fn play_plex(handle: &AppHandle, app: &App, v: &Video, kind: &str, machine: &str, rk: i64, asked: Option<u64>, picks: (Option<mix::TrackPick>, Option<mix::TrackPick>)) -> Result<Value, String> {
-    let exe = process::find(&app.snapshot().video.mpv_path).ok_or(MPV_MISSING)?;
+    let exe = v.mpv_exe(&app).ok_or(MPV_MISSING)?;
     let pre = mix::prepare(app, machine, rk, kind).await?;
     let start_ms = bound_start(asked.unwrap_or(pre.resume_ms.max(0) as u64), pre.duration_ms);
     let player = ensure_player(handle, app, v, exe).await?;

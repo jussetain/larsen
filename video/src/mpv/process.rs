@@ -181,17 +181,23 @@ pub fn custom_path(input: &str) -> Result<String, String> {
 /// Cherche mpv : le chemin des Réglages s'il désigne mpv, puis `mpv` dans le PATH, puis les
 /// emplacements d'installation courants. Seul un fichier nommé `mpv` ou `mpv.exe` est rendu.
 pub fn find_with(custom: &str, env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    find_in(custom, None, env)
+}
+
+/// Comme [`find_with`], avec le dossier du mpv installé par Larsen (`install::dir`) : il passe
+/// après le chemin des Réglages (choix explicite) et avant le PATH (version connue de Larsen).
+pub fn find_in(custom: &str, own: Option<&Path>, env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     if let Ok(p) = custom_path(custom) {
         if !p.is_empty() {
             return Some(PathBuf::from(p));
         }
     }
     let path = env("PATH").unwrap_or_default();
-    std::env::split_paths(&path).chain(extra_dirs(env)).map(|d| d.join(EXE)).find(|p| p.is_file()).map(direct)
+    own.map(Path::to_path_buf).into_iter().chain(std::env::split_paths(&path)).chain(extra_dirs(env)).map(|d| d.join(EXE)).find(|p| p.is_file()).map(direct)
 }
 
-pub fn find(custom: &str) -> Option<PathBuf> {
-    find_with(custom, &|k| std::env::var(k).ok())
+pub fn find(custom: &str, own: Option<&Path>) -> Option<PathBuf> {
+    find_in(custom, own, &|k| std::env::var(k).ok())
 }
 
 fn base(exe: &Path) -> Command {
@@ -419,6 +425,13 @@ mod tests {
         assert_eq!(find_with(&root.join("absent").join(EXE).to_string_lossy(), &env), Some(b.join(EXE)));
         // Nulle part.
         assert_eq!(find_with("", &|_| None), None);
+        // Le mpv installé par Larsen : après le chemin des Réglages, avant le PATH.
+        let own = root.join("larsen");
+        assert_eq!(find_in("", Some(&own), &env), Some(b.join(EXE)));
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(own.join(EXE), b"").unwrap();
+        assert_eq!(find_in("", Some(&own), &env), Some(own.join(EXE)));
+        assert_eq!(find_in(&a.to_string_lossy(), Some(&own), &env), Some(a.join(EXE)));
         // Un autre programme donné dans les Réglages n'est jamais rendu : le PATH prend le relais.
         std::fs::write(a.join("autre.exe"), b"").unwrap();
         assert_eq!(find_with(&a.join("autre.exe").to_string_lossy(), &env), Some(b.join(EXE)));

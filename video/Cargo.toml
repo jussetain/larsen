@@ -13,10 +13,14 @@ serde_json = "1"
 futures = "0.3"
 # IPC de mpv : tube nommé (Windows) ou socket Unix, processus, canaux.
 tokio = { version = "1", features = ["time", "net", "io-util", "process", "sync", "rt"] }
+# Installation de mpv à la demande (mpv/install.rs) : empreinte de l'archive, extraction (deflate, 100 % Rust).
+sha2 = "0.10"
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros"] }
 
 # Objet Job : mpv meurt avec Larsen, même tué de force (voir mpv/process.rs).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Storage_FileSystem"] }

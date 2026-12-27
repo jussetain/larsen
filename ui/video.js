@@ -526,6 +526,9 @@
     },
     'v-version': versionMenu,
     'v-dedup': dedupReport,
+    'v-mpv-install': installMpv,
+    'v-mpv-cancel': (el) => { el.disabled = true; invoke('video_mpv_cancel').catch(() => {}); },
+    'v-mpv-remove': removeMpv,
     'v-dedup-copy': async () => { try { await navigator.clipboard.writeText(JSON.stringify(DEDUP, null, 2)); toast('Rapport copié'); } catch (e) { toast(String(e)); } },
     'v-trailer': (el) => { const t = trailerOf(el.closest('.v-detail')?.__of); if (t) openWeb(`https://www.youtube.com/watch?v=${t.key}`); },
     'v-web': (el) => { if (/^https:\/\//.test(el.dataset.url || '')) openWeb(el.dataset.url); },
@@ -783,7 +786,37 @@
     desk('desktop_playback', { playing: !audio.paused, stopped: false, positionMs: Math.round(audio.currentTime * 1000) });
   }
 
+  // Installation de mpv par Larsen (Windows) : avancement reçu de Rust, dernière erreur.
+  let INST = null, INST_ERR = '';
+  const mo = (b) => Math.round((b || 0) / 1048576);
+  function paintMpv() { const box = document.getElementById('vidMpv'); if (box) box.innerHTML = mpvRow(); }
+  async function installMpv() {
+    if (INST) return;
+    INST = { phase: 'download', done: 0, total: ST?.mpv?.pkg?.size || 0 }; INST_ERR = '';
+    paintMpv();
+    try {
+      ST = await invoke('video_mpv_install');
+      INST = null; paintMpv();
+      toast('Lecteur vidéo installé');
+    } catch (e) {
+      const m = String(e);
+      INST = null; INST_ERR = m.includes('annulée') ? '' : m;
+      try { ST = await invoke('video_status', {}); } catch { /* l'état précédent reste affiché */ }
+      paintMpv();
+      if (!INST_ERR) toast('Installation annulée');
+    }
+  }
+  async function removeMpv() {
+    try { ST = await invoke('video_mpv_remove'); INST_ERR = ''; paintMpv(); toast('Lecteur vidéo désinstallé'); } catch (e) { toast(String(e)); }
+  }
+  T?.event?.listen?.('onde://video-install', ({ payload }) => { if (INST && payload) { INST = payload; paintMpv(); } });
+
   function mpvMissing() {
+    const m = ST?.mpv || {}, pkg = m.pkg || {}, ask = window.OndePlaylists?.dialog;
+    if (m.installable && ask) {
+      return ask({ title: 'Lecteur vidéo manquant', text: `Larsen lit les films et les séries avec mpv, un lecteur libre (licence ${pkg.license}). Il peut l’installer pour vous : ${mo(pkg.size)} Mo téléchargés depuis ${pkg.source}, version ${pkg.version}, sans droits d’administrateur.`, ok: 'Installer' })
+        .then((ok) => { if (ok) { go('settings', 'video'); installMpv(); } });
+    }
     const hint = ST?.windows ? 'Installer mpv (mpv.io) ou indiquer le chemin de mpv.exe dans Réglages › Vidéo.'
       : 'Installer le paquet « mpv » de la distribution ou indiquer le chemin de mpv dans Réglages › Vidéo.';
     const dlg = window.OndePlaylists?.dialog;
@@ -1035,10 +1068,31 @@
       ${p.on ? setRow('Films et séries partagés par des amis', friendsHint, swBtn('friends', p.friends && p.canShare, 'Films et séries partagés par des amis')) : ''}
       ${ST?.mixed ? `${setRow('Doublons entre serveurs', 'Compte les films et les séries avant et après rapprochement, et liste les rapprochements à regarder. Lecture seule : rien n’est modifié.', '<button class="btn-pill" data-act="v-dedup">Vérifier</button>')}<div class="v-dedup"></div>` : ''}`;
   }
+  // Ligne « Lecteur vidéo » : état de mpv, installation par Larsen quand il manque, avancement, erreur.
+  function mpvRow() {
+    const m = ST?.mpv || {}, pkg = m.pkg || {};
+    const where = `La vidéo est lue par mpv${EMBED ? ', dans la fenêtre de Larsen' : ', dans sa propre fenêtre'}.`;
+    const manual = ST?.windows ? 'Installer mpv (mpv.io) ou indiquer son chemin ci-dessous.' : 'Installer le paquet « mpv » de la distribution ou indiquer son chemin ci-dessous.';
+    const hint = m.found ? `${where}${m.own ? ` Installé par Larsen : mpv ${esc(m.ownVersion)}, logiciel libre (licence ${esc(pkg.license)}), depuis ${esc(pkg.source)}.` : ''}`
+      : m.installable ? `${where} Larsen peut l’installer : mpv ${esc(pkg.version)}, logiciel libre (licence ${esc(pkg.license)}), ${mo(pkg.size)} Mo depuis ${esc(pkg.source)}, sans droits d’administrateur.`
+        : `${where} ${manual}`;
+    const stale = !!m.ownVersion && !!pkg.version && m.ownVersion !== pkg.version;
+    let ctl = `<span class="vid-state"><span class="set-dot ${m.found ? 'local' : 'off'}"></span>${m.found ? `Trouvé${m.version ? ` · ${esc(m.version)}` : ''}` : 'Introuvable'}</span>`, under = '';
+    if (INST) {
+      const pct = INST.total ? Math.min(100, Math.round(100 * INST.done / INST.total)) : 0;
+      const what = INST.phase === 'download' ? `Téléchargement : ${mo(INST.done)} sur ${mo(INST.total)} Mo` : INST.phase === 'verify' ? 'Vérification de l’empreinte…' : 'Installation…';
+      ctl = '<button class="btn-pill" data-act="v-mpv-cancel">Annuler</button>';
+      under = `<div class="vid-inst"><div class="vid-inst-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="Installation du lecteur vidéo"><i style="width:${pct}%"></i></div><p aria-live="polite">${what}</p></div>`;
+    } else {
+      if (m.installable && (!m.found || stale)) ctl += `<button class="btn-pill" data-act="v-mpv-install">${INST_ERR ? 'Réessayer' : stale ? 'Mettre à jour' : 'Installer le lecteur vidéo'}</button>`;
+      else if (m.ownVersion) ctl += '<button class="btn-pill" data-act="v-mpv-remove">Désinstaller</button>';
+      if (INST_ERR) under = `<div class="vid-inst"><p role="alert">${esc(INST_ERR)}</p></div>`;
+    }
+    return `${setRow('Lecteur vidéo', hint, `<span class="vid-mpv-ctl">${ctl}</span>`)}${under}`;
+  }
   function settingsBody() {
     const s = ST?.settings || {}, m = ST?.mpv || {};
     const servers = (ST?.servers || []).filter((x) => x.available);
-    const install = ST?.windows ? 'Installer mpv (mpv.io) ou indiquer son chemin ci-dessous.' : 'Installer le paquet « mpv » de la distribution ou indiquer son chemin ci-dessous.';
     const pathHint = s.mpv_path && m.found && !m.custom ? 'mpv est absent de ce chemin : celui trouvé automatiquement est utilisé.'
       : m.found ? `Utilisé : <span class="vid-used">${esc(m.path)}</span>` : 'Vide : recherche automatique.';
     return `${servers.length > 1 ? setRow('Serveur vidéo', 'Source gregoarr dont viennent les films et les séries.',
@@ -1046,8 +1100,7 @@
       ${setRow('Films et séries', 'Entrées « Films » et « Séries » du rail.', swBtn('off', !s.off, 'Films et séries'))}
       ${plexRows()}
       <h3 class="set-group">Lecteur</h3>
-      ${setRow('mpv', `La vidéo est lue par mpv${EMBED ? ', dans la fenêtre de Larsen' : ', dans sa propre fenêtre'}.${m.found ? '' : ` ${install}`}`,
-        `<span class="vid-state"><span class="set-dot ${m.found ? 'local' : 'off'}"></span>${m.found ? `Trouvé${m.version ? ` · ${esc(m.version)}` : ''}` : 'Introuvable'}</span>`)}
+      <div id="vidMpv">${mpvRow()}</div>
       ${setRow(ST?.windows ? 'Chemin de mpv.exe' : 'Chemin de mpv', pathHint, field('mpv_path', 'Recherche automatique', s.mpv_path, 'vid-path'), ' block')}
       ${setRow('Passthrough audio', 'Le son Dolby et DTS part tel quel vers l’ampli (HDMI, S/PDIF). Pris en compte au prochain lancement de mpv.', swBtn('passthrough', s.passthrough, 'Passthrough audio'))}
       ${setRow('Langues audio préférées', 'Codes séparés par des virgules, par ordre de préférence. Vide : piste par défaut du fichier.', field('alang', 'fr,en', s.alang, 'vid-lang'))}

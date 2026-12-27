@@ -294,7 +294,7 @@ pub fn run() {
             app.manage(index::Index::default());
             app.manage(update::Pending::default());
             #[cfg(desktop)]
-            app.manage(video::Video::new(app.path().app_config_dir()?));
+            app.manage(video::Video::new(app.path().app_config_dir()?, app.path().app_local_data_dir()?));
             let listens = listens::Listens::new(app.path().app_config_dir()?, http_l.clone());
             app.manage(reco::Reco::new(app.path().app_config_dir()?, http_l.clone(), &listens));
             // Recherche hors bibliothèque (Service musical branché + interrupteur) : voir acquire/mod.rs.
@@ -409,7 +409,13 @@ pub fn run() {
             #[cfg(desktop)]
             video::video_watched,
             #[cfg(desktop)]
-            video::video_dedup_report
+            video::video_dedup_report,
+            #[cfg(desktop)]
+            video::video_mpv_install,
+            #[cfg(desktop)]
+            video::video_mpv_cancel,
+            #[cfg(desktop)]
+            video::video_mpv_remove
         ])
         .build(tauri::generate_context!())
         .expect("erreur au lancement de Larsen")

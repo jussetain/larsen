@@ -203,6 +203,12 @@ html.v-pip body:not(.mini) .player { display: none; }
 /* ── Réglages › Vidéo ── */
 .vid-state { display: inline-flex; align-items: center; gap: 9px; color: var(--muted); font-weight: 700; font-size: 13px; }
 .vid-used { overflow-wrap: anywhere; user-select: text; }
+/* Lecteur vidéo : état et bouton côte à côte ; sous la ligne, l'avancement de l'installation ou son erreur */
+.vid-mpv-ctl { display: inline-flex; align-items: center; justify-content: flex-end; gap: 16px; }
+.vid-inst { padding: 0 0 18px; }
+.vid-inst p { margin: 0; font-size: 13px; color: var(--muted); }
+.vid-inst-bar { height: 4px; margin: 0 0 10px; border-radius: 99px; background: rgba(255,255,255,.08); overflow: hidden; }
+.vid-inst-bar i { display: block; height: 100%; border-radius: 99px; background: var(--text); transition: width .15s linear; }
 .vid-lang { width: 190px; }
 
 /* ── Apparence des sous-titres (Réglages › Vidéo et menu « Sous-titres ») ── */

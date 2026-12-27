@@ -14,6 +14,7 @@ Les versions prêtes à installer sont dans les [Releases](../../releases) :
 
 - Musique et vidéo dans la même application : accueil commun (« Reprendre », ajouts récents), une seule recherche, une seule barre de lecture
 - Films et séries d'un serveur gregoarr : fiches, reprise de lecture, lecture par mpv dans la fenêtre de Larsen (Windows), pistes audio et sous-titres, liens `larsen://`
+- mpv n'est pas livré avec Larsen. Sous Windows, s'il manque, Larsen propose de l'installer : il télécharge l'archive officielle d'une version précise depuis [github.com/mpv-player/mpv](https://github.com/mpv-player/mpv/releases), vérifie son empreinte SHA-256, puis l'extrait dans son propre dossier de données, sans droits d'administrateur. mpv est un logiciel libre distribué par son projet sous licence GPL. Sous Linux : le paquet `mpv` de la distribution
 - Sources : Plex (connexion par le navigateur, choix du serveur, connexion locale / distante / relais) et/ou serveurs Subsonic / OpenSubsonic (jeton salé ou clé d'API ; mots de passe dans le trousseau du système)
 - Sur les titres Subsonic, seulement les fonctions natives de l'API : listes d'albums, recherche, titres similaires, meilleurs titres, favoris, notes, playlists, paroles (songLyrics), ReplayGain
 - Lecture sans blanc, fondu enchaîné (« fondus intelligents »), nivellement du volume via l'analyse Plex, égaliseur 10 bandes
