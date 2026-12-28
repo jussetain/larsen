@@ -374,7 +374,7 @@ struct AuraPageTint: View {
     var body: some View {
         GeometryReader { geo in
             RadialGradient(colors: [(palette?.c1 ?? .clear).opacity(0.55), .clear],
-                           center: UnitPoint(x: 0.2, y: 0), startRadius: 0, endRadius: geo.size.width * 1.1)
+                           center: UnitPoint(x: 0.2, y: 0), startRadius: 0, endRadius: min(geo.size.width * 1.1, 560)) // éteinte avant le bas du cadre
                 .frame(height: 560)
                 .frame(maxHeight: .infinity, alignment: .top)
         }

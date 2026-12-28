@@ -136,11 +136,13 @@ struct AlbumsGridView: View {
                     }
                 }
             }
+            .scrollTargetLayout()
             .padding()
             if loading && !albums.isEmpty {
                 ProgressView().padding()
             }
         }
+        .modifier(AuraKeepPlace())
         .overlay {
             if albums.isEmpty && loading {
                 ProgressView()

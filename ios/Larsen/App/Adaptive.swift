@@ -49,18 +49,100 @@ struct AuraHeaderLayout<Art: View, Info: View>: View {
     }
 }
 
-/// Boutons côte à côte si leurs libellés tiennent, sinon l'un sous l'autre : la rangée ne déborde
-/// jamais de la page (colonne étroite de l'iPhone Duo plié, grandes tailles de texte).
-struct AuraButtonRow<Content: View>: View {
-    @ViewBuilder var content: Content
+/// Boutons d'une fiche : côte à côte et de même largeur si leurs libellés tiennent, sinon le plus
+/// long prend sa place, puis on passe à la ligne. Rien ne déborde de la page ni n'est tronqué
+/// (colonne étroite de l'iPhone Duo plié, grandes tailles de texte).
+struct AuraButtonRow: Layout {
+    var spacing: CGFloat = 12
 
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) { content }
-            VStack(spacing: 10) { content }
-        }
-        .lineLimit(1)
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let ideal = subviews.map { $0.sizeThatFits(.unspecified).width }
+        let natural = ideal.reduce(0, +) + spacing * CGFloat(max(0, subviews.count - 1))
+        let width = proposal.width.map { $0.isFinite ? $0 : natural } ?? natural
+        let rows = Self.rows(ideal, width: width, spacing: spacing)
+        let height = rows.map { rowHeight($0, subviews) }.reduce(0, +) + spacing * CGFloat(max(0, rows.count - 1))
+        return CGSize(width: width, height: height)
     }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for row in Self.rows(subviews.map { $0.sizeThatFits(.unspecified).width }, width: bounds.width, spacing: spacing) {
+            let h = rowHeight(row, subviews)
+            var x = bounds.minX
+            for (i, w) in row {
+                subviews[i].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(width: w, height: h))
+                x += w + spacing
+            }
+            y += h + spacing
+        }
+    }
+
+    private func rowHeight(_ row: [(Int, CGFloat)], _ subviews: Subviews) -> CGFloat {
+        row.map { subviews[$0.0].sizeThatFits(ProposedViewSize(width: $0.1, height: nil)).height }.max() ?? 0
+    }
+
+    /// Lignes : indice et largeur de chaque bouton, d'après leurs largeurs naturelles.
+    static func rows(_ ideal: [CGFloat], width: CGFloat, spacing: CGFloat) -> [[(Int, CGFloat)]] {
+        var lines: [[Int]] = []
+        var used: CGFloat = 0
+        for (i, w) in ideal.enumerated() {
+            if !lines.isEmpty, used + spacing + w <= width {
+                lines[lines.count - 1].append(i)
+                used += spacing + w
+            } else {
+                lines.append([i])
+                used = w
+            }
+        }
+        return lines.map { line in
+            var free = width - spacing * CGFloat(line.count - 1)
+            var flexible = line
+            var out: [Int: CGFloat] = [:]
+            // Largeur égale, sauf pour les libellés plus longs que cette part, qui gardent la leur.
+            while let big = flexible.first(where: { ideal[$0] > free / CGFloat(flexible.count) }), flexible.count > 1 {
+                out[big] = ideal[big]
+                free -= ideal[big]
+                flexible.removeAll { $0 == big }
+            }
+            for i in flexible { out[i] = free / CGFloat(flexible.count) }
+            return line.map { ($0, max(0, out[$0] ?? 0)) }
+        }
+    }
+}
+
+/// Garde la position dans une grille quand le nombre de colonnes change (plier, déplier, tourner) :
+/// retient le premier élément visible au dernier défilement du doigt, et y revient.
+/// La grille doit porter `scrollTargetLayout()`.
+struct AuraKeepPlace: ViewModifier {
+    @State private var position = ScrollPosition(idType: String.self)
+    @State private var place: String?
+
+    func body(content: Content) -> some View {
+        content
+            .scrollPosition($position, anchor: .top)
+            .onScrollPhaseChange { old, new, context in
+                guard new == .idle, old != .idle, old != .animating else { return }
+                let g = context.geometry
+                place = g.contentOffset.y + g.contentInsets.top > 40 ? position.viewID(type: String.self) : nil
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { old, new in
+                guard old > 0, abs(old - new) > 1, let place else { return }
+                // Après la nouvelle mise en page des colonnes.
+                Task { @MainActor in position.scrollTo(id: place, anchor: .top) }
+            }
+    }
+}
+
+extension View {
+    /// Rangée horizontale : ombres des pochettes non rognées en haut et en bas, mais rien ne passe
+    /// sous une colonne latérale du système (heure, onglets de l'iPhone Duo plié).
+    func auraShelfClip() -> some View {
+        scrollClipDisabled().clipShape(ShelfClip())
+    }
+}
+
+private struct ShelfClip: Shape {
+    func path(in rect: CGRect) -> Path { Path(rect.insetBy(dx: 0, dy: -40)) }
 }
 
 /// Image de fond d'une fiche, d'un bord à l'autre de l'écran, y compris sous les barres du système

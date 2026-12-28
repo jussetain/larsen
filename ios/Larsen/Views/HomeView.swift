@@ -75,7 +75,7 @@ struct HomeView: View {
                         }
                         .contentMargins(.horizontal, 16, for: .scrollContent)
                         .scrollTargetBehavior(.viewAligned)
-            .scrollClipDisabled() // ombres des pochettes non rognées
+            .auraShelfClip()
                     }
                 }
             }
@@ -132,6 +132,8 @@ struct HomeView: View {
             await catalog.load(force: true)
         }
         .task(id: model.libraryTaskID) { await load() }
+        // Ici et non sur les rangées vidéo : tant qu'elles sont vides, leur tâche ne partirait pas.
+        .task(id: model.revision) { await catalog.load() }
     }
 
     /// Salutation selon l'heure, en kicker.
@@ -186,7 +188,7 @@ struct ShelfView: View {
             }
             .contentMargins(.horizontal, 16, for: .scrollContent)
             .scrollTargetBehavior(.viewAligned)
-            .scrollClipDisabled() // ombres des pochettes non rognées
+            .auraShelfClip()
         }
     }
 }

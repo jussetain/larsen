@@ -382,7 +382,7 @@ struct SimilarArtistsShelf: View {
                         }
                         .padding(.horizontal)
                     }
-                    .scrollClipDisabled()
+                    .auraShelfClip()
                 }
             }
         }

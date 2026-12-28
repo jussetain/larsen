@@ -10,6 +10,9 @@ struct NowPlayingView: View {
     @Environment(AppModel.self) private var model
     @State private var pane: Pane = .artwork
     @State private var space = AuraSpace()
+    /// Deux colonnes seulement si le lecteur est à peu près aussi large que haut ; en hauteur (déplié,
+    /// portrait), une colonne avec une grande pochette remplit mieux l'écran.
+    private var sideBySide: Bool { space.isWide && space.size.width > space.size.height * 0.9 }
     /// Écran bas (plié, à l'horizontale) : commandes resserrées.
     private var isShort: Bool { space.size.height > 0 && space.size.height < 420 }
 
@@ -20,7 +23,7 @@ struct NowPlayingView: View {
             AuraBackground(palette: player.palette, intensity: 1.7)
             // Une colonne, ou deux (pochette, paroles ou file à gauche ; commandes à droite) quand
             // l'écran est large. AnyLayout : plier ou déplier garde le volet et son défilement.
-            let layout = space.isWide
+            let layout = sideBySide
                 ? AnyLayout(HStackLayout(spacing: 28))
                 : AnyLayout(VStackLayout(spacing: 18))
             layout {
@@ -41,7 +44,7 @@ struct NowPlayingView: View {
                     controls
                     bottomBar
                 }
-                .frame(maxWidth: space.isWide ? min(460, max(290, space.size.width * 0.48)) : .infinity)
+                .frame(maxWidth: sideBySide ? min(460, max(290, space.size.width * 0.48)) : 560)
             }
             .padding(.horizontal, 24)
             .padding(.top, isShort ? 14 : 28)

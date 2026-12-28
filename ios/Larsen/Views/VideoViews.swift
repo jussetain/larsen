@@ -28,9 +28,11 @@ struct VideoGridView: View {
                         .contextMenu { WatchedMenu(entry: e) }
                 }
             }
+            .scrollTargetLayout()
             .padding(.horizontal)
             .padding(.vertical, 8)
         }
+        .modifier(AuraKeepPlace())
         .auraScreen()
         .overlay {
             if !catalog.hasVideo {
@@ -145,7 +147,7 @@ struct PosterShelf: View {
             }
             .contentMargins(.horizontal, 16, for: .scrollContent)
             .scrollTargetBehavior(.viewAligned)
-            .scrollClipDisabled()
+            .auraShelfClip()
         }
     }
 }
@@ -153,7 +155,6 @@ struct PosterShelf: View {
 /// Rangées vidéo de l'Accueil : à reprendre, séries en cours, ajoutés récemment.
 struct VideoHomeShelves: View {
     @Environment(VideoCatalog.self) private var catalog
-    @Environment(AppModel.self) private var model
 
     var body: some View {
         Group {
@@ -161,7 +162,6 @@ struct VideoHomeShelves: View {
             if !catalog.ongoing.isEmpty { PosterShelf(title: "Séries en cours", entries: catalog.ongoing) }
             if !catalog.recent.isEmpty { PosterShelf(title: "Ajoutés récemment", entries: catalog.recent) }
         }
-        .task(id: model.revision) { await catalog.load() }
     }
 }
 
