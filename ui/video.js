@@ -692,6 +692,7 @@
           <div class="controls">${B.back}${B.toggle}${B.fwd}${B.next}</div>
           <div class="vs-side end">${B.audio}${B.subs}${B.chap}${B.full}${B.stop}</div></div>
       </div>
+      <button class="btn-pill vs-skip" data-act="v-skip" hidden></button>
       <div class="vs-pip">
         <button class="ctl v-toggle" data-act="v-ctl" data-cmd="toggle" aria-label="Lecture / pause (Espace)">${I.pause}</button>
         <button class="ctl" data-act="v-grow" aria-label="Agrandir">${I.expand}</button>
@@ -758,6 +759,13 @@
     if (EMBED) q('.v-fs').innerHTML = fs ? I.vShrink : I.expand; else q('.v-fs').classList.toggle('on', fs);
     q('.v-subs').classList.toggle('on', st.sid != null);
     q('.vvol').style.setProperty('--v', clamp((st.volume ?? 100) / 100, 0, 1));
+    // « Passer l'intro » / « Passer le générique » : seulement quand le serveur donne les repères ; jamais automatique.
+    const skip = ui.querySelector('.vs-skip');
+    if (skip) {
+      const m = (SES.info.markers || []).find((x) => st.positionMs >= x.startMs && st.positionMs < x.endMs - 1500);
+      skip.hidden = !m;
+      if (m) { skip.textContent = m.type === 'intro' ? 'Passer l’intro' : 'Passer le générique'; skip.dataset.to = m.endMs; }
+    }
     ui.classList.toggle('buffering', !!st.buffering);
     ui.classList.toggle('paused', !!st.paused);
     if (!dragging) {
@@ -994,9 +1002,44 @@
     else if (p.type === 'chapters') { SES.chapters = p.chapters || []; paint(); }
     else if (p.type === 'loaded') { setTimeout(() => ui.classList.remove('wait'), 250); smtc(true); sync(); }
     else if (p.type === 'error') toast(p.message);
-    else if (p.type === 'ended') { if (p.reason === 'error') toast(`Lecture interrompue${p.error ? ` : ${p.error}` : ''}`); end(); }
+    else if (p.type === 'ended') { if (p.reason === 'error') toast(`Lecture interrompue${p.error ? ` : ${p.error}` : ''}`); const info = SES?.info; end(); if (p.reason === 'eof') offerNext(info); }
     else if (p.type === 'closed') end();
   }
+  /* Épisode suivant automatique : à la fin d'un épisode, le suivant démarre après 10 s, avec
+     « Annuler ». Après trois épisodes enchaînés sans aucune action, Larsen attend qu'on le demande. */
+  const AUTO_MAX = 3, AUTO_S = 10;
+  let autoN = 0, nextT = 0, nextUp = null;
+  const autoNextOn = () => localStorage.getItem('onde.video.autonext') !== '0';
+  const card = document.createElement('div');
+  card.className = 'v-nextcard';
+  card.hidden = true;
+  document.body.append(card);
+  function nextCancel() { clearInterval(nextT); nextT = 0; nextUp = null; card.hidden = true; }
+  function nextNow(auto = false) {
+    const n = nextUp;
+    nextCancel();
+    if (!n) return;
+    autoN = auto ? autoN + 1 : 0;
+    play({ type: 'episode', id: rid(n.ep), startMs: 0, show: n.show });
+  }
+  function offerNext(info) {
+    const ep = info?.type === 'episode' ? info.next : null;
+    if (!ep || !autoNextOn()) return;
+    nextCancel();
+    nextUp = { ep, show: info.item?.show?.title || '' };
+    const wait = autoN < AUTO_MAX;
+    let left = AUTO_S;
+    const label = [epCode(ep), ep.title].filter(Boolean).join(' · ');
+    const draw = () => {
+      card.innerHTML = `<div class="v-nextcard-k">${wait ? `Épisode suivant dans ${left} s` : 'Toujours là ? Épisode suivant'}</div><div class="v-nextcard-t" title="${esc(label)}">${esc(label)}</div>
+        <div class="v-nextcard-a"><button class="btn-pill" data-act="v-next-cancel">Annuler</button><button class="btn-pill on" data-act="v-next-now">Lire</button></div>`;
+    };
+    draw();
+    card.hidden = false;
+    if (wait) nextT = setInterval(() => { left -= 1; if (left <= 0) nextNow(true); else draw(); }, 1000);
+  }
+  // Une action pendant la lecture (souris, clavier) : on est toujours là.
+  ['pointerdown', 'keydown'].forEach((ev) => document.addEventListener(ev, () => { if (SES) autoN = 0; }, true));
   T?.event?.listen?.('onde://video', ({ payload }) => onEvent(payload));
   // La musique reprend : la vidéo se met en pause.
   audio.addEventListener('play', () => { if (SES && !SES.state.paused) ctl('pause', true); });
@@ -1121,6 +1164,10 @@
     },
     'v-remain': () => { REMAIN = !REMAIN; localStorage.setItem('video.remain', REMAIN ? '1' : '0'); paint(); },
     'v-fs': () => { if (!SES) return; if (EMBED) fullscreen(); else ctl('fullscreen'); },
+    'v-skip': (el) => { if (SES && +el.dataset.to > 0) ctl('seek-to', Math.min(+el.dataset.to, Math.max(0, durationMs() - 1000) || +el.dataset.to)); },
+    'v-autonext': (el) => { const on = el.getAttribute('aria-checked') !== 'true'; localStorage.setItem('onde.video.autonext', on ? '1' : '0'); el.setAttribute('aria-checked', String(on)); },
+    'v-next-now': () => nextNow(),
+    'v-next-cancel': () => nextCancel(),
     'v-pip': () => { if (SES) { float(false); setMode('pip'); } },
     'v-float': () => float(),
     'v-grow': () => { if (SES) setMode('full'); },
@@ -1177,6 +1224,9 @@
     } catch (e) { box.innerHTML = `<p class="v-dedup-line">${esc(String(e))}</p>`; }
     el.disabled = false;
   }
+  const QUALS = [['', 'Originale'], ['20000', '1080p · 20 Mbit/s'], ['12000', '1080p · 12 Mbit/s'], ['8000', '1080p · 8 Mbit/s'], ['4000', '720p · 4 Mbit/s'], ['2000', '720p · 2 Mbit/s']];
+  const qualSel = (k, v) => `<select class="sel" data-vqual="${k}" aria-label="Qualité vidéo">${QUALS.map(([q, l]) => `<option value="${q}"${q === (v || '') ? ' selected' : ''}>${l}</option>`).join('')}</select>`;
+  document.addEventListener('change', (e) => { const k = e.target.dataset?.vqual; if (k) setVideo({ [k]: e.target.value }); });
   const swBtn = (k, on, label) => `<button class="sw" role="switch" aria-checked="${!!on}" data-vset="${k}" aria-label="${esc(label)}"><i></i></button>`;
   const setRow = (title, hint, control, cls = '') => `<div class="set-row${cls}"><div class="set-lbl"><div class="set-t">${esc(title)}</div>${hint ? `<p>${hint}</p>` : ''}</div><div class="set-ctl">${control}</div></div>`;
   const field = (k, ph, value, cls) => `<input class="field set-field ${cls}" data-vset="${k}" placeholder="${esc(ph)}" spellcheck="false" autocomplete="off" value="${esc(value || '')}">`;
@@ -1233,6 +1283,9 @@
       <h3 class="set-group">Lecteur</h3>
       <div id="vidMpv">${mpvRow()}</div>
       ${setRow(ST?.windows ? 'Chemin de mpv.exe' : 'Chemin de mpv', pathHint, field('mpv_path', 'Recherche automatique', s.mpv_path, 'vid-path'), ' block')}
+      ${ST?.plex?.on ? `${setRow('Qualité sur le réseau local', 'Films et séries de Plex. « Originale » lit le fichier tel quel ; un plafond demande au serveur de convertir la vidéo.', qualSel('quality_local', s.quality_local))}
+      ${setRow('Qualité à distance', 'Quand le serveur Plex est joint hors du réseau local.', qualSel('quality_remote', s.quality_remote))}` : ''}
+      ${setRow('Épisode suivant automatique', 'À la fin d’un épisode, le suivant démarre après 10 secondes, avec « Annuler ». Après trois épisodes sans action, Larsen attend.', `<button class="sw" role="switch" aria-checked="${localStorage.getItem('onde.video.autonext') !== '0'}" data-act="v-autonext" aria-label="Épisode suivant automatique"><i></i></button>`)}
       ${setRow('Passthrough audio', 'Le son Dolby et DTS part tel quel vers l’ampli (HDMI, S/PDIF). Pris en compte au prochain lancement de mpv.', swBtn('passthrough', s.passthrough, 'Passthrough audio'))}
       ${setRow('Langues audio préférées', 'Codes séparés par des virgules, par ordre de préférence. Vide : piste par défaut du fichier.', field('alang', 'fr,en', s.alang, 'vid-lang'))}
       ${setRow('Langues de sous-titres préférées', 'Vide : aucun sous-titre choisi d’office.', field('slang', 'fr,en', s.slang, 'vid-lang'))}

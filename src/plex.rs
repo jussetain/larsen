@@ -48,6 +48,10 @@ pub struct VideoCfg {
     pub mpv_path: String,
     /// Passthrough audio (S/PDIF, HDMI) : le son part tel quel vers l'ampli.
     pub passthrough: bool,
+    /// Qualité vidéo sur le réseau local : vide = fichier d'origine, sinon plafond en kbit/s.
+    pub quality_local: String,
+    /// Qualité vidéo à distance : vide = fichier d'origine, sinon plafond en kbit/s.
+    pub quality_remote: String,
     /// Langues audio préférées (« fr,en »).
     pub alang: String,
     /// Langues de sous-titres préférées.

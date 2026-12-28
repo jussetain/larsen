@@ -78,8 +78,37 @@ pub fn copy_order(copies: &[Copy]) -> Vec<usize> {
     idx
 }
 
+/// Plafonds de qualité vidéo proposés, en kbit/s, avec la définition demandée au serveur.
+pub const VIDEO_CAPS: [(u32, &str); 5] = [(20_000, "1920x1080"), (12_000, "1920x1080"), (8_000, "1920x1080"), (4_000, "1280x720"), (2_000, "1280x720")];
+
+/// Qualité vidéo : « Originale » par défaut. Rend le plafond (kbit/s, définition) à demander au
+/// serveur, ou `None` pour lire le fichier d'origine : réglage vide ou inconnu, ou fichier dont
+/// le débit connu est déjà sous le plafond. Réglages séparés pour le réseau local et la distance.
+pub fn video_cap(local: bool, quality_local: &str, quality_remote: &str, source_kbps: u64) -> Option<(u32, &'static str)> {
+    let asked: u32 = if local { quality_local } else { quality_remote }.trim().parse().ok()?;
+    let cap = VIDEO_CAPS.iter().copied().find(|(k, _)| *k == asked)?;
+    (source_kbps == 0 || source_kbps > u64::from(cap.0)).then_some(cap)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn video_quality_is_original_by_default() {
+        use super::video_cap;
+        assert_eq!(video_cap(true, "", "", 50_000), None);
+        assert_eq!(video_cap(false, "", "", 50_000), None);
+        // Réglages séparés : plafond à distance, originale en local.
+        assert_eq!(video_cap(false, "", "8000", 50_000), Some((8_000, "1920x1080")));
+        assert_eq!(video_cap(true, "", "8000", 50_000), None);
+        assert_eq!(video_cap(true, "4000", "", 50_000), Some((4_000, "1280x720")));
+        // Fichier déjà sous le plafond : fichier d'origine. Débit inconnu : plafond appliqué.
+        assert_eq!(video_cap(false, "", "8000", 6_000), None);
+        assert_eq!(video_cap(false, "", "8000", 0), Some((8_000, "1920x1080")));
+        // Valeur inconnue : originale.
+        assert_eq!(video_cap(false, "", "7777", 50_000), None);
+        assert_eq!(video_cap(false, "", "haute", 50_000), None);
+    }
+
     use super::*;
 
     #[test]

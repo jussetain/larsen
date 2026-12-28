@@ -82,7 +82,7 @@
   });
 
   /* ── Réglages › Hors ligne ── */
-  const size = (b) => (b >= GO ? `${(b / GO).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} Go` : `${Math.max(0.1, b / 1024 ** 2).toLocaleString('fr-FR', { maximumFractionDigits: b >= 10 * 1024 ** 2 ? 0 : 1 })} Mo`);
+  const size = (b) => (b >= GO ? `${(b / GO).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} Go` : `${(b ? Math.max(0.1, b / 1024 ** 2) : 0).toLocaleString('fr-FR', { maximumFractionDigits: b >= 10 * 1024 ** 2 ? 0 : 1 })} Mo`);
   const KIND = { track: 'Titre', movie: 'Film', episode: 'Épisode' };
   const CAPS = [5, 10, 20, 50, 100, 200, 500];
   function itemRow(e) {

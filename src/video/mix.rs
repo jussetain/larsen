@@ -459,7 +459,7 @@ pub(super) async fn get(app: &App, v: &Video, srcs: &[PlexSrc], endpoint: &str, 
 }
 
 async fn plex_md(app: &App, machine: &str, rk: i64) -> Result<(ServerInfo, Value), String> {
-    let r = multi::send_on(app, machine, Method::GET, &format!("/library/metadata/{rk}?includeGuids=1")).await?;
+    let r = multi::send_on(app, machine, Method::GET, &format!("/library/metadata/{rk}?includeGuids=1&includeMarkers=1")).await?;
     let md = pvideo::metadata(&r).first().cloned().ok_or("Ce titre n'est plus sur le serveur.")?;
     Ok((multi::resolve(app, machine).await?, md))
 }
@@ -516,6 +516,20 @@ async fn item(app: &App, v: &Video, list: &str, r: &Ref) -> Result<Value, String
 /* ───────────────────────── Lecture d'un titre Plex ───────────────────────── */
 
 /// Prépare la lecture directe d'un film ou d'un épisode Plex.
+/// Qualité vidéo : si le réglage (local ou distant) plafonne ce fichier, la lecture passe par le
+/// flux converti du serveur. « Originale » par défaut : rien ne change.
+pub(super) async fn apply_quality(app: &App, machine: &str, pre: &mut Prepared) {
+    let c = app.snapshot();
+    let Ok(s) = multi::resolve(app, machine).await else { return };
+    let local = matches!(s.kind.as_str(), "local" | "manual" | "");
+    let Some((kbps, res)) = crate::rules::video_cap(local, &c.video.quality_local, &c.video.quality_remote, pre.info["media"]["bitrate"].as_u64().unwrap_or(0)) else { return };
+    if let Some(u) = pvideo::transcode_url(&s, &c.client_id, pre.live.rk, kbps, res, &uuid::Uuid::new_v4().to_string()) {
+        pre.url = u;
+        pre.info["method"] = json!("transcode");
+        pre.info["quality"] = json!({ "kbps": kbps, "resolution": res });
+    }
+}
+
 pub(super) async fn prepare(app: &App, machine: &str, rk: i64, kind: &str) -> Result<Prepared, String> {
     allowed(app, machine)?;
     let (info, md) = plex_md(app, machine, rk).await?;
@@ -539,6 +553,7 @@ pub(super) async fn prepare(app: &App, machine: &str, rk: i64, kind: &str) -> Re
     let info_json = json!({
         "type": kind, "id": rk, "ref": pvideo::make_ref(machine, rk), "title": title, "item": item,
         "method": "direct", "reasons": [], "media": p.media, "resume": { "positionMs": p.resume_ms }, "next": next,
+        "markers": pvideo::markers(&md),
     });
     Ok(Prepared {
         url: p.url,

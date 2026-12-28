@@ -280,3 +280,14 @@ html.v-pip body:not(.mini) .player { display: none; }
 html.v-float .winctl, html.v-float .vs-side, html.v-float .vs-top [data-act="v-pip"], html.v-float .vs-sub { display: none; }
 html.v-float .vs-row { justify-content: center; }
 html.v-float .v-float-btn { color: var(--accent); }
+
+/* « Passer l'intro » / « Passer le générique » : au-dessus des contrôles, à droite. */
+.vs-skip { position: absolute; right: 28px; bottom: 132px; background: var(--s1); border: 1px solid var(--line2); color: var(--text); }
+#vStage.pip .vs-skip, html.v-float .vs-skip { display: none; }
+
+/* Épisode suivant : carte en bas à droite, au-dessus du pied lecteur. */
+.v-nextcard { position: fixed; right: 24px; bottom: 112px; z-index: 60; width: 320px; padding: 16px; background: var(--s1); border: 1px solid var(--line2); border-radius: 14px; }
+.v-nextcard-k { color: var(--muted); font-size: 13px; font-weight: 600; }
+.v-nextcard-t { margin-top: 4px; font-size: 15px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.v-nextcard-a { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+.v-nextcard .btn-pill.on { color: var(--accent); border-color: var(--accent); }

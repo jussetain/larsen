@@ -878,7 +878,8 @@ async fn play_one(args: &PlayArgs, handle: &AppHandle, app: &App, v: &Video) -> 
 #[allow(clippy::too_many_arguments)]
 async fn play_plex(handle: &AppHandle, app: &App, v: &Video, kind: &str, machine: &str, rk: i64, asked: Option<u64>, picks: (Option<mix::TrackPick>, Option<mix::TrackPick>)) -> Result<Value, String> {
     let exe = v.mpv_exe(&app).ok_or(MPV_MISSING)?;
-    let pre = mix::prepare(app, machine, rk, kind).await?;
+    let mut pre = mix::prepare(app, machine, rk, kind).await?;
+    mix::apply_quality(app, machine, &mut pre).await;
     let start_ms = bound_start(asked.unwrap_or(pre.resume_ms.max(0) as u64), pre.duration_ms);
     let player = ensure_player(handle, app, v, exe).await?;
     // Une lecture Plex en cours laisse sa position avant d'être remplacée.
@@ -978,6 +979,12 @@ pub async fn video_set(patch: Value, app: State<'_, App>, v: State<'_, Video>) -
         }
         if let Some(b) = patch["passthrough"].as_bool() {
             cfg.passthrough = b;
+        }
+        // Qualité vidéo : vide = originale, sinon un des plafonds proposés (kbit/s).
+        for (k, slot) in [("quality_local", &mut cfg.quality_local), ("quality_remote", &mut cfg.quality_remote)] {
+            if let Some(q) = patch[k].as_str() {
+                *slot = if crate::rules::VIDEO_CAPS.iter().any(|(c, _)| c.to_string() == q) { q.to_string() } else { String::new() };
+            }
         }
         if let Some(s) = text("alang") {
             cfg.alang = s;
