@@ -8,7 +8,7 @@
 
 use crate::disk::{self, Entry, Store};
 use crate::{multi, stream, subsonic, App};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::io::Write;
@@ -23,6 +23,36 @@ const PRELOAD_CAP: u64 = 1024 * 1024 * 1024;
 /// Hors ligne : 20 Go par défaut.
 const OFFLINE_CAP: u64 = 20 * 1024 * 1024 * 1024;
 const GB: u64 = 1024 * 1024 * 1024;
+/// Marge gardée libre sur le disque : un téléchargement ne le remplit jamais jusqu'au bout.
+const DISK_MARGIN: u64 = 500 * 1024 * 1024;
+
+/// Échec d'un téléchargement. `Space` : plafond atteint ou disque plein ; la file se met en
+/// pause avec ce message, rien n'est effacé.
+enum Fail {
+    Space(String),
+    Other(String),
+}
+impl From<String> for Fail {
+    fn from(s: String) -> Self {
+        Fail::Other(s)
+    }
+}
+impl From<&str> for Fail {
+    fn from(s: &str) -> Self {
+        Fail::Other(s.to_string())
+    }
+}
+
+/// Place pour `need` octets ? Sinon le message de pause : plafond du hors ligne, puis disque.
+fn space_check(need: u64, room: u64, free: Option<u64>) -> Result<(), String> {
+    if need > room {
+        return Err("Plafond du hors ligne atteint. Augmentez le plafond ou supprimez des téléchargements, puis reprenez.".into());
+    }
+    if free.is_some_and(|f| need.saturating_add(DISK_MARGIN) > f) {
+        return Err("Disque presque plein. Libérez de l'espace, puis reprenez les téléchargements.".into());
+    }
+    Ok(())
+}
 
 pub struct Media {
     pub preload: Arc<Store>,
@@ -32,11 +62,13 @@ pub struct Media {
     busy: AtomicBool,
     /// Élément en cours : (nom, octets reçus, taille annoncée).
     current: Mutex<Option<(String, u64, u64)>>,
+    /// File en pause (plafond atteint, disque plein) : le message à montrer.
+    paused: Mutex<Option<String>>,
 }
 
 /// Ce que la page demande : un fichier audio (`prefix` + `key`, comme dans l'adresse du flux) ou
 /// une vidéo (`video` : type et référence).
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Want {
     /// "" (serveur maison), "{machineId}/" ou "ss/{source}/".
@@ -84,6 +116,15 @@ pub fn disk_key(path: &str, query: &[(String, String)], home: &str) -> Option<(S
     }
 }
 
+/// Source d'une vidéo téléchargée, pour la retrouver quand cette source est retirée.
+fn video_server(r: &str) -> String {
+    match crate::vlib::Ref::parse(r) {
+        Some(crate::vlib::Ref::Plex { machine, .. }) => machine,
+        Some(crate::vlib::Ref::Greg { source, .. }) => format!("greg:{source}"),
+        None => "video".into(),
+    }
+}
+
 fn video_name(r: &str) -> String {
     disk::name("video", r, "raw")
 }
@@ -95,11 +136,20 @@ impl Media {
         Self {
             preload: Arc::new(Store::open(&cache_dir.join("preload"), PRELOAD_CAP, true)),
             offline: Arc::new(Store::open(&dir, cap, false)),
+            // Téléchargements demandés et pas finis : repris au lancement.
+            queue: Mutex::new(std::fs::read(dir.join("queue.json")).ok().and_then(|b| serde_json::from_slice::<Vec<(String, Want)>>(&b).ok()).unwrap_or_default().into_iter().map(|(name, want)| Job { want, pinned: true, name }).collect()),
             dir,
-            queue: Mutex::new(VecDeque::new()),
             busy: AtomicBool::new(false),
             current: Mutex::new(None),
+            paused: Mutex::new(None),
         }
+    }
+
+    /// Garde sur disque la file des téléchargements demandés (ni adresse ni jeton).
+    fn save_queue(&self, running: Option<&Job>) {
+        let q = self.queue.lock().unwrap();
+        let all: Vec<(&String, &Want)> = running.into_iter().chain(q.iter()).filter(|j| j.pinned).map(|j| (&j.name, &j.want)).collect();
+        let _ = std::fs::write(self.dir.join("queue.json"), serde_json::to_vec(&all).unwrap_or_default());
     }
 
     /// Fichier sur disque d'une adresse de flux, s'il y est (hors ligne d'abord).
@@ -149,6 +199,7 @@ impl Media {
             "cap": self.offline.cap(),
             "preload": self.preload.usage(),
             "queue": queue,
+            "paused": *self.paused.lock().unwrap(),
             "current": cur.map(|(name, got, total)| json!({ "name": name, "got": got, "total": total })),
         })
     }
@@ -185,12 +236,13 @@ fn enqueue(handle: &AppHandle, wants: Vec<Want>, pinned: bool) -> usize {
             added += 1;
         }
     }
+    media.save_queue(None);
     pump(handle);
     added
 }
 
 /// Lance la file si elle ne tourne pas : un fichier à la fois.
-fn pump(handle: &AppHandle) {
+pub fn pump(handle: &AppHandle) {
     let media = handle.state::<Media>();
     if media.busy.swap(true, Ordering::SeqCst) {
         return;
@@ -199,12 +251,40 @@ fn pump(handle: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         let media = handle.state::<Media>();
         loop {
-            let Some(job) = media.queue.lock().unwrap().pop_front() else { break };
+            // En pause : seuls les préchargements continuent.
+            let job = {
+                let mut q = media.queue.lock().unwrap();
+                match media.paused.lock().unwrap().is_some() {
+                    true => q.iter().position(|j| !j.pinned).and_then(|i| q.remove(i)),
+                    false => q.pop_front(),
+                }
+            };
+            let Some(job) = job else { break };
             *media.current.lock().unwrap() = Some((job.name.clone(), 0, 0));
+            if job.pinned {
+                media.save_queue(Some(&job));
+            }
             let res = fetch(&handle, &job).await;
             *media.current.lock().unwrap() = None;
-            if job.pinned {
-                let _ = handle.emit("onde://offline", json!({ "type": if res.is_ok() { "done" } else { "error" }, "name": job.name, "title": job.want.title, "error": res.err() }));
+            if !job.pinned {
+                continue;
+            }
+            match res {
+                Err(Fail::Space(message)) => {
+                    // Pas de place : l'élément reste en tête de file, rien n'est effacé.
+                    media.queue.lock().unwrap().push_front(job);
+                    *media.paused.lock().unwrap() = Some(message.clone());
+                    media.save_queue(None);
+                    let _ = handle.emit("onde://offline", json!({ "type": "paused", "message": message }));
+                }
+                res => {
+                    media.save_queue(None);
+                    let error = match res {
+                        Err(Fail::Other(e)) => Some(e),
+                        _ => None,
+                    };
+                    let _ = handle.emit("onde://offline", json!({ "type": if error.is_none() { "done" } else { "error" }, "name": job.name, "title": job.want.title, "error": error }));
+                }
             }
         }
         media.busy.store(false, Ordering::SeqCst);
@@ -212,7 +292,7 @@ fn pump(handle: &AppHandle) {
 }
 
 /// Télécharge un élément vers son magasin. Les erreurs ne portent pas d'adresse.
-async fn fetch(handle: &AppHandle, job: &Job) -> Result<(), String> {
+async fn fetch(handle: &AppHandle, job: &Job) -> Result<(), Fail> {
     let (app, media) = (handle.state::<App>(), handle.state::<Media>());
     let store = if job.pinned { media.offline.clone() } else { media.preload.clone() };
     let w = &job.want;
@@ -227,7 +307,7 @@ async fn fetch(handle: &AppHandle, job: &Job) -> Result<(), String> {
     }
     let (rb, server, key, mut meta) = if !w.video.is_empty() {
         let (url, info) = crate::video::offline_source(handle, &w.kind, &w.video).await?;
-        (app.http.get(url), "video".to_string(), w.video.clone(), info)
+        (app.http.get(url), video_server(&w.video), w.video.clone(), info)
     } else if let Some(rest) = w.prefix.strip_prefix("ss/") {
         let id = rest.trim_end_matches('/');
         let conn = subsonic::conn(&app, id).await?;
@@ -238,7 +318,7 @@ async fn fetch(handle: &AppHandle, job: &Job) -> Result<(), String> {
         }
         let c = app.snapshot();
         let server = match w.prefix.trim_end_matches('/') {
-            "" => c.server.clone().ok_or("Aucun serveur sélectionné.")?,
+            "" => c.server.clone().ok_or_else(|| "Aucun serveur sélectionné.".to_string())?,
             id => multi::resolve(&app, id).await?,
         };
         (stream::upstream(&app.http, &c.client_id, &server, &format!("{}{}", server.uri, w.key)), server.machine_id.clone(), w.key.clone(), w.meta.clone())
@@ -246,18 +326,22 @@ async fn fetch(handle: &AppHandle, job: &Job) -> Result<(), String> {
     let clean = |e: reqwest::Error| format!("Téléchargement impossible : {}", e.without_url());
     let mut r = rb.timeout(Duration::from_secs(6 * 3600)).send().await.map_err(clean)?;
     if !r.status().is_success() {
-        return Err(format!("Le serveur a répondu {}.", r.status().as_u16()));
+        return Err(format!("Le serveur a répondu {}.", r.status().as_u16()).into());
     }
     let ctype = r.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     if ctype.contains("json") || ctype.contains("xml") {
         return Err("Le serveur a refusé le fichier.".into());
     }
     let total = r.content_length().unwrap_or(0);
-    if job.pinned && total > store.room() {
-        return Err("Espace hors ligne plein : augmentez le plafond ou supprimez des éléments.".into());
+    // Place vérifiée avant de commencer : plafond du hors ligne, puis espace libre du disque.
+    let free = || fs4::available_space(&media.dir).ok();
+    if job.pinned {
+        space_check(total, store.room(), free()).map_err(Fail::Space)?;
     }
+    // Fichier temporaire, taille vérifiée, puis renommage (disk.rs) : jamais de fichier à moitié écrit.
     let tmp = store.temp(&job.name);
     let mut f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+    let mut checked = 0u64;
     let (mut got, mut told) = (0u64, 0u64);
     loop {
         match r.chunk().await {
@@ -265,9 +349,21 @@ async fn fetch(handle: &AppHandle, job: &Job) -> Result<(), String> {
                 if let Err(e) = f.write_all(&b) {
                     drop(f);
                     let _ = std::fs::remove_file(&tmp);
-                    return Err(e.to_string());
+                    return Err(match e.kind() {
+                        std::io::ErrorKind::StorageFull if job.pinned => Fail::Space("Disque plein. Libérez de l'espace, puis reprenez les téléchargements.".into()),
+                        _ => Fail::Other(e.to_string()),
+                    });
                 }
                 got += b.len() as u64;
+                // Taille non annoncée par le serveur : la place est revérifiée en cours de route.
+                if job.pinned && total == 0 && got - checked > 32 * 1024 * 1024 {
+                    checked = got;
+                    if let Err(m) = space_check(got, store.room(), free().map(|f| f.saturating_add(got))) {
+                        drop(f);
+                        let _ = std::fs::remove_file(&tmp);
+                        return Err(Fail::Space(m));
+                    }
+                }
                 *media.current.lock().unwrap() = Some((job.name.clone(), got, total));
                 if job.pinned && got - told > 4 * 1024 * 1024 {
                     told = got;
@@ -278,7 +374,7 @@ async fn fetch(handle: &AppHandle, job: &Job) -> Result<(), String> {
             Err(e) => {
                 drop(f);
                 let _ = std::fs::remove_file(&tmp);
-                return Err(clean(e));
+                return Err(clean(e).into());
             }
         }
     }
@@ -312,23 +408,49 @@ pub fn offline_status(media: State<Media>) -> Value {
     media.status()
 }
 
-/// Supprime des éléments hors ligne : par nom, par groupe, ou tout (`all`). Vide aussi la file.
+/// Supprime des éléments hors ligne : par nom, par groupe, par source (`servers` : identifiant
+/// de serveur Plex, « ss:… », « greg:… ») ou tout (`all`). Vide aussi la file. De la place est
+/// rendue : la file reprend.
 #[tauri::command]
-pub fn offline_remove(names: Option<Vec<String>>, group: Option<String>, all: Option<bool>, media: State<Media>) -> Value {
-    let (names, group, all) = (names.unwrap_or_default(), group.unwrap_or_default(), all.unwrap_or(false));
-    let hit = |name: &str, g: &str| all || names.iter().any(|n| n == name) || (!group.is_empty() && g == group);
-    media.queue.lock().unwrap().retain(|j| !(j.pinned && hit(&j.name, &j.want.group)));
-    media.offline.remove(|e| hit(&e.name, &e.group));
+pub fn offline_remove(names: Option<Vec<String>>, group: Option<String>, servers: Option<Vec<String>>, all: Option<bool>, media: State<Media>, handle: AppHandle) -> Value {
+    let (names, group, servers, all) = (names.unwrap_or_default(), group.unwrap_or_default(), servers.unwrap_or_default(), all.unwrap_or(false));
+    let hit = |name: &str, g: &str, server: &str| all || names.iter().any(|n| n == name) || (!group.is_empty() && g == group) || servers.iter().any(|s| !s.is_empty() && s == server);
+    let home = handle.state::<App>().snapshot().server.map(|s| s.machine_id).unwrap_or_default();
+    media.queue.lock().unwrap().retain(|j| !(j.pinned && hit(&j.name, &j.want.group, &want_server(&j.want, &home))));
+    media.offline.remove(|e| hit(&e.name, &e.group, &e.server));
+    resume(&media, &handle);
+    media.status()
+}
+
+/// Reprend une file en pause.
+fn resume(media: &Media, handle: &AppHandle) {
+    *media.paused.lock().unwrap() = None;
+    media.save_queue(None);
+    pump(handle);
+}
+
+#[tauri::command]
+pub fn offline_resume(media: State<Media>, handle: AppHandle) -> Value {
+    resume(&media, &handle);
     media.status()
 }
 
 /// Plafond du hors ligne, en Go (1 à 2000).
 #[tauri::command]
-pub fn offline_set_cap(gb: u64, media: State<Media>) -> Value {
+pub fn offline_set_cap(gb: u64, media: State<Media>, handle: AppHandle) -> Value {
     let cap = gb.clamp(1, 2000) * GB;
     media.offline.set_cap(cap);
     let _ = std::fs::write(media.dir.join("cap.txt"), cap.to_string());
+    resume(&media, &handle);
     media.status()
+}
+
+/// Source d'un élément demandé, comme elle sera écrite dans le magasin.
+fn want_server(w: &Want, home: &str) -> String {
+    if !w.video.is_empty() {
+        return video_server(&w.video);
+    }
+    disk_key(&format!("{}part", w.prefix), &[("key".into(), w.key.clone())], home).map(|k| k.0).unwrap_or_default()
 }
 
 /// Vide le préchargement (réglages › « Vider les caches »).
@@ -343,6 +465,19 @@ mod tests {
 
     fn q(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
         pairs.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+    }
+
+    #[test]
+    fn pause_au_plafond_ou_disque_plein() {
+        let go = 1024 * 1024 * 1024;
+        assert!(space_check(go, 2 * go, Some(10 * go)).is_ok());
+        assert!(space_check(go, 2 * go, None).is_ok());
+        assert!(space_check(3 * go, 2 * go, Some(10 * go)).unwrap_err().contains("Plafond"));
+        // Le disque garde une marge libre.
+        assert!(space_check(go, 2 * go, Some(go + 1)).unwrap_err().contains("Disque"));
+        assert_eq!(video_server("p~abc123~812"), "abc123");
+        assert_eq!(want_server(&Want { prefix: "ss/src1/".into(), key: "tr-9".into(), ..Default::default() }, "maison"), "ss:src1");
+        assert_eq!(want_server(&Want { key: "/library/parts/1/f.flac".into(), ..Default::default() }, "maison"), "maison");
     }
 
     #[test]

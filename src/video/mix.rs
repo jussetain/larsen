@@ -70,13 +70,15 @@ pub(super) struct GregLive {
     pub list: &'static str,
     pub id: i64,
     pub duration_ms: i64,
+    /// Épisode : (série, saison, numéro), pour retrouver le même épisode sur les serveurs Plex.
+    pub episode: Option<(i64, i64, i64)>,
     last: Option<Instant>,
     paused: bool,
 }
 
 impl GregLive {
     pub(super) fn new(source: &str, list: &'static str, id: i64, duration_ms: i64) -> Self {
-        Self { source: source.to_string(), list, id, duration_ms, last: None, paused: false }
+        Self { source: source.to_string(), list, id, duration_ms, episode: None, last: None, paused: false }
     }
     /// Position à envoyer maintenant ? Même rythme que pour Plex.
     pub(super) fn tick(&mut self, s: &PlayerState) -> bool {
@@ -102,6 +104,15 @@ pub(super) fn greg_report(handle: &AppHandle, g: GregLive, position_ms: u64, see
         if let Ok(c) = client_of(&app, &v, &g.source).await {
             let body = if seen { json!({ "watched": true }) } else { json!({ "positionMs": position_ms }) };
             let _ = c.put_state(g.list, g.id, &body).await;
+        }
+        // Le même titre sur des serveurs Plex : même position, ou vu, partout.
+        let (r, episode) = match g.episode {
+            Some((show, season, number)) => (vlib::greg_ref(&g.source, show), Some((season, number))),
+            None => (vlib::greg_ref(&g.source, g.id), None),
+        };
+        if g.list == "movies" || episode.is_some() {
+            let copies = v.catalog.lock().await.as_ref().map(|c| plex_copies(c, &r)).unwrap_or_default();
+            mirror_plex(&app, &copies, episode, position_ms, seen, g.duration_ms).await;
         }
         if seen {
             // Titre vu : le catalogue est relu à la prochaine demande.
@@ -603,9 +614,47 @@ pub(super) async fn other_copies(v: &Video, r: &str) -> Vec<String> {
         .collect()
 }
 
-/// Autres copies Plex d'un film du catalogue (même titre sur un autre serveur) : (machine, clé).
+/// Recopie une position, ou « vu », sur les copies Plex d'un titre. Film : `copies` sont celles du
+/// film. Épisode : celles de la série ; l'épisode y est retrouvé par sa saison et son numéro.
+pub(super) async fn mirror_plex(app: &App, copies: &[(String, i64)], episode: Option<(i64, i64)>, position_ms: u64, seen: bool, duration_ms: i64) {
+    if !seen && position_ms == 0 {
+        return;
+    }
+    for (machine, key) in copies {
+        if allowed(app, machine).is_err() {
+            continue;
+        }
+        let rk = match episode {
+            None => Some(*key),
+            Some((season, number)) => match multi::send_on(app, machine, Method::GET, &format!("/library/metadata/{key}/allLeaves")).await {
+                Ok(leaves) => pvideo::episode_key(pvideo::metadata(&leaves), season, number),
+                Err(_) => None,
+            },
+        };
+        if let Some(rk) = rk {
+            let path = if seen { pvideo::watched_path(rk, true) } else { pvideo::timeline_path(rk, "stopped", position_ms, duration_ms) };
+            let _ = multi::send_on(app, machine, Method::GET, &path).await;
+        }
+    }
+}
+
+/// État d'une lecture hors ligne, envoyé à un serveur Plex au retour du réseau. Le serveur est
+/// lu d'abord : un état plus récent que `at` n'est pas remplacé. Erreur : serveur injoignable.
+pub(super) async fn plex_replay(app: &App, machine: &str, rk: i64, position_ms: u64, seen: bool, at: &str) -> Result<crate::rules::Replay, String> {
+    let r = multi::send_on(app, machine, Method::GET, &format!("/library/metadata/{rk}")).await?;
+    let server_at = pvideo::metadata(&r).first().and_then(|m| m["lastViewedAt"].as_u64()).map(crate::rules::iso_utc);
+    let what = crate::rules::replay(at, seen, server_at.as_deref());
+    match what {
+        crate::rules::Replay::Skip => {}
+        crate::rules::Replay::Seen => drop(multi::send_on(app, machine, Method::GET, &pvideo::watched_path(rk, true)).await?),
+        crate::rules::Replay::Position => drop(multi::send_on(app, machine, Method::GET, &pvideo::timeline_path(rk, "stopped", position_ms, 0)).await?),
+    }
+    Ok(what)
+}
+
+/// Autres copies Plex d'un film ou d'une série du catalogue (même titre sur un autre serveur) : (machine, clé).
 fn plex_copies(c: &Catalog, r: &str) -> Vec<(String, i64)> {
-    let Some(it) = c.movies.iter().find(|x| has_ref(x, r)) else { return Vec::new() };
+    let Some(it) = c.movies.iter().chain(c.shows.iter()).find(|x| has_ref(x, r)) else { return Vec::new() };
     it["alts"]
         .as_array()
         .into_iter()
@@ -635,6 +684,9 @@ pub(super) fn end(handle: &AppHandle, live: PlexLive, position_ms: u64, eof: boo
             // La même série existe sur gregoarr : la reprise de l'épisode (saison + numéro) y est recopiée.
             if let Some((show, season, number)) = live.episode.filter(|(s, se, n)| *s > 0 && *se >= 0 && *n >= 0 && (eof || position_ms > 0)) {
                 let r = pvideo::make_ref(&live.machine, show);
+                // La même série sur d'autres serveurs Plex : même épisode (saison + numéro), même état.
+                let others = v.catalog.lock().await.as_ref().map(|c| plex_copies(c, &r)).unwrap_or_default();
+                mirror_plex(&app, &others, Some((season, number)), position_ms, eof, live.duration_ms).await;
                 let copy = v.catalog.lock().await.as_ref().and_then(|c| greg_copy(c, &r));
                 if let Some((source, id)) = copy.filter(|(s, _)| has_feature(&v, s, "state")) {
                     if let Ok(c) = client_of(&app, &v, &source).await {
@@ -651,10 +703,7 @@ pub(super) fn end(handle: &AppHandle, live: PlexLive, position_ms: u64, eof: boo
             let r = pvideo::make_ref(&live.machine, live.rk);
             // Le même film sur d'autres serveurs Plex : même position, ou vu, partout.
             let others = v.catalog.lock().await.as_ref().map(|c| plex_copies(c, &r)).unwrap_or_default();
-            for (machine, rk) in others {
-                let path = if eof { pvideo::watched_path(rk, true) } else { pvideo::timeline_path(rk, "stopped", position_ms, live.duration_ms) };
-                let _ = multi::send_on(&app, &machine, Method::GET, &path).await;
-            }
+            mirror_plex(&app, &others, None, position_ms, eof, live.duration_ms).await;
             // Le même film existe sur gregoarr : la reprise y est recopiée, pour qu'elle soit la même partout.
             let copy = v.catalog.lock().await.as_ref().and_then(|c| greg_copy(c, &r));
             if let Some((source, id)) = copy.filter(|(s, _)| has_feature(&v, s, "state")) {
@@ -668,20 +717,30 @@ pub(super) fn end(handle: &AppHandle, live: PlexLive, position_ms: u64, eof: boo
     });
 }
 
-/// Envoie l'état d'une lecture faite hors ligne : « vu », ou la position.
-pub(super) async fn send_state(app: &App, v: &Video, kind: &str, r: &str, position_ms: u64, seen: bool) -> Result<(), String> {
-    if seen {
-        return set_watched(app, v, kind, r, true).await;
-    }
+/// Envoie l'état daté d'une lecture faite hors ligne : « vu », ou la position, sauf si le serveur
+/// a un état plus récent. Erreur : serveur injoignable (l'état reste au journal).
+pub(super) async fn send_state(app: &App, v: &Video, kind: &str, r: &str, position_ms: u64, seen: bool, at: &str) -> Result<(), String> {
     match Ref::parse(r).ok_or("Titre vidéo invalide.")? {
-        Ref::Plex { machine, rk } => multi::send_on(app, &machine, Method::GET, &pvideo::timeline_path(rk, "stopped", position_ms, 0)).await.map(|_| ()),
+        Ref::Plex { machine, rk } => {
+            if plex_replay(app, &machine, rk, position_ms, seen, at).await? == crate::rules::Replay::Seen {
+                patch_state(v, r, 0, true).await;
+            }
+            Ok(())
+        }
         Ref::Greg { source, id } => {
             let source = match source.is_empty() {
                 true => active(app, &servers(app, v, false).await).ok_or("Aucun serveur vidéo.")?,
                 false => source,
             };
             let list = if kind == "movie" { "movies" } else { "episodes" };
-            client_of(app, v, &source).await?.put_state(list, id, &json!({ "positionMs": position_ms })).await.map(|_| ()).map_err(String::from)
+            let c = client_of(app, v, &source).await?;
+            let now = c.get_value(&format!("{list}/{id}"), &[]).await.map_err(String::from)?;
+            let body = match crate::rules::replay(at, seen, now["state"]["updatedAt"].as_str()) {
+                crate::rules::Replay::Skip => return Ok(()),
+                crate::rules::Replay::Seen => json!({ "watched": true }),
+                crate::rules::Replay::Position => json!({ "positionMs": position_ms }),
+            };
+            c.put_state(list, id, &body).await.map(|_| ()).map_err(String::from)
         }
     }
 }
@@ -796,6 +855,76 @@ pub(super) fn apply_picks(picks: &mut (Option<TrackPick>, Option<TrackPick>), tr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fakeplex::{app_with, Fake};
+
+    /// Faux serveur Plex : la série 900 a trois épisodes ; le film 70 a été vu plus tard que le 71.
+    fn route(path: &str) -> Option<String> {
+        let p = path.split('?').next().unwrap_or("");
+        Some(match p {
+            "/library/metadata/900/allLeaves" => r#"{"MediaContainer":{"Metadata":[
+                {"ratingKey":"911","parentIndex":1,"index":1},{"ratingKey":"923","parentIndex":2,"index":3},{"ratingKey":"924","parentIndex":2,"index":4}]}}"#.to_string(),
+            "/library/metadata/70" => r#"{"MediaContainer":{"Metadata":[{"ratingKey":"70","viewCount":1,"lastViewedAt":1798495200}]}}"#.to_string(),
+            "/library/metadata/71" => r#"{"MediaContainer":{"Metadata":[{"ratingKey":"71","lastViewedAt":1798400000}]}}"#.to_string(),
+            "/library/metadata/72" => r#"{"MediaContainer":{"Metadata":[{"ratingKey":"72"}]}}"#.to_string(),
+            "/:/timeline" | "/:/scrobble" => "{}".to_string(),
+            _ => return None,
+        })
+    }
+
+    #[test]
+    fn episode_recopie_sur_les_autres_serveurs_plex() {
+        tauri::async_runtime::block_on(episode_recopie_sur_les_autres_serveurs_plex_run());
+    }
+    async fn episode_recopie_sur_les_autres_serveurs_plex_run() {
+        let fake = Fake::start(route);
+        let app = app_with(&fake.uri);
+        multi::test_insert(&app, "friend-1", "Chez Léa", &fake.uri, "jeton-factice-2");
+        let copies = vec![("friend-1".to_string(), 900)];
+        // Serveurs d'amis coupés (réglage par défaut) : rien ne leur est envoyé.
+        mirror_plex(&app, &copies, Some((2, 3)), 600_000, false, 2_400_000).await;
+        assert!(fake.hits.lock().unwrap().is_empty());
+        {
+            let mut c = app.cfg.lock().unwrap();
+            c.video.friends = true;
+            c.user_token = Some("jeton-compte-factice".into());
+        }
+        // Position : même épisode (saison 2, épisode 3) retrouvé par son numéro.
+        mirror_plex(&app, &copies, Some((2, 3)), 600_000, false, 2_400_000).await;
+        let t = fake.asked("/:/timeline");
+        assert_eq!(t.len(), 1);
+        assert!(t[0].contains("ratingKey=923") && t[0].contains("state=stopped") && t[0].contains("time=600000"), "{}", t[0]);
+        // Vu : l'épisode est marqué vu, pas la série.
+        mirror_plex(&app, &copies, Some((2, 4)), 2_300_000, true, 2_400_000).await;
+        assert_eq!(fake.asked("/:/scrobble"), vec!["/:/scrobble?identifier=com.plexapp.plugins.library&key=924".to_string()]);
+        // Épisode absent de cette copie, ou rien à dire : aucun envoi.
+        mirror_plex(&app, &copies, Some((5, 1)), 600_000, false, 0).await;
+        mirror_plex(&app, &copies, Some((2, 3)), 0, false, 0).await;
+        assert_eq!(fake.asked("/:/timeline").len(), 1);
+        // Film : la clé de la copie sert telle quelle.
+        mirror_plex(&app, &[("home-1".to_string(), 72)], None, 42_000, false, 0).await;
+        assert!(fake.asked("/:/timeline").iter().any(|p| p.contains("ratingKey=72") && p.contains("time=42000")));
+    }
+
+    #[test]
+    fn journal_hors_ligne_respecte_un_etat_plus_recent() {
+        tauri::async_runtime::block_on(journal_hors_ligne_respecte_un_etat_plus_recent_run());
+    }
+    async fn journal_hors_ligne_respecte_un_etat_plus_recent_run() {
+        use crate::rules::Replay;
+        let fake = Fake::start(route);
+        let app = app_with(&fake.uri);
+        let at = "2026-12-28T12:00:00Z";
+        // 70 : vu sur le serveur après la lecture hors ligne → on n'envoie rien.
+        assert_eq!(plex_replay(&app, "home-1", 70, 300_000, false, at).await, Ok(Replay::Skip));
+        assert!(fake.asked("/:/timeline").is_empty() && fake.asked("/:/scrobble").is_empty());
+        // 71 : état du serveur plus ancien → la position part. 72 : jamais lu → vu.
+        assert_eq!(plex_replay(&app, "home-1", 71, 300_000, false, at).await, Ok(Replay::Position));
+        assert_eq!(plex_replay(&app, "home-1", 72, 0, true, at).await, Ok(Replay::Seen));
+        assert!(fake.asked("/:/timeline")[0].contains("ratingKey=71"));
+        assert!(fake.asked("/:/scrobble")[0].ends_with("key=72"));
+        // Serveur qui ne connaît pas le titre : erreur, l'état reste au journal.
+        assert!(plex_replay(&app, "home-1", 99, 1, false, at).await.is_err());
+    }
 
     #[test]
     fn picks_tracks_by_rank_then_language() {

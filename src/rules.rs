@@ -78,6 +78,40 @@ pub fn copy_order(copies: &[Copy]) -> Vec<usize> {
     idx
 }
 
+/// Date UTC « AAAA-MM-JJTHH:MM:SSZ » d'un instant Unix (secondes) : la forme des dates des serveurs,
+/// pour les comparer telles quelles.
+pub fn iso_utc(epoch_s: u64) -> String {
+    let (days, rem) = ((epoch_s / 86_400) as i64, epoch_s % 86_400);
+    // Jours → date civile (algorithme de Howard Hinnant).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
+}
+
+/// Ce qu'on envoie d'un état de lecture gardé hors ligne, au retour du réseau.
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum Replay {
+    /// Le serveur a un état plus récent (lu ou vu ailleurs entre-temps) : on n'y touche pas.
+    Skip,
+    Position,
+    Seen,
+}
+
+/// Journal hors ligne : chaque état porte sa date. Un état plus récent du serveur n'est jamais
+/// remplacé, donc un titre vu entre-temps ailleurs ne repasse pas en « non vu ».
+pub fn replay(local_at: &str, local_seen: bool, server_at: Option<&str>) -> Replay {
+    if server_at.is_some_and(|s| !s.is_empty() && s > local_at) {
+        return Replay::Skip;
+    }
+    if local_seen { Replay::Seen } else { Replay::Position }
+}
+
 /// Plafonds de qualité vidéo proposés, en kbit/s, avec la définition demandée au serveur.
 pub const VIDEO_CAPS: [(u32, &str); 5] = [(20_000, "1920x1080"), (12_000, "1920x1080"), (8_000, "1920x1080"), (4_000, "1280x720"), (2_000, "1280x720")];
 
@@ -92,6 +126,22 @@ pub fn video_cap(local: bool, quality_local: &str, quality_remote: &str, source_
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn journal_hors_ligne_ne_remplace_pas_plus_recent() {
+        use super::{iso_utc, replay, Replay};
+        assert_eq!(iso_utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(iso_utc(1_798_495_200), "2026-12-28T22:00:00Z");
+        assert_eq!(iso_utc(1_709_251_199), "2024-02-29T23:59:59Z");
+        let local = "2026-12-28T20:00:00Z";
+        // Rien sur le serveur, ou un état plus ancien : on envoie.
+        assert_eq!(replay(local, false, None), Replay::Position);
+        assert_eq!(replay(local, false, Some("2026-12-27T10:00:00Z")), Replay::Position);
+        assert_eq!(replay(local, true, Some("")), Replay::Seen);
+        // Lu ou vu ailleurs entre-temps : on ne touche à rien, même pour une simple position.
+        assert_eq!(replay(local, false, Some("2026-12-28T21:00:00Z")), Replay::Skip);
+        assert_eq!(replay(local, true, Some("2026-12-28T21:00:00Z")), Replay::Skip);
+    }
+
     #[test]
     fn video_quality_is_original_by_default() {
         use super::video_cap;

@@ -35,6 +35,8 @@ mod matching;
 #[allow(dead_code)] // règles communes : certaines sont encore appliquées par la page
 mod rules;
 mod secrets;
+#[cfg(test)]
+mod fakeplex;
 mod system;
 #[allow(dead_code)]
 mod util;
@@ -368,6 +370,8 @@ pub fn run() {
             app.manage(offline::Media::new(app.path().app_cache_dir()?, app.path().app_local_data_dir()?));
             #[cfg(desktop)]
             video::spawn_journal_flush(app.handle());
+            #[cfg(desktop)]
+            offline::pump(app.handle());
             let listens = listens::Listens::new(app.path().app_config_dir()?, http_l.clone());
             app.manage(reco::Reco::new(app.path().app_config_dir()?, http_l.clone(), &listens));
             // Recherche hors bibliothèque (Service musical branché + interrupteur) : voir acquire/mod.rs.
@@ -485,6 +489,8 @@ pub fn run() {
             offline::offline_remove,
             #[cfg(desktop)]
             offline::offline_set_cap,
+            #[cfg(desktop)]
+            offline::offline_resume,
             #[cfg(desktop)]
             video::video_ctl,
             #[cfg(desktop)]

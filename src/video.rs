@@ -553,7 +553,8 @@ fn plex_end(handle: &AppHandle, live: Option<Live>, eof: bool) {
         } else if let Some((kind, r, duration)) = l.local {
             let seen = crate::rules::video_seen(at, duration.max(0) as u64, eof);
             if seen || at > 0 {
-                push_state(handle, json!({ "kind": kind, "ref": r, "positionMs": at, "seen": seen }));
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                push_state(handle, json!({ "kind": kind, "ref": r, "positionMs": at, "seen": seen, "at": crate::rules::iso_utc(now) }));
             }
         }
     }
@@ -796,7 +797,7 @@ async fn flush_journal(handle: &AppHandle) {
     let (app, v, media) = (handle.state::<App>(), handle.state::<Video>(), handle.state::<crate::offline::Media>());
     for it in media.journal_take() {
         let (kind, r) = (it["kind"].as_str().unwrap_or(""), it["ref"].as_str().unwrap_or(""));
-        let sent = mix::send_state(&app, &v, kind, r, it["positionMs"].as_u64().unwrap_or(0), it["seen"].as_bool() == Some(true)).await;
+        let sent = mix::send_state(&app, &v, kind, r, it["positionMs"].as_u64().unwrap_or(0), it["seen"].as_bool() == Some(true), it["at"].as_str().unwrap_or("")).await;
         if sent.is_err() {
             // Toujours hors ligne : remis au journal pour la prochaine fois.
             media.journal_push(it);
@@ -855,7 +856,10 @@ async fn play_one(args: &PlayArgs, handle: &AppHandle, app: &App, v: &Video) -> 
     });
 
     let player = ensure_player(&handle, &app, &v, exe).await?;
-    let greg = mix::GregLive::new(&source, if args.kind == "movie" { "movies" } else { "episodes" }, id, pb.media.duration_ms as i64);
+    let mut greg = mix::GregLive::new(&source, if args.kind == "movie" { "movies" } else { "episodes" }, id, pb.media.duration_ms as i64);
+    if args.kind == "episode" {
+        greg.episode = Some((info["item"]["show"]["id"].as_i64().unwrap_or(0), info["item"]["season"].as_i64().unwrap_or(-1), info["item"]["episode"].as_i64().unwrap_or(-1))).filter(|(s, se, n)| *s > 0 && *se >= 0 && *n >= 0);
+    }
     let old = v.live.lock().unwrap().replace(Live {
         session: Session::new(&args.kind, id, start_ms),
         source,

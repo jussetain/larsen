@@ -9,7 +9,9 @@
 //! - hors ligne (`evict` faux) : rien n'est effacé tout seul ; au plafond, l'ajout est refusé.
 
 use serde::{Deserialize, Serialize};
-use std::io::{Read, Seek, SeekFrom, Write};
+#[cfg(test)]
+use std::io::Write;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 

@@ -355,6 +355,11 @@ pub fn play(md: &Value, s: &ServerInfo) -> Option<Play> {
     })
 }
 
+/// Clé de l'épisode (saison, numéro) parmi les épisodes d'une série (`allLeaves`).
+pub fn episode_key(leaves: &[Value], season: i64, number: i64) -> Option<i64> {
+    leaves.iter().find(|m| m["parentIndex"].as_i64() == Some(season) && m["index"].as_i64() == Some(number)).map(|m| num(&m["ratingKey"])).filter(|k| *k > 0)
+}
+
 /// Adresse du flux converti par le serveur (HLS), plafonné en débit et en définition. Comme
 /// l'adresse du fichier d'origine, elle porte le jeton et ne quitte jamais Rust.
 pub fn transcode_url(s: &ServerInfo, client_id: &str, rk: i64, kbps: u32, resolution: &str, session: &str) -> Option<String> {
