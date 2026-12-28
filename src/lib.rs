@@ -14,6 +14,9 @@ mod desktop;
 #[path = "mobile.rs"]
 mod desktop;
 mod acquire;
+mod disk;
+#[cfg(desktop)]
+mod offline;
 mod index;
 mod jam;
 mod listens;
@@ -297,6 +300,15 @@ pub fn run() {
                 let c = app.snapshot();
                 let http = app.http.clone();
                 let path = request.uri().path().trim_start_matches('/').to_string();
+                // Fichier déjà sur disque (hors ligne, ou préchargé) : servi sans appel au réseau.
+                #[cfg(desktop)]
+                {
+                    let query: Vec<(String, String)> = reqwest::Url::parse(&request.uri().to_string()).map(|u| u.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect()).unwrap_or_default();
+                    let home = c.server.as_ref().map(|s| s.machine_id.clone()).unwrap_or_default();
+                    if let Some((file, e)) = handle.state::<offline::Media>().lookup(&path, &query, &home) {
+                        return responder.respond(stream::from_disk(&file, &e.ctype, &e.key, &request));
+                    }
+                }
                 // « /ss/{sourceId}/part|transcode|cover » : source Subsonic (voir stream.rs).
                 if let Some(rest) = path.strip_prefix("ss/") {
                     let (id, route) = rest.split_once('/').unwrap_or((rest, ""));
@@ -352,6 +364,10 @@ pub fn run() {
             app.manage(update::Pending::default());
             #[cfg(desktop)]
             app.manage(video::Video::new(app.path().app_config_dir()?, app.path().app_local_data_dir()?));
+            #[cfg(desktop)]
+            app.manage(offline::Media::new(app.path().app_cache_dir()?, app.path().app_local_data_dir()?));
+            #[cfg(desktop)]
+            video::spawn_journal_flush(app.handle());
             let listens = listens::Listens::new(app.path().app_config_dir()?, http_l.clone());
             app.manage(reco::Reco::new(app.path().app_config_dir()?, http_l.clone(), &listens));
             // Recherche hors bibliothèque (Service musical branché + interrupteur) : voir acquire/mod.rs.
@@ -459,6 +475,16 @@ pub fn run() {
             video::video_link,
             #[cfg(desktop)]
             video::video_play,
+            #[cfg(desktop)]
+            offline::media_preload,
+            #[cfg(desktop)]
+            offline::offline_add,
+            #[cfg(desktop)]
+            offline::offline_status,
+            #[cfg(desktop)]
+            offline::offline_remove,
+            #[cfg(desktop)]
+            offline::offline_set_cap,
             #[cfg(desktop)]
             video::video_ctl,
             #[cfg(desktop)]

@@ -378,11 +378,15 @@
   const canMark = (it) => isPlex(rid(it)) || feat('state');
   const showOf = (el) => { const d = el.closest('.v-detail'); return d?.__show || (d?.__of?.type === 'show' ? d.__of : null); };
   const sortedSeasons = (it) => [...(it.seasons || [])].sort((a, b) => (a.number === 0) - (b.number === 0) || a.number - b.number);
+  const epWant = (show, ep) => ({ ref: rid(ep), type: 'episode', title: ep.title || `Épisode ${ep.episode ?? ''}`, sub: [show?.title, epCode(ep)].filter(Boolean).join(' · ') });
   function episodeMenu(x, y, show, ep) {
     openMenu(x, y, [
       ep.available && { label: resumeMs(ep) ? 'Reprendre' : 'Lire', run: () => play({ type: 'episode', id: rid(ep), show: show?.title || '' }) },
       canMark(ep) && { label: seen(ep) ? 'Marquer comme non vu' : 'Marquer comme vu', run: () => setSeen('episode', rid(ep), !seen(ep)) },
       show && { label: 'Fiche de l’épisode', run: () => go('episode', `${rid(show)}::${rid(ep)}`) },
+      ep.available && window.OndeOffline && (OndeOffline.hasVideo(rid(ep))
+        ? { label: 'Disponible hors ligne', disabled: true, run: () => {} }
+        : { label: 'Télécharger', run: () => OndeOffline.addVideo([epWant(show, ep)]) }),
     ].filter(Boolean));
   }
   document.addEventListener('contextmenu', (e) => {
@@ -591,6 +595,7 @@
       openMenu(r.left, r.bottom + 6, [
         eps.length && canMark(eps[0]) && { label: all ? 'Marquer la saison comme non vue' : 'Marquer la saison comme vue', run: () => setSeasonSeen(s, !all) },
         show && { label: 'Fiche de la saison', run: () => go('season', `${rid(show)}::${int(s.number)}`) },
+        window.OndeOffline && eps.some((e) => e.available) && { label: 'Télécharger la saison', run: () => OndeOffline.addVideo(eps.filter((e) => e.available).map((e) => epWant(show, e)), `season:${show ? rid(show) : ''}:${int(s.number)}`) },
       ].filter(Boolean));
     },
     'v-season-seen': (el) => { const s = (el.closest('.v-detail')?.__seasons || []).find((x) => x.number === +el.dataset.n); if (s) setSeasonSeen(s, el.dataset.w === '1'); },
@@ -612,6 +617,9 @@
       const of = el.closest('.v-detail')?.__of, web = /^https:\/\//.test(of?.webUrl || '') ? of.webUrl : '';
       openMenu(r.left, r.bottom + 6, [
         (isPlex(id) || feat('state')) && { label: was ? `Marquer ${all}comme non vu` : `Marquer ${all}comme vu`, run: () => setSeen(type, id, !was) },
+        type === 'movie' && of && window.OndeOffline && (OndeOffline.hasVideo(id)
+          ? { label: 'Disponible hors ligne', disabled: true, run: () => {} }
+          : { label: 'Télécharger', run: () => OndeOffline.addVideo([{ ref: id, type: 'movie', title: of.title, sub: String(of.year || '') }]) }),
         !isPlex(id) && { label: 'Copier le lien', run: () => copyLink(type, id) },
         web && { label: 'Ouvrir dans gregoarr', run: () => openWeb(web) },
       ].filter(Boolean));
@@ -1288,7 +1296,7 @@
   }
 
   window.OndeVideo = {
-    ready: () => first, refresh, active: on, hasServer, hasSettings, isView: (name) => VIEW_NAMES.has(name), onRender, sourceRow,
+    play, ready: () => first, refresh, active: on, hasServer, hasSettings, isView: (name) => VIEW_NAMES.has(name), onRender, sourceRow,
     play, key, media, playing: () => !!SES, settingsSection, searchHtml,
   };
 })();

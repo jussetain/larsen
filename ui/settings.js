@@ -629,8 +629,10 @@
     ...(window.OndeMulti ? [['commune', 'Bibliothèque commune', 'users']] : []),
     ['systeme', 'Système', 'monitor'], ['integrations', 'Intégrations', 'plug'], ['recommandations', 'Recommandations', 'sparkle'], ['sources', 'Sources', 'server'],
     ['video', 'Vidéo', 'film'], // affichée seulement si un serveur vidéo répond (video.js)
+    ...(window.__TAURI__ && !window.LARSEN_MOBILE ? [['horsligne', 'Hors ligne', 'download']] : []),
     ['raccourcis', 'Raccourcis', 'keyboard'], ['apropos', 'À propos', 'info'],
   ];
+  I.download = I.download || stroke('<path d="M12 4v11M7.5 11l4.5 4.5 4.5-4.5"/><path d="M5 19.5h14"/>');
   const fmtHz = (f) => (f >= 1000 ? `${f / 1000}k` : String(f));
   const SHORTCUTS = [
     ['Espace', 'Lecture / pause'], ['Ctrl →', 'Titre suivant'], ['Ctrl ←', 'Titre précédent'], ['→ / ←', 'Avancer / reculer de 5 s'],
@@ -754,6 +756,8 @@
       </section>
 
       ${window.OndeVideo?.settingsSection() || ''}
+
+      ${window.OndeOffline?.settingsSection() || ''}
 
       <section class="set-sec" id="set-raccourcis" aria-labelledby="h-raccourcis">
         <h2 id="h-raccourcis">Raccourcis</h2>

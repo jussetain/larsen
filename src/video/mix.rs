@@ -653,6 +653,24 @@ pub(super) fn end(handle: &AppHandle, live: PlexLive, position_ms: u64, eof: boo
     });
 }
 
+/// Envoie l'état d'une lecture faite hors ligne : « vu », ou la position.
+pub(super) async fn send_state(app: &App, v: &Video, kind: &str, r: &str, position_ms: u64, seen: bool) -> Result<(), String> {
+    if seen {
+        return set_watched(app, v, kind, r, true).await;
+    }
+    match Ref::parse(r).ok_or("Titre vidéo invalide.")? {
+        Ref::Plex { machine, rk } => multi::send_on(app, &machine, Method::GET, &pvideo::timeline_path(rk, "stopped", position_ms, 0)).await.map(|_| ()),
+        Ref::Greg { source, id } => {
+            let source = match source.is_empty() {
+                true => active(app, &servers(app, v, false).await).ok_or("Aucun serveur vidéo.")?,
+                false => source,
+            };
+            let list = if kind == "movie" { "movies" } else { "episodes" };
+            client_of(app, v, &source).await?.put_state(list, id, &json!({ "positionMs": position_ms })).await.map(|_| ()).map_err(String::from)
+        }
+    }
+}
+
 /// Marque un film, un épisode ou une série vu ou pas vu sur son serveur Plex.
 pub(super) async fn set_watched(app: &App, v: &Video, kind: &str, r: &str, watched: bool) -> Result<(), String> {
     let list = match kind {

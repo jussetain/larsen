@@ -71,7 +71,7 @@ fn parse_range(h: Option<&str>) -> Option<Range> {
     Some(Range::From(start, end))
 }
 
-fn upstream(http: &Client, cid: &str, s: &ServerInfo, url: &str) -> reqwest::RequestBuilder {
+pub(crate) fn upstream(http: &Client, cid: &str, s: &ServerInfo, url: &str) -> reqwest::RequestBuilder {
     http.get(url)
         .header("X-Plex-Token", &s.token)
         .header("X-Plex-Client-Identifier", cid)
@@ -387,6 +387,42 @@ fn from_buffer(buf: &[u8], range: Option<Range>, ctype: &str, head: bool) -> Res
     }
     let end = end.min(total - 1).min(start + CHUNK - 1);
     let body = if head { Vec::new() } else { buf[start as usize..=end as usize].to_vec() };
+    base(StatusCode::PARTIAL_CONTENT)
+        .header("Content-Type", ctype)
+        .header("Accept-Ranges", "bytes")
+        .header("Content-Range", format!("bytes {start}-{end}/{total}"))
+        .header("Content-Length", (end - start + 1).to_string())
+        .body(Cow::Owned(body))
+        .unwrap()
+}
+
+/// Sert une plage d'un fichier du magasin sur disque (hors ligne, préchargement), sans réseau.
+pub(crate) fn from_disk(path: &std::path::Path, ctype: &str, key: &str, req: &Request<Vec<u8>>) -> Response<Body> {
+    if req.method() == "OPTIONS" {
+        return base(StatusCode::NO_CONTENT).body(Cow::Borrowed(&[][..])).unwrap();
+    }
+    let head = req.method() == "HEAD";
+    let total = match std::fs::metadata(path) {
+        Ok(m) => m.len(),
+        Err(e) => return fail(StatusCode::NOT_FOUND, e.to_string()),
+    };
+    let (start, end) = match parse_range(req.headers().get("range").and_then(|v| v.to_str().ok())).unwrap_or(Range::From(0, None)) {
+        Range::From(a, b) => (a, b.unwrap_or(u64::MAX)),
+        Range::Suffix(n) => (total.saturating_sub(n), u64::MAX),
+    };
+    if total == 0 || start >= total {
+        return base(StatusCode::RANGE_NOT_SATISFIABLE).header("Content-Range", format!("bytes */{total}")).body(Cow::Borrowed(&[][..])).unwrap();
+    }
+    let end = end.min(total - 1).min(start + CHUNK - 1);
+    let body = if head {
+        Vec::new()
+    } else {
+        match crate::disk::read_range(path, start, end - start + 1) {
+            Ok((b, _)) => b,
+            Err(e) => return fail(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        }
+    };
+    let ctype = if ctype.is_empty() || ctype == "application/octet-stream" { guess_type(key) } else { ctype };
     base(StatusCode::PARTIAL_CONTENT)
         .header("Content-Type", ctype)
         .header("Accept-Ranges", "bytes")

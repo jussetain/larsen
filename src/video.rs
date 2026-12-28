@@ -86,6 +86,8 @@ struct Live {
     plex: Option<mix::PlexLive>,
     /// Titre lu depuis gregoarr : de quoi lui envoyer la position.
     greg: Option<mix::GregLive>,
+    /// Fichier hors ligne : (type, référence, durée), pour envoyer l'état au retour du réseau.
+    local: Option<(String, String, i64)>,
     /// Pistes (audio, sous-titres) choisies avant de lancer, pas encore appliquées.
     picks: (Option<mix::TrackPick>, Option<mix::TrackPick>),
 }
@@ -548,6 +550,11 @@ fn plex_end(handle: &AppHandle, live: Option<Live>, eof: bool) {
             if seen || at > 0 {
                 mix::greg_report(handle, g, at, seen);
             }
+        } else if let Some((kind, r, duration)) = l.local {
+            let seen = crate::rules::video_seen(at, duration.max(0) as u64, eof);
+            if seen || at > 0 {
+                push_state(handle, json!({ "kind": kind, "ref": r, "positionMs": at, "seen": seen }));
+            }
         }
     }
 }
@@ -695,7 +702,11 @@ pub struct PlayArgs {
 #[tauri::command]
 pub async fn video_play(args: PlayArgs, handle: AppHandle, app: State<'_, App>, v: State<'_, Video>) -> Result<Value, String> {
     let _gate = v.gate.lock().await;
-    let first = args.id.as_str().map(str::to_string);
+    let first = args.id.as_str().map(str::to_string).or_else(|| args.id.as_i64().map(|n| n.to_string()));
+    // Téléchargé pour le hors ligne : le fichier local, sans appel au réseau.
+    if let Some((path, e)) = first.as_deref().and_then(|r| handle.state::<crate::offline::Media>().video(r)) {
+        return play_local(&args, &handle, &app, &v, path, e).await;
+    }
     let err = match play_one(&args, &handle, &app, &v).await {
         Ok(info) => return Ok(info),
         Err(e) => e,
@@ -712,6 +723,99 @@ pub async fn video_play(args: PlayArgs, handle: AppHandle, app: State<'_, App>, 
         }
     }
     Err(err)
+}
+
+/// Lecture d'un film ou d'un épisode téléchargé : le fichier local, avec ce qui a été gardé de sa fiche.
+async fn play_local(args: &PlayArgs, handle: &AppHandle, app: &App, v: &Video, path: PathBuf, e: crate::disk::Entry) -> Result<Value, String> {
+    let exe = v.mpv_exe(app).ok_or(MPV_MISSING)?;
+    let mut info = if e.meta.is_object() { e.meta.clone() } else { json!({}) };
+    info["offline"] = json!(true);
+    info["next"] = Value::Null;
+    info["title"] = json!(e.title);
+    let duration = info["media"]["durationMs"].as_i64().unwrap_or(0);
+    let asked = args.start_ms.filter(|s| s.is_finite()).map(|s| s.max(0.0).round() as u64);
+    let start_ms = bound_start(asked.unwrap_or(0), duration);
+    let player = ensure_player(handle, app, v, exe).await?;
+    let old = v.live.lock().unwrap().replace(Live {
+        session: Session::new(&args.kind, 0, start_ms),
+        source: String::new(),
+        title: e.title.clone(),
+        info: info.clone(),
+        state: player.state(),
+        tracks: Vec::new(),
+        chapters: Vec::new(),
+        plex: None,
+        greg: None,
+        local: Some((args.kind.clone(), e.key.clone(), duration)),
+        picks: (args.audio.clone(), args.sub.clone()),
+    });
+    plex_end(handle, old, false);
+    start(v, &player, Command::Load { url: path.to_string_lossy().into_owned(), title: e.title, start_ms, subs: Vec::new() }).await?;
+    Ok(info)
+}
+
+/// Ce qu'il faut pour télécharger un film ou un épisode : l'adresse du fichier d'origine (jamais
+/// gardée) et sa fiche de lecture (gardée, sans adresse).
+pub(crate) async fn offline_source(handle: &AppHandle, kind: &str, r: &str) -> Result<(String, Value), String> {
+    let (app, v) = (handle.state::<App>(), handle.state::<Video>());
+    if !matches!(kind, "movie" | "episode") {
+        return Err("Titre vidéo invalide.".into());
+    }
+    match vlib::Ref::parse(r).ok_or("Titre vidéo invalide.")? {
+        vlib::Ref::Plex { machine, rk } => {
+            let pre = mix::prepare(&app, &machine, rk, kind).await?;
+            Ok((pre.url, pre.info))
+        }
+        vlib::Ref::Greg { source, id } => {
+            let (_, c) = match source.as_str() {
+                "" => active_client(&app, &v).await?,
+                s => (s.to_string(), client_of(&app, &v, s).await?),
+            };
+            let item_path = format!("{}/{}", if kind == "movie" { "movies" } else { "episodes" }, id);
+            let (pb, item) = futures::join!(c.playback(kind, id), c.get_value(&item_path, &[]));
+            let pb = pb.map_err(String::from)?;
+            let url = pb.stream.as_ref().filter(|_| pb.method == "direct").map(|s| s.url.clone()).ok_or(IMPOSSIBLE)?;
+            let item = item.unwrap_or(Value::Null);
+            Ok((url, json!({ "type": kind, "id": id, "ref": r, "item": item, "method": "direct", "reasons": [], "media": pb.media, "resume": { "positionMs": 0 } })))
+        }
+    }
+}
+
+/// État d'une lecture hors ligne : envoyé tout de suite si le serveur répond, sinon gardé dans un
+/// journal sur disque et renvoyé au retour du réseau.
+fn push_state(handle: &AppHandle, item: Value) {
+    let handle = handle.clone();
+    tauri::async_runtime::spawn(async move {
+        let media = handle.state::<crate::offline::Media>();
+        media.journal_push(item);
+        flush_journal(&handle).await;
+    });
+}
+
+async fn flush_journal(handle: &AppHandle) {
+    let (app, v, media) = (handle.state::<App>(), handle.state::<Video>(), handle.state::<crate::offline::Media>());
+    for it in media.journal_take() {
+        let (kind, r) = (it["kind"].as_str().unwrap_or(""), it["ref"].as_str().unwrap_or(""));
+        let sent = mix::send_state(&app, &v, kind, r, it["positionMs"].as_u64().unwrap_or(0), it["seen"].as_bool() == Some(true)).await;
+        if sent.is_err() {
+            // Toujours hors ligne : remis au journal pour la prochaine fois.
+            media.journal_push(it);
+        }
+    }
+}
+
+/// Au lancement, puis toutes les dix minutes : renvoie les états gardés hors ligne.
+pub fn spawn_journal_flush(handle: &AppHandle) {
+    let handle = handle.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        loop {
+            if handle.state::<crate::offline::Media>().journal_len() > 0 {
+                flush_journal(&handle).await;
+            }
+            tokio::time::sleep(Duration::from_secs(600)).await;
+        }
+    });
 }
 
 async fn play_one(args: &PlayArgs, handle: &AppHandle, app: &App, v: &Video) -> Result<Value, String> {
@@ -762,6 +866,7 @@ async fn play_one(args: &PlayArgs, handle: &AppHandle, app: &App, v: &Video) -> 
         chapters: Vec::new(),
         plex: None,
         greg: Some(greg),
+        local: None,
         picks: (args.audio, args.sub),
     });
     plex_end(&handle, old, false);
@@ -787,6 +892,7 @@ async fn play_plex(handle: &AppHandle, app: &App, v: &Video, kind: &str, machine
         chapters: Vec::new(),
         plex: Some(pre.live),
         greg: None,
+        local: None,
         picks,
     });
     plex_end(handle, old, false);

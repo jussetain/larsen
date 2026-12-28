@@ -133,7 +133,8 @@
   function streamUrl(t, transcode, br = 320) {
     const part = t.Media?.[0]?.Part?.[0];
     const pre = routeOf(t)?.prefix || '';
-    if (!transcode && part?.key) return `${streamBase()}${pre}part?key=${encodeURIComponent(part.key)}`;
+    // Titre téléchargé : toujours le fichier d'origine, que Rust sert depuis le disque.
+    if ((!transcode || window.OndeOffline?.has(t)) && part?.key) return `${streamBase()}${pre}part?key=${encodeURIComponent(part.key)}`;
     return `${streamBase()}${pre}transcode?rk=${encodeURIComponent(t.ratingKey)}&br=${br}`;
   }
 

@@ -872,6 +872,7 @@ function markPlaying() {
 }
 function onTrackChange() {
   const t = P.cur;
+  window.OndeOffline?.preloadNext();
   const thumb = trackThumb(t);
   const srv = srvOf(t);
   $('#pbCover').innerHTML = img(thumb, 160, 'note', srv);

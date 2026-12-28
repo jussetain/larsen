@@ -457,8 +457,11 @@ pub fn sys_presence(
 }
 
 #[tauri::command]
-pub fn sys_clear_cache() {
+pub fn sys_clear_cache(app: AppHandle) {
     crate::stream::clear_cache();
+    #[cfg(desktop)]
+    crate::offline::clear_preload(&app.state::<crate::offline::Media>());
+    let _ = &app;
 }
 
 #[tauri::command]
