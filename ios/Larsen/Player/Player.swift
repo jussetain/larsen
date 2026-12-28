@@ -151,6 +151,7 @@ final class Player {
     init(model: AppModel) {
         self.model = model
         prefetch = Prefetcher(core: model.core)
+        prefetch.kept = { [offline = model.offline] t in offline.file(t) }
         configureSession()
         for p in [engine, deck] {
             p.actionAtItemEnd = .advance
@@ -689,7 +690,7 @@ final class Player {
 
     private func makeItem(_ t: Track) async throws -> TrackItem {
         if let file = prefetch.localURL(t) {
-            log("Fichier préchargé : \(file.pathExtension)")
+            log("Fichier sur l'iPhone : \(file.pathExtension)")
             // MP3 converti par Plex : sans en-tête Xing, la durée estimée est fausse (~20 %) et
             // le positionnement aussi ; le mode précis analyse le fichier (local, donc rapide).
             let item = TrackItem(asset: AVURLAsset(url: file, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]))

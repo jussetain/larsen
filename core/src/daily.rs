@@ -35,7 +35,7 @@ pub async fn fetch(http: &Client, url: &str, key: &str) -> Result<Option<Value>,
         .timeout(Duration::from_secs(20))
         .send()
         .await
-        .map_err(|e| format!("Service injoignable : {e}"))?;
+        .map_err(|e| format!("Service injoignable : {}", e.without_url()))?;
     match r.status().as_u16() {
         204 | 404 => Ok(None),
         200..=299 => r.json::<Value>().await.map(Some).map_err(|e| format!("Réponse illisible : {e}")),
@@ -53,7 +53,7 @@ pub async fn keep(http: &Client, url: &str, key: &str, id: i64, position: u32, k
         .timeout(Duration::from_secs(20))
         .send()
         .await
-        .map_err(|e| format!("Service injoignable : {e}"))?;
+        .map_err(|e| format!("Service injoignable : {}", e.without_url()))?;
     match r.status().as_u16() {
         200..=299 => Ok(()),
         401 | 403 => Err("Clé d'API refusée.".into()),

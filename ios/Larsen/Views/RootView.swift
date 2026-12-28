@@ -27,6 +27,11 @@ struct RootView: View {
         .animation(.spring(duration: 0.35), value: model.toastText)
         .modifier(LinkHandler())
         .task { await player.restoreQueue() }
+        .onChange(of: [NetworkKind.shared.online, NetworkKind.shared.cellular]) { old, new in
+            model.offline.networkChanged()
+            // Réseau revenu : positions et écoutes gardées partent.
+            if new[0], !old[0] { Task { await model.core.listensFlush() } }
+        }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .background:

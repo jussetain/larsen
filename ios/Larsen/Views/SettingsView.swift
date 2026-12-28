@@ -5,7 +5,7 @@ import SwiftUI
 
 /// Pages ouvertes depuis les réglages.
 enum SettingsPage: Hashable {
-    case logo, equalizer, home
+    case logo, equalizer, home, offline
 }
 
 struct SettingsView: View {
@@ -183,7 +183,8 @@ struct SettingsView: View {
                     Text("« Originale » lit le fichier tel quel (FLAC, ALAC…) ; les formats que l'iPhone ne lit pas sont convertis par le serveur. Un titre préchargé en Wi-Fi garde sa qualité en déplacement. « Auto » garde les écarts de volume d'un album lu dans l'ordre et égalise les titres sinon. Le fondu enchaîné superpose la fin d'un titre et le début du suivant, sauf entre deux titres d'un même album. « Précharger » télécharge à l'avance les prochains titres de la file : ils se lisent même sans réseau.").auraNote()
                 }
 
-                if catalog.hasVideo { VideoSettingsSection() }
+                if catalog.hasVideo { OfflineSettingsSection()
+                VideoSettingsSection() }
 
                 Section {
                     Toggle("Compléter avec LRCLIB", isOn: Binding(
@@ -230,6 +231,7 @@ struct SettingsView: View {
             case .logo: LogoSettingsView()
             case .equalizer: EqualizerView()
             case .home: HomeSettingsView()
+            case .offline: OfflineView()
             }
         }
         .onAppear { model.refreshSources() }

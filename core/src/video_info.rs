@@ -298,7 +298,7 @@ mod tests {
             copy: ep(1, 1, false, 0, 0).item, server_name: "A".into(), media_index: 0, part_id: 1, label: String::new(), width: 0, height: 0,
             audio: vec![t(1, "eng", true, false), t(2, "fra", false, false)],
             subtitles: vec![t(3, "fre", false, true), t(4, "fra", false, false), t(5, "eng", true, false)],
-            markers: vec![],
+            markers: vec![], native: true, part_key: "/p".into(), size: 0, bitrate: 0,
         }
     }
 

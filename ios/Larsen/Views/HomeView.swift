@@ -21,6 +21,13 @@ struct HomeView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 32) {
+                if !NetworkKind.shared.online {
+                    NavigationLink(value: LibraryRoute.offline) {
+                        Label("Pas de réseau · Voir le hors ligne", systemImage: "arrow.down.circle")
+                    }
+                    .buttonStyle(AuraSecondaryButtonStyle())
+                    .padding(.horizontal)
+                }
                 VideoHomeShelves()
                 if let lib = model.selectedLibrary {
                     VStack(alignment: .leading, spacing: 12) {

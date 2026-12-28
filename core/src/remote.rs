@@ -43,7 +43,7 @@ async fn call(http: &Client, url: &str, key: &str, method: Method, path: &str, b
     if let Some(b) = body {
         r = r.json(&b);
     }
-    let r = r.send().await.map_err(|e| format!("Service injoignable : {e}"))?;
+    let r = r.send().await.map_err(|e| format!("Service injoignable : {}", e.without_url()))?;
     let status = r.status().as_u16();
     if (200..300).contains(&status) {
         if status == 204 {

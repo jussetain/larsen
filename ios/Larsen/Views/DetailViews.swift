@@ -245,9 +245,19 @@ struct PlaylistView: View {
         .environment(\.editMode, .constant(editing ? .active : .inactive))
         .auraScreen(tint: tint)
         .toolbar {
-            if !playlist.smart {
+            if playlist.smart {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
+                        OfflineButton(target: .playlist(playlist))
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .accessibilityLabel("Plus d'actions")
+                }
+            } else {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        OfflineButton(target: .playlist(playlist))
                         Button {
                             editing.toggle()
                         } label: {
@@ -267,7 +277,7 @@ struct PlaylistView: View {
                     } label: {
                         Image(systemName: editing ? "checkmark.circle.fill" : "ellipsis.circle")
                     }
-                    .accessibilityLabel("Modifier la playlist")
+                    .accessibilityLabel("Plus d'actions")
                 }
             }
         }

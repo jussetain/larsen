@@ -105,10 +105,10 @@ pub fn match_titles(query: String, titles: Vec<Vec<String>>) -> Vec<u32> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn t(src: &str, album: &str, disc: u32, n: u32) -> Track {
+    pub(crate) fn t(src: &str, album: &str, disc: u32, n: u32) -> Track {
         Track {
             uid: format!("{src}|{album}{disc}{n}"), source_id: src.into(), id: format!("{album}{disc}{n}"), title: format!("Titre {n}"), artist: "Air".into(),
             album: album.into(), album_id: Some(album.into()), artist_id: None, duration_ms: 200_000, track_number: n, disc_number: disc, artwork: None,

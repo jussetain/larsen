@@ -25,6 +25,9 @@ final class Prefetcher {
         }
     }
 
+    /// Fichier gardé hors ligne : rien à précharger.
+    var kept: ((Track) -> URL?)?
+
     /// Appelé quand un titre est prêt sur l'iPhone (uid).
     var onReady: ((String) -> Void)?
 
@@ -66,6 +69,7 @@ final class Prefetcher {
     /// Fichier préchargé d'un titre, s'il est complet : à la qualité du réseau en cours, sinon à
     /// l'autre (préchargé en Wi-Fi, lu en voiture).
     func localURL(_ t: Track) -> URL? {
+        if let f = kept?(t) { return f }
         for k in keys(t) {
             guard let f = files[k] else { continue }
             if FileManager.default.fileExists(atPath: f.path) { return f }
@@ -157,7 +161,7 @@ final class Prefetcher {
     }
 
     /// Fichier Ogg (Opus d'origine) ? Reconnu à sa signature « OggS ».
-    private nonisolated static func isOgg(_ url: URL) -> Bool {
+    nonisolated static func isOgg(_ url: URL) -> Bool {
         guard let h = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? h.close() }
         return (try? h.read(upToCount: 4)) == Data("OggS".utf8)

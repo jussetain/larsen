@@ -39,12 +39,13 @@ final class VideoPlayback: NSObject {
 
     func play(_ request: VideoRequest) {
         current?.stop()
-        let s = VideoSession(request: request, core: model.core, music: music) { [weak self] s, error in
+        let s = VideoSession(request: request, core: model.core, offline: model.offline, music: music) { [weak self] s, error in
             if self?.current === s { self?.current = nil }
             if let error { self?.model.toast(error) }
         }
         // Position et « vu » envoyés aux serveurs : fiche, Reprendre et grilles sont relues.
         s.onSaved = { [weak self] entry in
+            self?.model.offline.reload()
             Task { await self?.catalog.refresh(entry) }
         }
         current = s
@@ -53,6 +54,9 @@ final class VideoPlayback: NSObject {
 
     /// Lance une œuvre avec la version conseillée (meilleur serveur) et les langues voulues.
     func play(_ entry: VideoEntry, startMs: UInt64) async {
+        if let e = model.offline.ready(entry), let v = e.version {
+            return play(VideoRequest(entry: entry, version: v, audio: e.audio, subtitle: e.subtitle, startMs: startMs))
+        }
         do {
             let versions = try await model.core.videoVersions(copies: entry.copies)
             guard let first = versions.first else {
@@ -105,6 +109,11 @@ final class VideoSession: NSObject, VideoRemote, AVPlayerViewControllerDelegate 
     private var marked = false
     var onSaved: ((VideoEntry) -> Void)?
     private let core: LarsenCore
+    private let offline: Offline
+    /// Lecture d'un fichier gardé sur l'iPhone.
+    private var local = false
+    /// Fichiers gardés mais illisibles : lus depuis le serveur.
+    private var badFiles: Set<String> = []
     private let music: Player
     private let onEnd: (VideoSession, String?) -> Void
     private let engine = AVPlayer()
@@ -144,10 +153,11 @@ final class VideoSession: NSObject, VideoRemote, AVPlayerViewControllerDelegate 
     /// Passage déjà sauté tout seul (réglage), pour ne pas gêner un retour en arrière.
     private var skipped: Set<UInt64> = []
 
-    init(request: VideoRequest, core: LarsenCore, music: Player, onEnd: @escaping (VideoSession, String?) -> Void) {
+    init(request: VideoRequest, core: LarsenCore, offline: Offline, music: Player, onEnd: @escaping (VideoSession, String?) -> Void) {
         self.request = request
         self.version = request.version
         self.core = core
+        self.offline = offline
         self.music = music
         self.onEnd = onEnd
     }
@@ -190,7 +200,10 @@ final class VideoSession: NSObject, VideoRemote, AVPlayerViewControllerDelegate 
         guard request.entry.item.kind == .episode else { return }
         let copies = request.entry.copies
         Task {
-            episodes = (try? await core.videoEpisodes(copies: copies)) ?? []
+            // Sans réseau : les épisodes gardés sur l'iPhone.
+            episodes = core.offlineEpisodes(copies: copies)
+            updateControls()
+            if let all = try? await core.videoEpisodes(copies: copies), !all.isEmpty { episodes = all }
             updateControls()
         }
     }
@@ -218,6 +231,16 @@ final class VideoSession: NSObject, VideoRemote, AVPlayerViewControllerDelegate 
         updateControls()
         Task {
             do {
+                let file = chosenKbps == nil && !badFiles.contains(version.copy.uid) ? await offline.url(version, audio: audio, subtitle: subtitle) : nil
+                guard !stopped, turn == opening else { return }
+                local = file != nil
+                // AirPlay ferait chercher la vidéo à la télévision, qui n'a pas accès au serveur interne.
+                engine.allowsExternalPlayback = file?.scheme != "http"
+                updateControls()
+                if let file {
+                    try await begin(AVURLAsset(url: file), at: ms, turn: turn)
+                    return
+                }
                 let info = try await core.videoStream(version: version, audio: audio, subtitle: subtitle, offsetMs: 0, maxKbps: kbps)
                 guard !stopped, turn == opening else {
                     if let id = info.session { await core.videoStop(sourceId: version.copy.sourceId, session: id) }
@@ -226,22 +249,26 @@ final class VideoSession: NSObject, VideoRemote, AVPlayerViewControllerDelegate 
                 session = info.session
                 guard let url = URL(string: info.url) else { throw CoreError.Failure(message: "Adresse de flux invalide.") }
                 let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": info.headers])
-                let item = AVPlayerItem(asset: asset)
-                item.externalMetadata = metadata()
-                observe(item)
-                engine.replaceCurrentItem(with: item)
-                if ms > 0 {
-                    await engine.seek(to: CMTime(value: CMTimeValue(ms), timescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero)
-                }
-                guard !stopped, turn == opening else { return }
-                resumeAt = nil
-                startedAt = Date()
-                engine.play()
+                try await begin(asset, at: ms, turn: turn)
             } catch {
                 guard turn == opening else { return }
                 fail(describe(error))
             }
         }
+    }
+
+    private func begin(_ asset: AVURLAsset, at ms: UInt64, turn: Int) async throws {
+        let item = AVPlayerItem(asset: asset)
+        item.externalMetadata = metadata()
+        observe(item)
+        engine.replaceCurrentItem(with: item)
+        if ms > 0 {
+            await engine.seek(to: CMTime(value: CMTimeValue(ms), timescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero)
+        }
+        guard !stopped, turn == opening else { return }
+        resumeAt = nil
+        startedAt = Date()
+        engine.play()
     }
 
     private func observe(_ item: AVPlayerItem) {
@@ -382,12 +409,14 @@ final class VideoSession: NSObject, VideoRemote, AVPlayerViewControllerDelegate 
 
     private func updateControls() {
         var s = VideoControlsState()
-        s.audio = version.audio
-        s.subtitles = version.subtitles
+        // Fichier local sans réseau : pistes et qualité sont celles du téléchargement.
+        let fixed = local && !NetworkKind.shared.online
+        s.audio = fixed ? [] : version.audio
+        s.subtitles = fixed ? [] : version.subtitles
         s.audioID = audio ?? (version.audio.first { $0.selected } ?? version.audio.first)?.id
         s.subtitleID = subtitleTrack ?? version.subtitles.first { $0.selected }?.id ?? 0
         s.kbps = kbps
-        s.canCap = copy.sourceId.hasPrefix("plex:")
+        s.canCap = !fixed && copy.sourceId.hasPrefix("plex:")
         s.hasPrevious = neighbour(-1) != nil
         s.hasNext = neighbour(1) != nil
         controls.update(s)
@@ -411,10 +440,11 @@ final class VideoSession: NSObject, VideoRemote, AVPlayerViewControllerDelegate 
         Task {
             defer { changing = false }
             do {
-                let versions = try await core.videoVersions(copies: next.copies)
+                let kept = offline.ready(next)
+                let versions = if let v = kept?.version { [v] } else { try await core.videoVersions(copies: next.copies) }
                 guard !stopped else { return }
                 guard let first = versions.first else { throw CoreError.Failure(message: "Aucune version lisible de l'épisode sur les serveurs joignables.") }
-                let t = core.videoTracks(version: first)
+                let t = kept.map { VideoTracks(audio: $0.audio, subtitle: $0.subtitle) } ?? core.videoTracks(version: first)
                 // Suivant : du début, sauf épisode déjà commencé.
                 request = VideoRequest(entry: next, version: first, audio: t.audio, subtitle: t.subtitle, startMs: next.watched ? 0 : next.resumeMs, versions: versions)
                 (marked, nextCancelled, failed, skipped, poster) = (false, false, [], [], nil)
@@ -489,6 +519,18 @@ final class VideoSession: NSObject, VideoRemote, AVPlayerViewControllerDelegate 
         // Une autre copie prend le relais, à la même position (pistes choisies de nouveau : leurs
         // numéros ne valent que pour un fichier).
         let at = resumeAt ?? positionMs
+        if local {
+            local = false
+            badFiles.insert(copy.uid)
+            closeStream()
+            let (v, a, s, turn) = (version, audio, subtitleTrack, opening)
+            Task {
+                // Toutes les copies, pour que la bascule entre serveurs marche aussi.
+                if let all = try? await core.videoVersions(copies: request.entry.copies), !all.isEmpty { request.versions = all }
+                if !stopped, turn == opening { open(v, audio: a, subtitle: s, at: at) }
+            }
+            return
+        }
         failed.insert(copy.uid)
         if let next = request.versions.first(where: { !failed.contains($0.copy.uid) }) {
             closeStream()

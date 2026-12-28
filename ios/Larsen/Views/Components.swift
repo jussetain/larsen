@@ -338,6 +338,7 @@ struct TrackMenuItems: View {
         } label: {
             Label("Ajouter à une playlist…", systemImage: "text.badge.plus")
         }
+        if track.sourceId != Player.absent { OfflineButton(target: .track(track)) }
         Button {
             model.detailsTrack = track
         } label: {
@@ -413,6 +414,7 @@ struct AlbumMenuItems: View {
         } label: {
             Label("Ajouter à une playlist…", systemImage: "text.badge.plus")
         }
+        OfflineButton(target: .album(album))
         Divider()
         Button {
             Task { await model.toggleLike(album) }
@@ -500,7 +502,7 @@ struct ToastView: View {
 /// Écrans de liste ouverts depuis la Bibliothèque, l'Accueil ou Explorer.
 enum LibraryRoute: Hashable {
     case albums(title: String = "Albums", filter: AlbumFilter = AlbumFilter())
-    case artists, playlists, liked, tracks, explore, daily
+    case artists, playlists, liked, tracks, explore, daily, offline
     case allAlbums, allArtists, allTracks
 
     @ViewBuilder var view: some View {
@@ -512,6 +514,7 @@ enum LibraryRoute: Hashable {
         case .tracks: TracksListView()
         case .explore: ExploreView()
         case .daily: DailyView()
+        case .offline: OfflineView()
         case .allAlbums: AllAlbumsView()
         case .allArtists: AllArtistsView()
         case .allTracks: AllTracksView()

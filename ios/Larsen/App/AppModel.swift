@@ -9,6 +9,8 @@ import SwiftUI
 @Observable
 final class AppModel {
     let core: LarsenCore
+    /// Titres et vidéos gardés sur l'iPhone.
+    let offline: Offline
 
     private(set) var sources: [SourceInfo] = []
     private(set) var libraries: [Library] = []
@@ -142,6 +144,7 @@ final class AppModel {
         UserDefaults.standard.set(true, forKey: "larsen.installed")
         core = LarsenCore(dataDir: dir.path, secrets: secrets)
         ArtworkLoader.shared.core = core
+        offline = Offline(core: core)
         selectedLibraryID = UserDefaults.standard.string(forKey: "larsen.library")
         reload()
         if hasSources {

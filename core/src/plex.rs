@@ -263,7 +263,7 @@ pub async fn send(http: &Client, cid: &str, c: &Conn, method: Method, path: &str
         .timeout(TIMEOUT)
         .send()
         .await
-        .map_err(|e| Fail { net: true, msg: format!("Serveur Plex injoignable : {e}") })?;
+        .map_err(|e| Fail { net: true, msg: format!("Serveur Plex injoignable : {}", e.without_url()) })?;
     let st = r.status();
     if st.as_u16() == 401 {
         return Err(Fail { net: false, msg: "Accès refusé par le serveur Plex (reconnectez-vous).".into() });
@@ -285,7 +285,7 @@ pub async fn get_text(http: &Client, cid: &str, c: &Conn, path: &str) -> Result<
         .timeout(TIMEOUT)
         .send()
         .await
-        .map_err(|e| Fail { net: true, msg: format!("Serveur Plex injoignable : {e}") })?;
+        .map_err(|e| Fail { net: true, msg: format!("Serveur Plex injoignable : {}", e.without_url()) })?;
     if !r.status().is_success() {
         return Err(Fail { net: false, msg: format!("Plex a répondu {}", r.status()) });
     }
@@ -593,7 +593,7 @@ pub async fn identify(http: &Client, cid: &str, uri: &str, token: &str) -> Resul
         .timeout(PROBE_TIMEOUT * 2)
         .send()
         .await
-        .map_err(|e| format!("Serveur Plex injoignable : {e}"))?;
+        .map_err(|e| format!("Serveur Plex injoignable : {}", e.without_url()))?;
     if r.status().as_u16() == 401 {
         return Err("Jeton refusé par le serveur Plex.".into());
     }
@@ -901,6 +901,29 @@ pub fn video_stream(c: &Conn, cid: &str, id: &str, media_index: u32, offset_ms: 
     Ok(StreamInfo { url: u.to_string(), headers, transcoded: true, session: Some(session.to_string()) })
 }
 
+/// Fichier qu'AVPlayer lit sans conversion : MP4 ou MOV, H.264 ou HEVC (étiqueté « hvc1 » : il
+/// refuse « hev1 »), et chaque piste audio dans un codec d'Apple.
+fn native_video(media: &Value, part: &Value, streams: &[Value]) -> bool {
+    let container = Some(s(part, "container")).filter(|c| !c.is_empty()).unwrap_or_else(|| s(media, "container"));
+    matches!(container.as_str(), "mp4" | "mov" | "m4v")
+        && matches!(s(media, "videoCodec").as_str(), "h264" | "hevc")
+        && streams.iter().all(|st| match n(st, "streamType") {
+            1 => s(st, "codecID") != "hev1",
+            2 => matches!(s(st, "codec").as_str(), "aac" | "ac3" | "eac3" | "mp3" | "alac"),
+            _ => true,
+        })
+}
+
+/// Fichier d'origine d'une vidéo, à télécharger ; le jeton n'est que dans les en-têtes.
+pub fn original_file(c: &Conn, cid: &str, part_key: &str) -> Result<StreamInfo, String> {
+    if !part_key.starts_with("/library/parts/") {
+        return Err("Fichier Plex invalide.".into());
+    }
+    let url = reqwest::Url::parse(&format!("{}{part_key}", c.uri)).map_err(|e| e.to_string())?;
+    let headers = [("X-Plex-Token", c.token.as_str()), ("X-Plex-Client-Identifier", cid), ("X-Plex-Product", PRODUCT)];
+    Ok(StreamInfo { url: url.to_string(), headers: headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), transcoded: false, session: None })
+}
+
 /// Versions d'une copie (GET /library/metadata/{id}) : un fichier par Media, avec ses pistes.
 pub fn parse_versions(v: &Value, copy: &VideoItem, server_name: &str) -> Vec<VideoVersion> {
     let Some(m) = items(v).first() else { return Vec::new() };
@@ -945,6 +968,10 @@ pub fn parse_versions(v: &Value, copy: &VideoItem, server_name: &str) -> Vec<Vid
                 audio: of(2),
                 subtitles: of(3),
                 markers: markers(m),
+                native: native_video(media, part, streams),
+                part_key: s(part, "key"),
+                size: n(part, "size").max(0) as u64,
+                bitrate: u32_of(media, "bitrate"),
             })
         })
         .collect()

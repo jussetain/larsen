@@ -264,6 +264,7 @@ struct WatchedMenu: View {
                 do {
                     try await model.core.videoSetWatched(copies: entry.copies, watched: target)
                     done?(target)
+                    model.offline.reload()
                     catalog.invalidate()
                     await catalog.load()
                 } catch {
@@ -277,6 +278,7 @@ struct WatchedMenu: View {
                 Label("Marquer comme vu", systemImage: "eye")
             }
         }
+        OfflineButton(target: .video(entry))
     }
 }
 

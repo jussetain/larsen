@@ -275,6 +275,10 @@ impl Inner {
             audio: Vec::new(),
             subtitles: Vec::new(),
             markers: Vec::new(),
+            native: false,
+            part_key: String::new(),
+            size: 0,
+            bitrate: 0,
         }])
     }
 

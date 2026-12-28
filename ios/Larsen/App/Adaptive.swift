@@ -187,6 +187,11 @@ final class LarsenAppDelegate: NSObject, UIApplicationDelegate {
         return Self.orientations(for: size)
     }
 
+    /// iOS a réveillé l'app : des téléchargements hors ligne sont finis.
+    func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String, completionHandler: @escaping () -> Void) {
+        if identifier == BackgroundTransfer.identifier { BackgroundTransfer.wakeHandler = completionHandler } else { completionHandler() }
+    }
+
     static func orientations(for size: CGSize) -> UIInterfaceOrientationMask {
         let long = max(size.width, size.height), short = min(size.width, size.height)
         guard long > 0 else { return .portrait }

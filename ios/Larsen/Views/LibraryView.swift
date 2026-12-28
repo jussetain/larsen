@@ -29,6 +29,7 @@ struct LibraryView: View {
                             NavigationLink(value: LibraryRoute.liked) { LibraryTile(title: "Titres aimés", symbol: "heart.fill") }
                             NavigationLink(value: LibraryRoute.tracks) { LibraryTile(title: "Titres", symbol: "music.note") }
                             NavigationLink(value: LibraryRoute.explore) { LibraryTile(title: "Explorer", symbol: "safari.fill") }
+                            NavigationLink(value: LibraryRoute.offline) { LibraryTile(title: "Hors ligne", symbol: "arrow.down.circle.fill") }
                         }
                         .buttonStyle(AuraPressStyle())
                         }

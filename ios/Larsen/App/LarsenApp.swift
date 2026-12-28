@@ -45,6 +45,7 @@ struct LarsenApp: App {
                 .environment(logo)
                 .environment(navigator)
                 .environment(jam)
+                .environment(model.offline)
                 .task { downloads.resume() }
                 .onAppear { logo.refresh() }
                 .font(.aura(.body))

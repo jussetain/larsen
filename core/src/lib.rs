@@ -32,8 +32,10 @@ mod lyrics;
 mod matching;
 pub mod model;
 mod multi;
+mod offline;
 mod open;
 mod opus;
+mod pending;
 mod playlists;
 mod remote;
 mod rules;
@@ -45,6 +47,7 @@ mod video;
 mod video_info;
 
 pub use error::CoreError;
+pub use offline::offline_fits;
 pub use rules::*;
 pub use model::*;
 pub use store::SecretStore;
@@ -54,7 +57,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use store::{key_plex_server, key_subsonic, Config, Secrets, KEY_LISTENS, KEY_PLEX_ACCOUNT};
@@ -150,6 +153,13 @@ struct Inner {
     link: Mutex<Option<link::Pending>>,
     /// En données mobiles (annoncé par l'app).
     cellular: AtomicBool,
+    /// Éléments gardés hors ligne (offline.rs), conversion en cours et son avancement.
+    offline: Mutex<Vec<OfflineEntry>>,
+    offline_turn: AtomicU64,
+    offline_progress: Mutex<HashMap<String, OfflineProgress>>,
+    /// Positions et écoutes à envoyer au retour du réseau (pending.rs).
+    pending: Mutex<Vec<pending::Pending>>,
+    pending_flushing: AtomicBool,
 }
 
 /// Cœur de Larsen, un seul par application.
@@ -170,6 +180,8 @@ impl LarsenCore {
             cfg.client_id = uuid::Uuid::new_v4().to_string();
         }
         let queue: Vec<Listen> = store::read_json(&dir.join("listens-queue.json")).unwrap_or_default();
+        let offline = store::read_json(&dir.join("offline.json")).unwrap_or_default();
+        let waiting = store::read_json(&dir.join("pending.json")).unwrap_or_default();
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(8))
             .user_agent(concat!("Larsen/", env!("CARGO_PKG_VERSION"), " (iOS)"))
@@ -192,6 +204,11 @@ impl LarsenCore {
             link: Mutex::new(None),
             index: Default::default(),
             cellular: AtomicBool::new(false),
+            offline: Mutex::new(offline),
+            offline_turn: AtomicU64::new(0),
+            offline_progress: Mutex::new(HashMap::new()),
+            pending: Mutex::new(waiting),
+            pending_flushing: AtomicBool::new(false),
         });
         if fresh {
             inner.save();
@@ -773,7 +790,7 @@ impl LarsenCore {
             // suivantes attendent au lieu de saturer le serveur et la connexion.
             static ART_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(6);
             let _slot = ART_SLOTS.acquire().await.map_err(|_| CoreError::msg("Pochette indisponible."))?;
-            let r = i.http.get(url).timeout(Duration::from_secs(20)).send().await.map_err(|e| CoreError::msg(format!("Pochette injoignable : {e}")))?;
+            let r = i.http.get(url).timeout(Duration::from_secs(20)).send().await.map_err(|e| CoreError::msg(format!("Pochette injoignable : {}", e.without_url())))?;
             if !r.status().is_success() {
                 return Err(CoreError::msg(format!("Pochette : le serveur a répondu {}", r.status())));
             }
@@ -800,15 +817,19 @@ impl LarsenCore {
         .await
     }
 
-    /// Écoute terminée : compteur de lecture du serveur (Plex /:/scrobble, Subsonic scrobble).
+    /// Écoute terminée : compteur de lecture du serveur (Plex /:/scrobble, Subsonic scrobble) ;
+    /// serveur injoignable : envoyée plus tard.
     pub async fn scrobble(&self, track: Track) -> Res<()> {
         let i = self.inner.clone();
         on_rt(async move {
-            if is_plex(&track.source_id) {
-                i.plex_get(&track.source_id, &plex::scrobble_path(&track.id)).await?;
+            let r = if is_plex(&track.source_id) {
+                i.plex_get(&track.source_id, &plex::scrobble_path(&track.id)).await
             } else {
                 let at = (now() * 1000).to_string();
-                i.ss_call(&track.source_id, "scrobble", &[("id", track.id.clone()), ("submission", "true".into()), ("time", at)]).await?;
+                i.ss_call(&track.source_id, "scrobble", &[("id", track.id.clone()), ("submission", "true".into()), ("time", at)]).await
+            };
+            if r.is_err() {
+                i.keep_track_for_later(pending::What::Scrobble, &track, now());
             }
             Ok(())
         })
@@ -996,11 +1017,12 @@ impl LarsenCore {
         .await
     }
 
-    /// Renvoie les écoutes restées en file (au retour au premier plan, par exemple).
+    /// Renvoie les écoutes et les positions restées en file (retour au premier plan, du réseau).
     pub async fn listens_flush(&self) {
         let i = self.inner.clone();
         let _ = on_rt(async move {
             i.flush_listens().await;
+            i.flush_pending().await;
             Ok(())
         })
         .await;
@@ -1300,7 +1322,7 @@ impl Inner {
             .timeout(Duration::from_secs(15))
             .send()
             .await
-            .map_err(|e| CoreError::msg(format!("Service injoignable : {e}")))?;
+            .map_err(|e| CoreError::msg(format!("Service injoignable : {}", e.without_url())))?;
         let status = r.status().as_u16();
         Ok((status, r.json().await.unwrap_or(Value::Null)))
     }

@@ -628,7 +628,7 @@ pub struct VideoItem {
 
 /// Une œuvre, toutes copies réunies : `item` est la copie à lire par défaut (serveur maison,
 /// sinon la meilleure connexion), `copies` toutes les copies (elle comprise).
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 pub struct VideoEntry {
     pub item: VideoItem,
     pub copies: Vec<VideoItem>,
@@ -639,7 +639,7 @@ pub struct VideoEntry {
 }
 
 /// Piste audio ou sous-titre proposée par « Version ».
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 pub struct VideoTrackOption {
     /// Identifiant de flux Plex (streamID).
     pub id: i64,
@@ -652,7 +652,7 @@ pub struct VideoTrackOption {
 
 /// Une version lisible d'une œuvre : une copie et l'un de ses fichiers (Plex peut en avoir
 /// plusieurs par élément : 4K, 1080p…).
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 pub struct VideoVersion {
     pub copy: VideoItem,
     pub server_name: String,
@@ -668,6 +668,69 @@ pub struct VideoVersion {
     pub subtitles: Vec<VideoTrackOption>,
     /// Intro et générique repérés par le serveur.
     pub markers: Vec<VideoMarker>,
+    /// Fichier lisible tel quel par AVPlayer (conteneur et codecs).
+    pub native: bool,
+    /// Fichier d'origine (/library/parts/…) ; vide si inconnu.
+    pub part_key: String,
+    /// Taille du fichier, en octets, et débit, en kbit/s (0 : inconnus).
+    pub size: u64,
+    pub bitrate: u32,
+}
+
+/* ───────── Hors ligne (offline.rs) ───────── */
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+pub enum OfflineGroupKind {
+    Album,
+    Playlist,
+    Season,
+    Show,
+}
+
+/// Ce que la personne a demandé de garder en une fois.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct OfflineGroup {
+    /// uid de l'album, de la playlist, de la saison ou de la série.
+    pub id: String,
+    pub kind: OfflineGroupKind,
+    pub title: String,
+}
+
+/// Un titre ou une vidéo gardé sur l'iPhone. Un champ ajouté plus tard doit avoir une valeur par
+/// défaut (`serde(default)`) : la liste déjà enregistrée doit rester lisible.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct OfflineEntry {
+    /// Nom du dossier de l'élément.
+    pub key: String,
+    pub track: Option<Track>,
+    pub video: Option<VideoEntry>,
+    /// Vidéo : version et pistes téléchargées.
+    pub version: Option<VideoVersion>,
+    pub audio: Option<i64>,
+    pub subtitle: Option<i64>,
+    pub groups: Vec<OfflineGroup>,
+    /// Demandé seul, pas seulement dans un groupe.
+    pub solo: bool,
+    /// Fichier à lire, une fois complet ; vide tant qu'il attend.
+    pub file: String,
+    pub bytes: u64,
+    /// Dernier échec ; vide sinon.
+    pub error: String,
+}
+
+/// Vidéo à télécharger : fichier d'origine (`stream`), ou conversion (None).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct OfflineSource {
+    pub stream: Option<StreamInfo>,
+    /// Taille approchée, en octets (0 : inconnue).
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct OfflineProgress {
+    pub done: u64,
+    pub total: u64,
+    pub bytes: u64,
 }
 
 /// Réglage du volume entre les titres (ReplayGain).
@@ -688,13 +751,13 @@ pub struct VideoListing {
 }
 
 /// Passage repéré par le serveur (« Passer l'intro », « Passer le générique »).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
 pub enum MarkerKind {
     Intro,
     Credits,
 }
 
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 pub struct VideoMarker {
     pub kind: MarkerKind,
     pub start_ms: u64,

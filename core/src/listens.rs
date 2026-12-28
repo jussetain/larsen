@@ -77,7 +77,7 @@ pub async fn post(http: &Client, url: &str, key: &str, plays: &[Listen]) -> Resu
         .timeout(Duration::from_secs(20))
         .send()
         .await
-        .map_err(|e| format!("Service injoignable : {e}"))?;
+        .map_err(|e| format!("Service injoignable : {}", e.without_url()))?;
     match r.status().as_u16() {
         200..=299 => Ok(r.json::<Value>().await.unwrap_or_else(|_| json!({}))),
         401 | 403 => Err("Clé d'API refusée.".into()),

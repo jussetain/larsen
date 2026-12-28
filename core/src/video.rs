@@ -22,6 +22,7 @@ use crate::CoreError;
 use reqwest::Method;
 use crate::store::Config;
 use crate::{parse_library, plex, Lib, Res};
+use crate::pending::What;
 use crate::util::norm;
 use std::collections::{BTreeMap, HashMap};
 use crate::multi::{rank_in, Rank};
@@ -407,7 +408,11 @@ impl LarsenCore {
             if !crate::is_plex(&copy.source_id) {
                 return Ok(());
             }
-            i.plex_get(&copy.source_id, &plex::timeline_for(check_key(&copy.id)?, copy.duration_ms, state, position_ms)).await?;
+            let sent = i.plex_get(&copy.source_id, &plex::timeline_for(check_key(&copy.id)?, copy.duration_ms, state, position_ms)).await;
+            // À l'arrêt, la dernière position compte : gardée si le serveur est injoignable.
+            if sent.is_err() && state == PlaybackState::Stopped && !rules::playback_done(position_ms, copy.duration_ms) {
+                i.keep_for_later(What::Position, &copy.source_id, &copy.id, position_ms);
+            }
             Ok(())
         })
         .await
@@ -420,34 +425,43 @@ impl LarsenCore {
             return self.video_set_watched(copies, true).await;
         }
         let i = self.inner.clone();
+        i.offline_mark(&copies, position_ms, None);
         on_rt(async move {
             let others: Vec<(String, String)> = copies
                 .iter()
                 .filter(|c| !(c.source_id == played.source_id && c.id == played.id) && crate::is_plex(&c.source_id) && is_key(&c.id))
-                .map(|c| (c.source_id.clone(), plex::progress_path(&c.id, position_ms)))
+                .map(|c| (c.source_id.clone(), c.id.clone()))
                 .collect();
-            join_all(others.iter().map(|(src, path)| i.plex_get(src, path))).await;
+            let sent = join_all(others.iter().map(|(src, id)| {
+                let (i, path) = (&i, plex::progress_path(id, position_ms));
+                async move { i.plex_get(src, &path).await }
+            }))
+            .await;
+            for ((src, id), _) in others.iter().zip(&sent).filter(|(_, r)| r.is_err()) {
+                i.keep_for_later(What::Position, src, id, position_ms);
+            }
             Ok(())
         })
         .await
     }
 
-    /// « Vu » ou « pas vu » sur toutes les copies (/:/scrobble, /:/unscrobble).
+    /// « Vu » ou « pas vu » sur toutes les copies (/:/scrobble, /:/unscrobble) ; une copie
+    /// injoignable est mise à jour plus tard.
     pub async fn video_set_watched(&self, copies: Vec<VideoItem>, watched: bool) -> Res<()> {
         let i = self.inner.clone();
+        i.offline_mark(&copies, 0, Some(watched));
         on_rt(async move {
             let jobs = copies.iter().filter(|c| crate::is_plex(&c.source_id) && is_key(&c.id)).map(|c| {
                 let path = if watched { plex::scrobble_path(&c.id) } else { plex::unscrobble_path(&c.id) };
                 let i = &i;
-                async move { i.plex_get(&c.source_id, &path).await }
+                async move {
+                    if i.plex_get(&c.source_id, &path).await.is_err() {
+                        i.keep_for_later(if watched { What::Watched } else { What::Unwatched }, &c.source_id, &c.id, 0);
+                    }
+                }
             });
-            let results = join_all(jobs).await;
-            // Au moins une copie à jour suffit ; sinon, la première erreur.
-            if results.iter().any(Result::is_ok) || results.is_empty() {
-                Ok(())
-            } else {
-                results.into_iter().find_map(Result::err).map_or(Ok(()), Err)
-            }
+            join_all(jobs).await;
+            Ok(())
         })
         .await
     }

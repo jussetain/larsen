@@ -300,7 +300,7 @@ struct SearchView: View {
 }
 
 /// En-tête de section de la recherche : kicker d'accent.
-private struct SearchHeader: View {
+struct SearchHeader: View {
     @Environment(Player.self) private var player
     let title: String
 

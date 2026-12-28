@@ -147,7 +147,7 @@ pub async fn call(http: &Client, c: &Conn, endpoint: &str, extra: &[(&str, Strin
         .timeout(TIMEOUT)
         .send()
         .await
-        .map_err(|e| Fail { code: -1, msg: format!("Serveur Subsonic injoignable : {e}") })?;
+        .map_err(|e| Fail { code: -1, msg: format!("Serveur Subsonic injoignable : {}", e.without_url()) })?;
     let st = r.status();
     let bytes = r.bytes().await.map_err(|e| Fail { code: -1, msg: e.to_string() })?;
     match parse_response(&bytes) {
