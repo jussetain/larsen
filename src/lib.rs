@@ -27,6 +27,7 @@ mod stream;
 mod link;
 mod open;
 mod subsonic;
+mod secrets;
 mod system;
 #[cfg(desktop)]
 mod update;
@@ -43,7 +44,7 @@ mod vlib;
 use plex::{Config, ServerInfo};
 use serde::Serialize;
 use serde_json::Value;
-use std::{path::PathBuf, sync::Mutex, time::Duration};
+use std::{path::PathBuf, sync::atomic::{AtomicBool, Ordering}, sync::{Arc, Mutex}, time::Duration};
 use tauri::{Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
@@ -53,17 +54,42 @@ struct App {
     http: reqwest::Client,
     /// Serveurs des amis (bibliothèque commune) : voir multi.rs.
     reg: multi::Registry,
+    /// Trousseau du système : jetons Plex (voir secrets.rs).
+    secrets: Arc<dyn secrets::Store>,
+    /// Le trousseau a refusé : les jetons restent dans config.json, comme avant.
+    plain: AtomicBool,
 }
 
 impl App {
     fn snapshot(&self) -> Config {
         self.cfg.lock().unwrap().clone()
     }
+    /// Contenu de config.json : sans jeton, sauf si le trousseau a refusé (`plain`).
+    fn disk(c: &Config, plain: bool) -> Result<Vec<u8>, String> {
+        let mut v = serde_json::to_value(c).map_err(|e| e.to_string())?;
+        if plain {
+            v["user_token"] = serde_json::json!(c.user_token);
+            if let (Some(s), Some(o)) = (&c.server, v.get_mut("server").and_then(Value::as_object_mut)) {
+                o.insert("token".into(), serde_json::json!(s.token));
+            }
+        }
+        serde_json::to_vec_pretty(&v).map_err(|e| e.to_string())
+    }
     fn update(&self, f: impl FnOnce(&mut Config)) -> Result<(), String> {
         let data = {
             let mut c = self.cfg.lock().unwrap();
+            let before = (c.user_token.clone(), c.server.as_ref().map(|s| s.token.clone()));
             f(&mut c);
-            serde_json::to_vec_pretty(&*c).map_err(|e| e.to_string())?
+            let after = (c.user_token.clone(), c.server.as_ref().map(|s| s.token.clone()));
+            if !self.plain.load(Ordering::Relaxed) {
+                let store = self.secrets.as_ref();
+                let ok = secrets::sync(store, secrets::PLEX_USER, before.0.as_deref(), after.0.as_deref()).is_ok()
+                    && secrets::sync(store, secrets::PLEX_SERVER, before.1.as_deref(), after.1.as_deref()).is_ok();
+                if !ok {
+                    self.plain.store(true, Ordering::Relaxed);
+                }
+            }
+            Self::disk(&c, self.plain.load(Ordering::Relaxed))?
         };
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -82,6 +108,8 @@ struct Session {
     /// Sources Subsonic actives (id, nom) : l'app démarre sans Plex s'il y en a.
     subsonic: Vec<(String, String)>,
     default_source: String,
+    /// Le trousseau a refusé d'enregistrer les jetons : message à montrer.
+    secrets_warning: Option<&'static str>,
 }
 
 #[tauri::command]
@@ -94,6 +122,7 @@ fn get_session(app: State<App>) -> Session {
         plex_off: c.plex_off,
         subsonic: c.sources.iter().filter(|s| s.enabled).map(|s| (s.id.clone(), s.name.clone())).collect(),
         default_source: c.default_source,
+        secrets_warning: app.plain.load(Ordering::Relaxed).then_some(secrets::WARNING),
     }
 }
 
@@ -281,13 +310,27 @@ pub fn run() {
             if fresh {
                 cfg.client_id = uuid::Uuid::new_v4().to_string();
             }
+            // Jetons Plex : au trousseau. Un jeton trouvé dans un ancien config.json y est porté,
+            // relu, puis seulement effacé du fichier ; si le trousseau refuse, il y reste.
+            let store: Arc<dyn secrets::Store> = Arc::new(secrets::Keyring::new(&app.config().identifier));
+            let user = secrets::adopt(store.as_ref(), secrets::PLEX_USER, &mut cfg.user_token);
+            let mut tok = cfg.server.as_ref().map(|s| s.token.clone());
+            let server = if cfg.server.is_some() { secrets::adopt(store.as_ref(), secrets::PLEX_SERVER, &mut tok) } else { secrets::Adopted::Absent };
+            match (cfg.server.as_mut(), tok) {
+                (Some(s), Some(t)) => s.token = t,
+                // Jeton introuvable : le serveur est à choisir de nouveau.
+                (Some(_), None) => cfg.server = None,
+                _ => {}
+            }
+            let plain = [user, server].contains(&secrets::Adopted::KeptInFile);
+            let migrated = [user, server].contains(&secrets::Adopted::Migrated);
             let http = reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(5))
                 .timeout(Duration::from_secs(60))
                 .build()?;
             let http_l = http.clone();
-            let state = App { cfg: Mutex::new(cfg), path, http, reg: Default::default() };
-            if fresh {
+            let state = App { cfg: Mutex::new(cfg), path, http, reg: Default::default(), secrets: store.clone(), plain: AtomicBool::new(plain) };
+            if fresh || migrated {
                 let _ = state.update(|_| {});
             }
             app.manage(state);

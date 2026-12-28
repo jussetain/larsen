@@ -546,7 +546,7 @@
     if (!SYS) return '<p class="set-faint">Indisponible.</p>';
     if (lf.connected) {
       return `<div class="lf-on"><span class="set-dot local"></span><span>Connecté en tant que <b>${esc(lf.user)}</b></span>
-        ${btn('lf-logout', 'Déconnecter', 'logout', 'sm')}</div>${lf.status ? `<p class="set-faint lf-status">${esc(lf.status)}</p>` : ''}`;
+        ${btn('lf-logout', 'Déconnecter', 'logout', 'sm')}</div>${lf.status ? `<p class="set-faint lf-status">${esc(lf.status)}</p>` : ''}${lf.plain ? '<p class="set-faint lf-status">Le trousseau du système a refusé d’enregistrer le secret Last.fm : il reste dans le fichier de configuration de Larsen.</p>' : ''}`;
     }
     return `<p class="set-faint lf-help">Créez un compte d’API Last.fm (gratuit) puis collez ici votre clé et votre secret : ils restent sur cet ordinateur et ne sont jamais envoyés ailleurs qu’à Last.fm.
         <a data-set="url" data-url="https://www.last.fm/api/account/create" tabindex="0">Créer une clé d’API</a></p>

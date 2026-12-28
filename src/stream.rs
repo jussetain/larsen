@@ -123,8 +123,63 @@ pub async fn serve(
                 Err(e) => fail(StatusCode::BAD_GATEWAY, e),
             }
         }
+        // Image (pochette, affiche, photo) réduite par le serveur : le jeton part en en-tête,
+        // jamais dans une adresse que la page voit.
+        "img" => {
+            let Some(src) = param("url").filter(|u| image_src_ok(u)) else {
+                return fail(StatusCode::BAD_REQUEST, "Image invalide.");
+            };
+            let dim = |k: &str, d: u32| param(k).and_then(|v| v.parse::<u32>().ok()).unwrap_or(d).clamp(16, 2400);
+            let (w, h) = (dim("w", 300), dim("h", 300));
+            let Ok(u) = reqwest::Url::parse_with_params(
+                &format!("{}/photo/:/transcode", server.uri),
+                [("width", w.to_string().as_str()), ("height", h.to_string().as_str()), ("minSize", "1"), ("upscale", "1"), ("url", src.as_str())],
+            ) else {
+                return fail(StatusCode::BAD_REQUEST, "Image invalide.");
+            };
+            let r = http
+                .get(u)
+                .header("X-Plex-Token", &server.token)
+                .header("X-Plex-Client-Identifier", &cid)
+                .header("X-Plex-Product", PRODUCT)
+                .timeout(Duration::from_secs(30))
+                .send()
+                .await;
+            match r {
+                Ok(r) if r.status().is_success() => {
+                    let ct = r.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).filter(|c| c.starts_with("image/")).unwrap_or("image/jpeg").to_string();
+                    match r.bytes().await {
+                        Ok(b) => base(StatusCode::OK)
+                            .header("Content-Type", ct)
+                            .header("Cache-Control", "max-age=86400")
+                            .header("Content-Length", b.len().to_string())
+                            .body(Cow::Owned(if head { Vec::new() } else { b.to_vec() }))
+                            .unwrap(),
+                        Err(e) => fail(StatusCode::BAD_GATEWAY, e.without_url().to_string()),
+                    }
+                }
+                Ok(r) => fail(StatusCode::NOT_FOUND, format!("Le serveur a répondu {}", r.status())),
+                Err(e) => fail(StatusCode::BAD_GATEWAY, e.without_url().to_string()),
+            }
+        }
         _ => fail(StatusCode::NOT_FOUND, "Route inconnue."),
     }
+}
+
+/// Source d'image acceptée : un chemin du serveur, ou une adresse http(s) (photos des personnes).
+pub(crate) fn image_src_ok(u: &str) -> bool {
+    (u.starts_with('/') && !u.starts_with("//") && !u.contains("..")) || u.starts_with("https://") || u.starts_with("http://")
+}
+
+/// Adresse, pour la page, d'une image servie par `plexstream` (route « img »), sans jeton.
+pub(crate) fn image_url(machine_id: &str, path: &str, w: u32, h: u32) -> String {
+    if !image_src_ok(path) || machine_id.is_empty() {
+        return String::new();
+    }
+    let base = if cfg!(any(windows, target_os = "android")) { "http://plexstream.localhost" } else { "plexstream://localhost" };
+    reqwest::Url::parse_with_params(&format!("{base}/{machine_id}/img"), [("url", path), ("w", w.to_string().as_str()), ("h", h.to_string().as_str())])
+        .map(String::from)
+        .unwrap_or_default()
 }
 
 /// Lecture directe : relaie une plage bornée du fichier original.

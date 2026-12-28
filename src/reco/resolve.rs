@@ -177,7 +177,7 @@ mod tests {
             server: Some(ServerInfo { name: "Maison".into(), machine_id: "home-1".into(), uri: uri.into(), token: "tok-home".into(), kind: "local".into() }),
             ..Default::default()
         };
-        App { cfg: Mutex::new(cfg), path: std::env::temp_dir().join("larsen-reco-test.json"), http: reqwest::Client::new(), reg: Default::default() }
+        App { cfg: Mutex::new(cfg), path: std::env::temp_dir().join("larsen-reco-test.json"), http: reqwest::Client::new(), reg: Default::default(), secrets: std::sync::Arc::new(crate::secrets::Mem::default()), plain: Default::default() }
     }
 
     #[test]

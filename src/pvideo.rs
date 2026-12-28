@@ -85,16 +85,13 @@ pub fn iso(unix: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
 }
 
-/// Image d'un élément, réduite par le serveur. L'URL porte le jeton de CE serveur (comme les
-/// pochettes de la musique).
+/// Image d'un élément, réduite par le serveur et servie à la page par Rust (stream.rs, route
+/// « img ») : l'adresse ne porte pas de jeton.
 fn image(s: &ServerInfo, path: &str, w: u32, h: u32) -> String {
-    if path.is_empty() || !path.starts_with('/') {
+    if path.is_empty() {
         return String::new();
     }
-    let base = format!("{}/photo/:/transcode", s.uri);
-    reqwest::Url::parse_with_params(&base, [("width", w.to_string().as_str()), ("height", h.to_string().as_str()), ("minSize", "1"), ("upscale", "1"), ("url", path), ("X-Plex-Token", s.token.as_str())])
-        .map(String::from)
-        .unwrap_or_default()
+    crate::stream::image_url(&s.machine_id, path, w, h)
 }
 
 /// Identifiants externes d'une fiche (`Guid[]`, avec `includeGuids=1`) : (tmdb, imdb, tvdb).
@@ -425,10 +422,11 @@ mod tests {
         assert_eq!(it["credits"]["crew"][0]["photo"].as_str(), Some("https://images.exemple.fr/ev.jpg"));
         assert_eq!(it["credits"]["cast"][0]["character"].as_str(), Some("Claire"));
         assert_eq!(it["src"]["home"], json!(true));
-        // Les images passent par le serveur, avec son jeton ; le chemin est encodé.
+        // Les images sont servies par Rust (plexstream, route « img ») : ni adresse du serveur ni jeton.
         let poster = it["poster"].as_str().unwrap();
-        assert!(poster.starts_with("https://plex.exemple.fr:32400/photo/:/transcode?width=480&height=720"));
-        assert!(poster.contains("url=%2Flibrary%2Fmetadata%2F812%2Fthumb%2F1") && poster.ends_with("X-Plex-Token=jeton-factice"));
+        assert!(poster.contains("plexstream") && poster.contains("/abc123/img?"));
+        assert!(poster.contains("url=%2Flibrary%2Fmetadata%2F812%2Fthumb%2F1") && poster.ends_with("w=480&h=720"));
+        assert!(!it.to_string().contains("jeton-factice") && !poster.contains("exemple.fr"));
     }
 
     #[test]

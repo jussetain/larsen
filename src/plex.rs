@@ -14,6 +14,8 @@ pub const PRODUCT: &str = "Larsen";
 #[serde(default)]
 pub struct Config {
     pub client_id: String,
+    /// Jeton du compte : au trousseau (secrets.rs), jamais écrit ici ni envoyé à la page.
+    #[serde(skip_serializing)]
     pub user_token: Option<String>,
     pub server: Option<ServerInfo>,
     /// « Bibliothèque commune » : bibliothèques des autres serveurs (voir multi.rs).
@@ -83,6 +85,8 @@ pub struct ServerInfo {
     pub name: String,
     pub machine_id: String,
     pub uri: String,
+    /// Jeton du serveur : au trousseau (secrets.rs), jamais écrit dans un fichier ni envoyé à la page.
+    #[serde(skip_serializing)]
     pub token: String,
     /// Type de connexion retenue : "local", "remote", "relay" ou "manual" (vide : ancienne config).
     pub kind: String,

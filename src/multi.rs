@@ -62,6 +62,7 @@ pub struct Remote {
     /// « local » | « remote » | « relay » | « manual » | ""
     pub kind: String,
     pub uri: String,
+    #[serde(skip_serializing)]
     pub token: String,
     pub latency_ms: u64,
     pub error: String,

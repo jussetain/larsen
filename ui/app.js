@@ -125,12 +125,10 @@ const sendOn = (srv, method, path) => (isSubSrv(srv) || isSubSrv(S.home && !srv 
   : invoke('plex_send', { method, path }));
 const MIN = 60_000;
 // Pochettes : servies par le serveur de l'élément, avec le jeton de CE serveur.
-const art = (thumb, size = 300, srv) => { srv = srv || ctxSrv(); if (isSubSrv(srv)) return subCover(thumb, size, srv); const c = srvConn(srv); return thumb && c
-  ? `${c.uri}/photo/:/transcode?width=${size}&height=${size}&minSize=1&upscale=1&url=${encodeURIComponent(thumb)}&X-Plex-Token=${c.token}`
-  : ''; };
-const artWide = (thumb, srv) => { srv = srv || ctxSrv(); if (isSubSrv(srv)) return subCover(thumb, 1200, srv); const c = srvConn(srv); return thumb && c
-  ? `${c.uri}/photo/:/transcode?width=1800&height=1000&minSize=1&upscale=1&url=${encodeURIComponent(thumb)}&X-Plex-Token=${c.token}`
-  : ''; };
+// Elles passent par Rust (protocole plexstream, route « img ») : la page ne voit aucun jeton.
+const plexImg = (thumb, w, h, srv) => `${streamBase}${srv && srv !== S.home ? `${encodeURIComponent(srv)}/` : ''}img?url=${encodeURIComponent(thumb)}&w=${w}&h=${h}`;
+const art = (thumb, size = 300, srv) => { srv = srv || ctxSrv(); if (isSubSrv(srv)) return subCover(thumb, size, srv); return thumb && srvConn(srv) ? plexImg(thumb, size, size, srv) : ''; };
+const artWide = (thumb, srv) => { srv = srv || ctxSrv(); if (isSubSrv(srv)) return subCover(thumb, 1200, srv); return thumb && srvConn(srv) ? plexImg(thumb, 1800, 1000, srv) : ''; };
 const img = (thumb, size, ph = 'disc', srv) => `${thumb && (isSubSrv(srv || ctxSrv()) || srvConn(srv || ctxSrv())) ? `<img loading="lazy" decoding="async" src="${art(thumb, size, srv)}" alt="">` : ''}<span class="ph">${I[ph]}</span>`;
 const trackThumb = (t) => t?.parentThumb || t?.thumb || t?.grandparentThumb;
 const trackArtist = (t) => t?.originalTitle || t?.grandparentTitle || '';
@@ -1248,6 +1246,7 @@ async function startApp() {
 
 async function boot() {
   const s = await invoke('get_session');
+  if (s.secrets_warning) setTimeout(() => toast(s.secrets_warning), 2500);
   S.clientId = s.client_id;
   S.hasAccount = s.has_account;
   const subs = s.subsonic || [];
