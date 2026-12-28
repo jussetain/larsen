@@ -69,7 +69,7 @@ h1, h2, h3 { letter-spacing: -.03em; }
 
 /* ── Logo ── */
 /* Logo de l'app : le ruban noué, aux couleurs et traits choisis dans Réglages › Apparence (ui/logo.js pose --logo). */
-.logo-mark { width: 40px; height: 40px; background: var(--logo) center / contain no-repeat; pointer-events: none; }
+.logo-mark { display: block; width: 40px; height: 40px; background: var(--logo) center / contain no-repeat; pointer-events: none; }
 .logo-mark.big { width: 76px; height: 76px; margin: 0 auto 20px; }
 
 
