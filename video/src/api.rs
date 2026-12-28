@@ -573,6 +573,20 @@ impl Client {
         self.send(self.http.put(self.url(&format!("{list}/{id}/state"))).json(body)).await
     }
 
+    /// État recopié d'un autre lecteur (Plex, hors ligne), avec sa date (`at`, RFC 3339) : réservé
+    /// aux serveurs qui annoncent « state-dates ». Le serveur n'écrit rien si son état est plus
+    /// récent (409 « stale ») : rend alors `false`, et il ne faut pas renvoyer.
+    pub async fn put_state_dated(&self, list: &str, id: i64, body: &Value, at: &str) -> Result<bool, ApiError> {
+        let mut body = body.clone();
+        body["updatedAt"] = json!(at);
+        body["lastPlayedAt"] = json!(at);
+        match self.put_state(list, id, &body).await {
+            Ok(_) => Ok(true),
+            Err(ApiError::Status(409, _)) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     /// POST /progress : avancement d'une lecture faite sur ce serveur. `session` : le `sessionId`
     /// rendu par /playback (une session = une lecture). Le serveur ignore une position sous
     /// 60 s, et compte lui-même le titre vu (une lecture, une ligne d'historique) à 90 %.
@@ -827,6 +841,8 @@ mod tests {
                     _ if !text.contains("authorization: Bearer mot-de-passe-appli") && !text.contains("Authorization: Bearer mot-de-passe-appli") => ("401 Unauthorized", r#"{"error":"Clé invalide","code":"unauthorized"}"#),
                     "POST /gregoarr/api/player/v1/progress" if has("type") && has("id") && has("sessionId") && has("positionMs") && has("durationMs") && has("state") => ("204 No Content", ""),
                     "PUT /gregoarr/api/player/v1/state" if has("type") && has("id") && body["watched"].is_boolean() && (body["type"] != "season" || has("season")) => ("204 No Content", ""),
+                    // « state-dates » : un état daté d'avant celui du serveur (ici 2026-12-28T22:00:00Z) est refusé.
+                    _ if item_state && body["updatedAt"].as_str().is_some_and(|d| d < "2026-12-28T22:00:00Z") => ("409 Conflict", r#"{"error":"État plus récent sur le serveur","code":"stale","state":{"positionMs":0,"watched":true}}"#),
                     _ if item_state && (body["watched"].is_boolean() || body["positionMs"].is_u64()) => ("200 OK", r#"{"positionMs":0,"durationMs":1000,"watched":true,"plays":0,"updatedAt":"2026-12-28T22:00:00Z"}"#),
                     "POST /gregoarr/api/player/v1/progress" | "PUT /gregoarr/api/player/v1/state" => (bad, r#"{"error":"Champ manquant","code":"bad_request"}"#),
                     _ if item_state => (bad, r#"{"error":"Champ manquant","code":"bad_request"}"#),
@@ -861,6 +877,20 @@ mod tests {
         assert!(seen[0].starts_with("POST /gregoarr/api/player/v1/progress ") && seen[0].contains(r#""sessionId":"seance-1""#) && seen[0].contains(r#""state":"playing""#), "{}", seen[0]);
         assert!(seen[1].starts_with("PUT /gregoarr/api/player/v1/movies/12/state "));
         assert!(seen[3].starts_with("PUT /gregoarr/api/player/v1/state ") && seen[3].contains(r#""season":2"#) && seen[3].contains(r#""type":"season""#), "{}", seen[3]);
+    }
+
+    #[tokio::test]
+    async fn dated_state_is_kept_or_refused_by_the_server() {
+        let (base, h) = strict(3).await;
+        let c = Client::new(http(), &base, "mot-de-passe-appli").unwrap();
+        // Plus récent que l'état du serveur : écrit, avec les deux dates.
+        assert!(c.put_state_dated("movies", 12, &json!({ "positionMs": 90_000 }), "2026-12-28T23:00:00Z").await.unwrap());
+        // Plus ancien : 409 « stale », rien n'est écrit, ce n'est pas une erreur.
+        assert!(!c.put_state_dated("episodes", 41, &json!({ "watched": true }), "2026-12-01T10:00:00Z").await.unwrap());
+        // Une vraie erreur reste une erreur.
+        assert!(c.put_state_dated("seasons", 7, &json!({ "watched": true }), "2026-12-28T23:00:00Z").await.is_err());
+        let seen = h.await.unwrap();
+        assert!(seen[0].contains(r#""updatedAt":"2026-12-28T23:00:00Z""#) && seen[0].contains(r#""lastPlayedAt":"2026-12-28T23:00:00Z""#) && seen[0].contains(r#""positionMs":90000"#), "{}", seen[0]);
     }
 
     #[tokio::test]

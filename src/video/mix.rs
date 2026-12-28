@@ -705,8 +705,7 @@ pub(super) fn end(handle: &AppHandle, live: PlexLive, position_ms: u64, eof: boo
                     if let Ok(c) = client_of(&app, &v, &source).await {
                         let found = c.get_value(&format!("shows/{id}"), &[]).await.ok().and_then(|s| vlib::episode_id(&s, season, number));
                         if let Some(ep) = found {
-                            let body = if eof { json!({ "watched": true }) } else { json!({ "positionMs": position_ms }) };
-                            crate::sendlog::check("gregoarr", "état d'un épisode lu sur Plex", c.put_state("episodes", ep, &body).await);
+                            crate::sendlog::check("gregoarr", "état d'un épisode lu sur Plex", greg_put(&v, &c, &source, "episodes", ep, position_ms, eof, &now_iso()).await);
                         }
                     }
                 }
@@ -721,8 +720,7 @@ pub(super) fn end(handle: &AppHandle, live: PlexLive, position_ms: u64, eof: boo
             let copy = v.catalog.lock().await.as_ref().and_then(|c| greg_copy(c, &r));
             if let Some((source, id)) = copy.filter(|(s, _)| has_feature(&v, s, "state")) {
                 if let Ok(c) = client_of(&app, &v, &source).await {
-                    let body = if eof { json!({ "watched": true }) } else { json!({ "positionMs": position_ms }) };
-                    crate::sendlog::check("gregoarr", "état d'un film lu sur Plex", c.put_state("movies", id, &body).await);
+                    crate::sendlog::check("gregoarr", "état d'un film lu sur Plex", greg_put(&v, &c, &source, "movies", id, position_ms, eof, &now_iso()).await);
                 }
             }
             patch_state(&v, &r, position_ms as i64, eof).await;
@@ -747,6 +745,10 @@ pub(super) async fn send_state(app: &App, v: &Video, kind: &str, r: &str, positi
             };
             let list = if kind == "movie" { "movies" } else { "episodes" };
             let c = client_of(app, v, &source).await?;
+            // Serveur « state-dates » : il compare lui-même les dates, sans lecture préalable ni course.
+            if has_feature(v, &source, "state-dates") {
+                return greg_put(v, &c, &source, list, id, position_ms, seen, at).await;
+            }
             let now = c.get_value(&format!("{list}/{id}"), &[]).await.map_err(String::from)?;
             let body = match crate::rules::replay(at, seen, now["state"]["updatedAt"].as_str()) {
                 crate::rules::Replay::Skip => return Ok(()),
@@ -756,6 +758,21 @@ pub(super) async fn send_state(app: &App, v: &Video, kind: &str, r: &str, positi
             c.put_state(list, id, &body).await.map(|_| ()).map_err(String::from)
         }
     }
+}
+
+/// Écrit sur gregoarr un état venu d'ailleurs (lecture sur Plex, journal hors ligne), daté de `at`.
+/// Serveur « state-dates » : la date part avec l'état, et c'est le serveur qui refuse s'il garde
+/// plus récent (rien n'est alors écrit, sans erreur). Serveur plus ancien : écriture simple.
+async fn greg_put(v: &Video, c: &larsen_video::api::Client, source: &str, list: &str, id: i64, position_ms: u64, seen: bool, at: &str) -> Result<(), String> {
+    let body = if seen { json!({ "watched": true }) } else { json!({ "positionMs": position_ms }) };
+    if has_feature(v, source, "state-dates") {
+        return c.put_state_dated(list, id, &body, at).await.map(|_| ()).map_err(String::from);
+    }
+    c.put_state(list, id, &body).await.map(|_| ()).map_err(String::from)
+}
+
+fn now_iso() -> String {
+    crate::rules::iso_utc(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0))
 }
 
 /// Références des autres copies d'un film ou d'une série du catalogue, dans l'ordre de préférence.
