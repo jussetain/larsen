@@ -694,8 +694,30 @@ pub struct PlayArgs {
 /// `resume`, `next`, `method`, `reasons` (et le titre affiché) : jamais l'URL de flux.
 #[tauri::command]
 pub async fn video_play(args: PlayArgs, handle: AppHandle, app: State<'_, App>, v: State<'_, Video>) -> Result<Value, String> {
-    let target = ref_of(&args.id).filter(|_| matches!(args.kind.as_str(), "movie" | "episode")).ok_or("Titre vidéo invalide.")?;
     let _gate = v.gate.lock().await;
+    let first = args.id.as_str().map(str::to_string);
+    let err = match play_one(&args, &handle, &app, &v).await {
+        Ok(info) => return Ok(info),
+        Err(e) => e,
+    };
+    // Règle commune : en cas d'échec, bascule sur une autre copie du même film (dans l'ordre de
+    // préférence). Sans mpv, aucune copie ne se lirait : l'erreur est rendue telle quelle.
+    if err != MPV_MISSING && args.kind == "movie" {
+        for other in mix::other_copies(&v, first.as_deref().unwrap_or("")).await {
+            let again = PlayArgs { kind: args.kind.clone(), id: json!(other), start_ms: args.start_ms, audio: None, sub: None };
+            if let Ok(mut info) = play_one(&again, &handle, &app, &v).await {
+                info["fallback"] = json!(true);
+                return Ok(info);
+            }
+        }
+    }
+    Err(err)
+}
+
+async fn play_one(args: &PlayArgs, handle: &AppHandle, app: &App, v: &Video) -> Result<Value, String> {
+    let args = PlayArgs { kind: args.kind.clone(), id: args.id.clone(), start_ms: args.start_ms, audio: args.audio.clone(), sub: args.sub.clone() };
+    let (handle, app, v) = (handle.clone(), app, v);
+    let target = ref_of(&args.id).filter(|_| matches!(args.kind.as_str(), "movie" | "episode")).ok_or("Titre vidéo invalide.")?;
     let asked = args.start_ms.filter(|s| s.is_finite()).map(|s| s.max(0.0).round() as u64);
     let (wanted_source, id) = match target {
         vlib::Ref::Plex { machine, rk } => return play_plex(&handle, &app, &v, &args.kind, &machine, rk, asked, (args.audio, args.sub)).await,

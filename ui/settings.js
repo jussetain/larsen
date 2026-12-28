@@ -376,7 +376,6 @@
 
   // Lecture
   C.crossfade = engineKey('crossfade', { min: 0, max: 12, step: 1, def: 0, set: (v) => E.set({ crossfade: +v }), fmt: (v) => (v ? `${v} s` : 'Désactivé') });
-  C.sweetFades = engineKey('sweetFades', { dis: () => !es().crossfade });
   C.leveling = engineKey('leveling');
   C.preamp = engineKey('preamp', { min: -12, max: 12, step: 0.5, def: 0, set: (v) => E.set({ preamp: +v }), fmt: (v) => `${v > 0 ? '+' : ''}${v} dB`, dis: () => es().leveling === 'off' });
   C.eqOn = engineKey('eqOn');
@@ -658,8 +657,7 @@
       <section class="set-sec" id="set-lecture" aria-labelledby="h-lecture">
         <h2 id="h-lecture">Lecture</h2>
         ${group('Enchaînements')}
-        ${row('crossfade', 'Fondu enchaîné', 'Sans fondu, les titres s’enchaînent sans blanc (gapless) : la piste suivante est préchargée.', `${rng('crossfade', 'Durée du fondu enchaîné')}${out('crossfade')}`, { block: true })}
-        ${row('sweetFades', 'Fondus intelligents', 'Pas de fondu entre deux titres consécutifs d’un même album.', sw('sweetFades', 'Fondus intelligents'), { sub: true })}
+        ${row('crossfade', 'Fondu enchaîné', 'Sans fondu, les titres s’enchaînent sans blanc (gapless) : la piste suivante est préchargée. Deux titres d’un même album ne sont jamais fondus.', `${rng('crossfade', 'Durée du fondu enchaîné')}${out('crossfade')}`, { block: true })}
         ${row('stopAfter', 'Arrêter après ce titre', '<span data-live="stopAfter"></span>', sw('stopAfter', 'Arrêter après ce titre'))}
         ${group('Volume')}
         ${row('leveling', 'Nivellement du volume', 'Utilise l’analyse sonore de Plex, ou le ReplayGain que fournit un serveur OpenSubsonic. « Auto » : niveau de l’album quand ses titres se suivent, sinon niveau du titre. Les titres sans analyse sont baissés de 6 dB.',

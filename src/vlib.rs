@@ -87,16 +87,12 @@ fn kind_of(it: &Value) -> &str {
     it["type"].as_str().unwrap_or("")
 }
 
-/// Rang d'une copie : plus petit = préférée. Maison d'abord, puis la meilleure connexion.
-fn rank(it: &Value) -> (u8, u8, bool) {
+/// Rang d'une copie : plus petit = préférée. Règle commune (rules.rs) : serveur à soi, puis
+/// local, manuel, distant, relais ; à égalité, une copie disponible d'abord.
+fn rank(it: &Value) -> (usize, bool) {
     let src = &it["src"];
-    let conn = match src["conn"].as_str().unwrap_or("") {
-        "local" => 0,
-        "manual" => 1,
-        "remote" | "" => 2,
-        _ => 3,
-    };
-    (u8::from(src["home"].as_bool() != Some(true)), conn, it["available"].as_bool() != Some(true))
+    let copy = crate::rules::Copy { owned: src["home"].as_bool() == Some(true) || src["owned"].as_bool() == Some(true), kind: src["conn"].as_str().unwrap_or(""), latency_ms: src["latencyMs"].as_u64().unwrap_or(0) };
+    (crate::rules::copy_rank(&copy), it["available"].as_bool() != Some(true))
 }
 
 /// L'état le plus récent parmi les copies : `updatedAt` le plus grand, sinon la position la

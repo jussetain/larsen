@@ -288,7 +288,7 @@
   function fadeLength(a, b) {
     const xf = +cfg.crossfade || 0;
     if (xf <= 0 || a.track === b.track) return 0;              // répéter le titre : gapless
-    if (cfg.sweetFades && sameAlbum(a.track, b.track)) return 0;  // fondus intelligents
+    if (sameAlbum(a.track, b.track)) return 0;  // règle commune : jamais de fondu dans un même album
     return Math.max(0, Math.min(xf, dur(a) / 2, dur(b) / 2));
   }
   function transition(up, secs) {

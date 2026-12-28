@@ -65,6 +65,11 @@ fn kind_rank(kind: &str) -> u8 {
     }
 }
 
+/// Rang d'une copie seule (plus petit = préférée), sans la latence.
+pub fn copy_rank(c: &Copy) -> usize {
+    usize::from(!c.owned) * 4 + kind_rank(c.kind) as usize
+}
+
 /// Ordre des copies : serveur à soi, puis local, manuel, distant, relais, puis latence.
 /// Rend les indices des copies, de la préférée à la dernière (les suivantes servent de repli).
 pub fn copy_order(copies: &[Copy]) -> Vec<usize> {

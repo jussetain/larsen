@@ -27,6 +27,8 @@ const GREG_MAX_PAGES: usize = 200;
 pub(super) struct PlexSrc {
     pub info: ServerInfo,
     pub home: bool,
+    /// Serveur dont l'utilisateur est propriétaire (le sien passe avant ceux de ses amis).
+    pub owned: bool,
     pub sections: Vec<pvideo::Section>,
     pub error: String,
 }
@@ -147,7 +149,7 @@ pub(super) async fn plex_sources(app: &App, v: &Video, refresh: bool) -> Vec<Ple
         }
     }
     let mut list = Vec::new();
-    let mut src = PlexSrc { info: home.clone(), home: true, sections: Vec::new(), error: String::new() };
+    let mut src = PlexSrc { info: home.clone(), home: true, owned: true, sections: Vec::new(), error: String::new() };
     match sections_of(app, &home).await {
         Ok(s) => src.sections = s,
         Err(e) => src.error = e,
@@ -160,7 +162,7 @@ pub(super) async fn plex_sources(app: &App, v: &Video, refresh: bool) -> Vec<Ple
                 let jobs = res.iter().filter(|r| r.client_identifier != home.machine_id).map(|r| async move {
                     let info = multi::resolve(app, &r.client_identifier).await.ok()?;
                     let sections = sections_of(app, &info).await.ok()?;
-                    (!sections.is_empty()).then_some(PlexSrc { info, home: false, sections, error: String::new() })
+                    (!sections.is_empty()).then_some(PlexSrc { info, home: false, owned: r.owned, sections, error: String::new() })
                 });
                 list.extend(futures::future::join_all(jobs).await.into_iter().flatten());
             }
@@ -276,7 +278,7 @@ async fn load(app: &App, v: &Video, srcs: &[PlexSrc], key: String) -> Catalog {
         let r = multi::send_on(app, &s.info.machine_id, Method::GET, &path).await.ok()?;
         // L'adresse du serveur a pu changer entre-temps (reconnexion) : celle du moment sert aux images.
         let info = multi::resolve(app, &s.info.machine_id).await.unwrap_or_else(|_| s.info.clone());
-        let items: Vec<Value> = pvideo::metadata(&r).iter().map(|md| pvideo::item(md, &info, s.home)).filter(|it| !it.is_null()).collect();
+        let items: Vec<Value> = pvideo::metadata(&r).iter().map(|md| pvideo::item(md, &info, s.home)).filter(|it| !it.is_null()).map(|mut it| { it["src"]["owned"] = json!(s.owned); it }).collect();
         Some((sec.kind.clone(), items, s.info.name.clone(), s.home, sec.title.clone()))
     });
     for (kind, items, name, home, section) in futures::future::join_all(jobs).await.into_iter().flatten() {
@@ -553,6 +555,21 @@ pub(super) fn report(handle: &AppHandle, machine: String, path: String) {
         let app = handle.state::<App>();
         let _ = multi::send_on(&app, &machine, Method::GET, &path).await;
     });
+}
+
+/// Autres copies disponibles d'un film du catalogue, dans l'ordre de préférence (références).
+pub(super) async fn other_copies(v: &Video, r: &str) -> Vec<String> {
+    let cat = v.catalog.lock().await;
+    let Some(it) = cat.as_ref().and_then(|c| c.movies.iter().find(|x| has_ref(x, r))) else { return Vec::new() };
+    it["alts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|a| a["available"].as_bool() == Some(true))
+        .filter_map(|a| a["ref"].as_str())
+        .filter(|x| *x != r)
+        .map(str::to_string)
+        .collect()
 }
 
 /// Autres copies Plex d'un film du catalogue (même titre sur un autre serveur) : (machine, clé).

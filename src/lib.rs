@@ -27,10 +27,13 @@ mod stream;
 mod link;
 mod open;
 mod subsonic;
+#[allow(dead_code)] // repris tel quel de core/ : tout n'est pas encore appelé ici
 mod matching;
+#[allow(dead_code)] // règles communes : certaines sont encore appliquées par la page
 mod rules;
 mod secrets;
 mod system;
+#[allow(dead_code)]
 mod util;
 #[cfg(desktop)]
 mod update;

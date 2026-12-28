@@ -843,6 +843,7 @@
     starting = true;
     try {
       const info = await invoke('video_play', { args: { type, id, startMs, audio: wantAudio, sub: wantSub } });
+      if (info.fallback) toast(`Lecture depuis une autre copie${info.item?.src?.name ? ` : ${info.item.src.name}` : ''}`);
       // La vidéo démarre : la musique se met en pause.
       if (!audio.paused) audio.pause();
       const prev = SES?.state || {};

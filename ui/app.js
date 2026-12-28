@@ -574,9 +574,8 @@ function pickSource(t) {
   if (!t?._alts?.length) return t;
   const ok = t._alts.filter(playable);
   const list = ok.length ? ok : t._alts;
-  const home = list.find((x) => !isFar(x));
-  if (home) return home;
-  const rank = (x) => { const c = S.servers[x._srv] || {}; return (CONN_RANK[c.kind] ?? 2) * 1e6 + (c.latency_ms || 9e5); };
+  // Règle commune (rules.rs, copy_order) : serveur à soi, puis local, manuel, distant, relais, puis latence.
+  const rank = (x) => { const c = S.servers[x._srv] || {}; return (!isFar(x) || c.owned ? 0 : 1e8) + (CONN_RANK[c.kind] ?? 2) * 1e6 + (c.latency_ms || 9e5); };
   return [...list].sort((a, b) => rank(a) - rank(b))[0];
 }
 // Titre mis en file : la copie choisie, avec ses copies de rechange (`_alts`).
