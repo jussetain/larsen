@@ -8,7 +8,10 @@
 //! sont gardés en mémoire : `track_alternates` propose une autre copie quand un serveur ne
 //! répond pas.
 
-use larsen_index::matching::Query;
+use crate::index::LocalFound;
+use crate::CoreError;
+use larsen_index::matching::{approx, Query};
+use larsen_index::search::cap;
 use crate::model::*;
 use crate::util;
 use larsen_index::dedupe;
@@ -16,9 +19,12 @@ use crate::{on_rt, parse_library, plex, rules, subsonic, Inner, LarsenCore, Lib,
 use futures::future::join_all;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(4);
+/// Rang des réponses des serveurs : après celles de l'index.
+const AFTER: usize = 100_000;
 const RANDOM_TIMEOUT: Duration = Duration::from_secs(8);
 const SIZE_TTL: Duration = Duration::from_secs(600);
 /// Au-delà, la mémoire des doublons repart de zéro.
@@ -152,8 +158,9 @@ pub fn shares(sizes: &[Option<u64>], n: u32) -> Vec<u32> {
 
 #[uniffi::export]
 impl LarsenCore {
-    /// Recherche dans plusieurs bibliothèques en parallèle (4 s chacune au plus ; une bibliothèque
-    /// en échec est ignorée), résultats fusionnés et dédoublonnés.
+    /// Recherche dans une ou plusieurs bibliothèques : l'index de l'iPhone (tolérant aux fautes),
+    /// auquel s'ajoutent les réponses des serveurs (en parallèle, 4 s chacun au plus), fusionnées et
+    /// dédoublonnées. Échoue seulement si aucun serveur ne répond et que l'index n'a rien.
     pub async fn search_multi(&self, library_ids: Vec<String>, query: String) -> Res<SearchResults> {
         let i = self.inner.clone();
         on_rt(async move {
@@ -163,23 +170,22 @@ impl LarsenCore {
             }
             let m = Query::new(&q);
             let jobs = library_ids.iter().map(|l| tokio::time::timeout(SEARCH_TIMEOUT, i.search(l, &q, Some(&m))));
-            let (mut ar, mut al, mut tr) = (Merger::default(), Merger::default(), Merger::default());
-            for (o, r) in join_all(jobs).await.into_iter().enumerate() {
-                let Ok(Ok(r)) = r else { continue };
-                r.artists.into_iter().enumerate().for_each(|(k, x)| ar.add(x, k, o));
-                r.albums.into_iter().enumerate().for_each(|(k, x)| al.add(x, k, o));
-                r.tracks.into_iter().enumerate().for_each(|(k, x)| tr.add(x, k, o));
+            let found = i.find_local(&library_ids, &m, &AtomicBool::new(false));
+            let answers = join_all(jobs).await;
+            let (mut lists, mut failed) = (Vec::new(), None);
+            for r in answers {
+                match r {
+                    Ok(Ok(r)) => lists.push(r),
+                    Ok(Err(e)) => failed = Some(e),
+                    Err(_) => failed = Some(CoreError::msg("Le serveur met trop de temps à répondre.")),
+                }
             }
-            i.remember(&tr);
-            let ranks = i.ranks();
-            let prefer = |src: &str| rank_in(&ranks, src);
-            // Classement commun : la meilleure réponse d'un serveur ne passe pas devant une meilleure
-            // d'un autre. Sans score ici (trouvé par son nom de tri) : à la fin.
-            Ok(SearchResults {
-                artists: m.sort(ar.list(prefer), |x| m.score(&[&x.name])),
-                albums: m.sort(al.list(prefer), |x| m.score(&[&x.title, &x.artist])),
-                tracks: m.sort(tr.list(prefer), |x| m.score(&[&x.title, &x.artist, &x.album])),
-            })
+            let silent = lists.is_empty();
+            let out = i.merge_search(&m, found, lists);
+            match failed {
+                Some(e) if silent && out == SearchResults::default() => Err(e),
+                _ => Ok(out),
+            }
         })
         .await
     }
@@ -298,6 +304,58 @@ impl Inner {
             return Some(t.clone());
         }
         self.alts.lock().unwrap().get(&t.uid).and_then(|g| g.iter().find(|x| x.source_id == source).cloned())
+    }
+
+    /// Résultats de l'index et des serveurs réunis : doublons fusionnés, classement commun. La
+    /// meilleure réponse d'un serveur ne passe pas devant une meilleure d'un autre ; à égalité,
+    /// l'index d'abord (déjà affiché). Approchés plafonnés s'il y a mieux.
+    pub(crate) fn merge_search(&self, m: &Query, local: LocalFound, servers: Vec<SearchResults>) -> SearchResults {
+        let ranks = self.ranks();
+        let prefer = |src: &str| rank_in(&ranks, src);
+        let (mut ar, mut al, mut tr) = (Merger::default(), Merger::default(), Merger::default());
+        let mut known: HashMap<String, u32> = HashMap::new();
+        // L'index suit d'autres champs (artiste de l'album…) : son score compte aussi.
+        let mut keep = |uid: &str, s: u32| {
+            known.insert(uid.to_string(), s);
+        };
+        local.artists.into_iter().enumerate().for_each(|(k, (s, x))| {
+            keep(&x.uid, s);
+            ar.add(x, k, 0);
+        });
+        local.albums.into_iter().enumerate().for_each(|(k, (s, x))| {
+            keep(&x.uid, s);
+            al.add(x, k, 0);
+        });
+        local.tracks.into_iter().enumerate().for_each(|(k, (s, x))| {
+            keep(&x.uid, s);
+            tr.add(x, k, 0);
+        });
+        for (o, r) in servers.into_iter().enumerate() {
+            let o = o + 1;
+            r.artists.into_iter().enumerate().for_each(|(k, x)| ar.add(x, AFTER + k, o));
+            r.albums.into_iter().enumerate().for_each(|(k, x)| al.add(x, AFTER + k, o));
+            r.tracks.into_iter().enumerate().for_each(|(k, x)| tr.add(x, AFTER + k, o));
+        }
+        self.remember(&tr);
+        // Sans score (trouvé par son nom de tri) : à la fin.
+        let best = |uid: &str, s: Option<u32>| s.into_iter().chain(known.get(uid).copied()).min().unwrap_or(u32::MAX);
+        fn rank<T>(l: Vec<T>, score: impl Fn(&T) -> u32) -> Vec<(u32, T)> {
+            let mut l: Vec<(u32, T)> = l.into_iter().map(|x| (score(&x), x)).collect();
+            l.sort_by_key(|x| x.0);
+            l
+        }
+        let mut artists = rank(ar.list(prefer), |x| best(&x.uid, m.score(&[&x.name])));
+        let mut albums = rank(al.list(prefer), |x| best(&x.uid, m.score(&[&x.title, &x.artist])));
+        let mut tracks = rank(tr.list(prefer), |x| best(&x.uid, m.score(&[&x.title, &x.artist, &x.album])));
+        let clean = [artists.first().map(|x| x.0), albums.first().map(|x| x.0), tracks.first().map(|x| x.0)].into_iter().flatten().any(|s| !approx(s));
+        cap(&mut artists, clean, |x| x.0);
+        cap(&mut albums, clean, |x| x.0);
+        cap(&mut tracks, clean, |x| x.0);
+        SearchResults {
+            artists: artists.into_iter().map(|x| x.1).collect(),
+            albums: albums.into_iter().map(|x| x.1).collect(),
+            tracks: tracks.into_iter().map(|x| x.1).collect(),
+        }
     }
 
     /// Recherche dans une bibliothèque. Avec `keep`, seulement ce qui répond à la recherche tapée,
@@ -501,6 +559,26 @@ mod tests {
         assert_eq!(core.track_alternates(a.clone()), vec![b.clone()]);
         assert_eq!(core.inner.copy_on(&a, "ss-1"), Some(b));
         assert!(core.track_alternates(t("ss-9", "q", "X", "Y", 1)).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Ce que l'index a déjà fait afficher garde son ordre quand les serveurs répondent.
+    #[test]
+    fn recherche_reunie() {
+        let dir = std::env::temp_dir().join(format!("larsen-core-test-search-{}", uuid::Uuid::new_v4().simple()));
+        let core = LarsenCore::new(dir.to_string_lossy().into(), Arc::new(crate::store::tests::MemStore::default()));
+        let q = Query::new("radiohead");
+        let l = |id: &str, title: &str| {
+            let x = t("plex:a", id, "Radiohead", title, 200_000);
+            (q.score(&[&x.title, &x.artist, &x.album]).unwrap(), x)
+        };
+        let local = || LocalFound { tracks: vec![l("1", "Creep"), l("2", "Karma Police")], ..Default::default() };
+        let titles = |r: SearchResults| r.tracks.into_iter().map(|t| t.title).collect::<Vec<_>>();
+        assert_eq!(titles(core.inner.merge_search(&q, local(), vec![])), ["Creep", "Karma Police"]);
+        let near: Vec<Track> = (0..6).map(|i| t("ss-1", &format!("n{i}"), "Radiohaed", &format!("Titre {i}"), 1000)).collect();
+        let server = SearchResults { tracks: [vec![t("ss-1", "x", "Radiohead", "Creep", 200_500), t("ss-1", "y", "Radiohead", "Airbag", 1)], near].concat(), ..Default::default() };
+        let all = titles(core.inner.merge_search(&q, local(), vec![server]));
+        assert_eq!(all, ["Creep", "Karma Police", "Airbag", "Titre 0", "Titre 1", "Titre 2"], "doublon fondu, approchés à la fin et trois au plus");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -13,9 +13,13 @@ struct SearchView: View {
     @State private var remote = RemoteResults(albums: [], songs: [])
     @State private var remoteError: String?
     @State private var results = SearchResults(artists: [], albums: [], tracks: [])
+    @State private var episodes: [VideoEntry] = []
     /// Dernière recherche menée à son terme : tant qu'elle diffère de la saisie, on ne sait pas encore.
     @State private var searched = ""
     @State private var showSettings = false
+    /// iPhone Duo plié : onglets sur le côté, le système y cache le champ tant qu'on ne tire pas la
+    /// page ; on le garde affiché.
+    @State private var compactSquare = false
     /// Playlists de toutes les bibliothèques cherchées (chargées une fois).
     @State private var allPlaylists: [Playlist] = []
     @State private var playlists: [Playlist] = []
@@ -28,7 +32,7 @@ struct SearchView: View {
     private var videos: [VideoEntry] { catalog.search(query) }
     /// Rien dans la bibliothèque (il peut rester des propositions à télécharger).
     private var notOwned: Bool {
-        videos.isEmpty && playlists.isEmpty && results.artists.isEmpty && results.albums.isEmpty && results.tracks.isEmpty
+        videos.isEmpty && episodes.isEmpty && playlists.isEmpty && results.artists.isEmpty && results.albums.isEmpty && results.tracks.isEmpty
     }
     private var isEmpty: Bool { notOwned && remote.albums.isEmpty && remote.songs.isEmpty }
     private var showDownloads: Bool {
@@ -82,6 +86,17 @@ struct SearchView: View {
                     }
                 } header: {
                     SearchHeader(title: "Films et séries")
+                }
+            }
+            if !episodes.isEmpty {
+                Section {
+                    ForEach(episodes, id: \.item.uid) { e in
+                        NavigationLink(value: e) { VideoRow(entry: e) }
+                            .contextMenu { WatchedMenu(entry: e) }
+                            .auraRow()
+                    }
+                } header: {
+                    SearchHeader(title: "Épisodes")
                 }
             }
             if !results.artists.isEmpty {
@@ -197,7 +212,7 @@ struct SearchView: View {
                 AuraEmptyView(
                     "Rien dans votre bibliothèque",
                     systemImage: "magnifyingglass",
-                    message: "Aucun artiste, album, titre, film ou série ne correspond à « \(q) »."
+                    message: "Aucun artiste, album, titre, film, série ou épisode ne correspond à « \(q) »."
                         + (downloads.enabled ? "" : " Pour chercher aussi ailleurs, activez « Recherche et téléchargements » dans Réglages › Service musical."),
                     actionTitle: "Ouvrir les réglages",
                     action: downloads.enabled ? nil : { showSettings = true }
@@ -216,7 +231,12 @@ struct SearchView: View {
             }
         }
         .navigationTitle("Chercher")
-        .searchable(text: $query, prompt: catalog.hasVideo ? "Musique, films, séries" : "Artistes, albums, titres")
+        .onGeometryChange(for: Bool.self) { g in
+            let w = g.size.width + g.safeAreaInsets.leading + g.safeAreaInsets.trailing
+            let h = g.size.height + g.safeAreaInsets.top + g.safeAreaInsets.bottom
+            return w < 560 && w > h * 0.6
+        } action: { compactSquare = $0 }
+        .searchable(text: $query, placement: compactSquare ? .navigationBarDrawer(displayMode: .always) : .automatic, prompt: catalog.hasVideo ? "Musique, films, séries" : "Artistes, albums, titres")
         .autocorrectionDisabled()
         .onSubmit(of: .search) { remember(typed) }
         .task(id: model.libraryTaskID) { await loadPlaylists() }
@@ -227,8 +247,10 @@ struct SearchView: View {
 
     private func search() async {
         let q = query.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty, let lib = model.selectedLibrary else {
+        let ids = model.searchedLibraryIDs
+        guard !q.isEmpty, !ids.isEmpty || catalog.hasVideo else {
             results = SearchResults(artists: [], albums: [], tracks: [])
+            episodes = []
             playlists = []
             remote = RemoteResults(albums: [], songs: [])
             errorText = nil
@@ -236,23 +258,25 @@ struct SearchView: View {
             searched = q
             return
         }
-        // Petite pause : on ne cherche pas à chaque lettre tapée.
+        // Tout de suite, sur l'iPhone : à chaque lettre, fautes de frappe comprises.
+        if let r = try? await model.core.searchLocal(libraryIds: ids, showIds: q.count >= 2 ? model.searchedShowIDs : [], query: q) {
+            guard !Task.isCancelled else { return }
+            results = r.music
+            episodes = r.episodes
+            errorText = nil
+        }
+        playlists = matchTitles(query: q, titles: allPlaylists.map { [$0.title] }).map { allPlaylists[Int($0)] }
+        // Les serveurs, eux, seulement après une petite pause : pas à chaque lettre tapée.
         try? await Task.sleep(for: .milliseconds(300))
         guard !Task.isCancelled else { return }
         do {
             // Bibliothèque commune : toutes les bibliothèques à la fois, doublons fusionnés.
-            let r = if let ids = model.commonLibraryIDs {
-                try await model.core.searchMulti(libraryIds: ids, query: q)
-            } else {
-                try await model.core.search(libraryId: lib.id, query: q)
-            }
+            let r = ids.isEmpty ? results : try await model.core.searchMulti(libraryIds: ids, query: q)
             guard !Task.isCancelled else { return }
             results = r
-            playlists = matchTitles(query: q, titles: allPlaylists.map { [$0.title] }).map { allPlaylists[Int($0)] }
             errorText = nil
         } catch {
             guard !Task.isCancelled else { return }
-            results = SearchResults(artists: [], albums: [], tracks: [])
             errorText = describe(error)
         }
         await searchRemote(q)
@@ -315,9 +339,15 @@ struct SearchHeader: View {
     }
 }
 
-/// Ligne de résultat : affiche, titre, nature et année.
+/// Ligne de résultat : affiche, titre, nature et année (épisode : série et numéro).
 struct VideoRow: View {
     let entry: VideoEntry
+
+    private var facts: String {
+        let v = entry.item
+        if v.kind == .episode { return "\(v.showTitle) · S\(v.season) É\(v.episode)" }
+        return [v.kind == .movie ? "Film" : "Série", v.year > 0 ? String(v.year) : ""].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
 
     var body: some View {
         let v = entry.item
@@ -329,7 +359,7 @@ struct VideoRow: View {
                     .font(.aura(.body, .bold))
                     .foregroundStyle(Color.auraText)
                     .lineLimit(1)
-                Text([v.kind == .movie ? "Film" : "Série", v.year > 0 ? String(v.year) : ""].filter { !$0.isEmpty }.joined(separator: " · "))
+                Text(facts)
                     .font(.aura(.footnote, .semibold))
                     .foregroundStyle(Color.auraMuted)
             }

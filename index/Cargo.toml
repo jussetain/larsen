@@ -1,6 +1,6 @@
 [package]
 name = "larsen-index"
-version = "0.4.1"
+version = "0.5.0"
 description = "Larsen — index local de la bibliothèque commune (SQLite), partagé par le bureau et l'app iOS"
 edition = "2021"
 publish = false

@@ -476,6 +476,13 @@ struct CommonLibrarySection: View {
         if model.commonEnabled {
             IndexSection()
         }
+        Section {
+            Toggle("Recherche instantanée", isOn: $model.searchCatalog)
+        } header: {
+            Text("Recherche").auraNote()
+        } footer: {
+            Text("Larsen garde sur l'iPhone la liste des titres, albums, artistes et épisodes, jamais les fichiers. La recherche répond à chaque lettre et accepte les fautes de frappe. Mise à jour une fois par jour au plus, en Wi-Fi.").auraNote()
+        }
     }
 }
 

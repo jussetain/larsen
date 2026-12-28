@@ -639,6 +639,13 @@ pub struct VideoEntry {
     pub watched: bool,
 }
 
+/// Réponse immédiate de la recherche : l'index de l'iPhone.
+#[derive(Debug, Clone, Default, PartialEq, uniffi::Record)]
+pub struct LocalResults {
+    pub music: SearchResults,
+    pub episodes: Vec<VideoEntry>,
+}
+
 /// Piste audio ou sous-titre proposée par « Version ».
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 pub struct VideoTrackOption {

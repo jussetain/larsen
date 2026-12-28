@@ -16,6 +16,7 @@ final class VideoCatalog {
     private(set) var unreachable: [String] = []
     /// Œuvres relues après une lecture, par identifiant de copie : les fiches ouvertes les suivent.
     private(set) var updated: [String: VideoEntry] = [:]
+    private var index = TitleIndex(titles: [], years: [])
     private var loadedRevision = -1
 
     init(model: AppModel) {
@@ -44,8 +45,10 @@ final class VideoCatalog {
         async let s = list(libs.filter { $0.kind == .show })
         do {
             let (mv, sh) = try await (m, s)
+            let ready = await Self.prepare(mv.entries + sh.entries)
             movies = mv.entries
             shows = sh.entries
+            index = ready
             unreachable = Array(Set(mv.unreachable + sh.unreachable)).sorted()
             errorText = nil
             loadedRevision = revision
@@ -76,13 +79,33 @@ final class VideoCatalog {
     }
 
     /// Films et séries qui répondent à la recherche, les meilleurs d'abord (règle du cœur, celle
-    /// de la musique, sur le titre et le titre d'origine).
+    /// de la musique, sur le titre, le titre d'origine et l'année).
     func search(_ q: String) -> [VideoEntry] {
-        q.trimmingCharacters(in: .whitespaces).count >= 2 ? Self.matching(q, in: movies + shows) : []
+        q.trimmingCharacters(in: .whitespaces).count >= 2 ? find(q, limit: 60) : []
     }
 
-    static func matching(_ q: String, in list: [VideoEntry]) -> [VideoEntry] {
-        matchTitles(query: q, titles: list.map { e in e.copies.flatMap { [$0.title, $0.originalTitle] } }).map { list[Int($0)] }
+    /// Films ou séries filtrés par le champ de leur grille.
+    func search(_ q: String, kind: VideoKind) -> [VideoEntry] {
+        find(q, limit: 1000).filter { $0.item.kind == kind }
+    }
+
+    private func find(_ q: String, limit: UInt32) -> [VideoEntry] {
+        index.search(query: q, limit: limit).compactMap { i in
+            let i = Int(i)
+            return i < movies.count ? movies[i] : shows.indices.contains(i - movies.count) ? shows[i - movies.count] : nil
+        }
+    }
+
+    /// Même ordre que `movies` puis `shows`. Préparé hors de l'écran, une fois par chargement.
+    private static func prepare(_ all: [VideoEntry]) async -> TitleIndex {
+        await Task.detached(priority: .userInitiated) {
+            TitleIndex(titles: all.map { e in
+                var seen: [String] = []
+                for t in e.copies.flatMap({ [$0.title, $0.originalTitle] }) where !t.isEmpty && !seen.contains(t) { seen.append(t) }
+                if let i = seen.firstIndex(of: e.item.title) { seen.swapAt(0, i) }
+                return Array(seen.prefix(4))
+            }, years: all.map(\.item.year))
+        }.value
     }
 
     /// Une lecture vient de finir : l'œuvre est relue sur les serveurs, puis remplacée partout.

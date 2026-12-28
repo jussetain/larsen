@@ -19,11 +19,11 @@ struct VideoGridView: View {
     private var all: [VideoEntry] { kind == .movie ? catalog.movies : catalog.shows }
     private var shown: [VideoEntry] {
         let q = filter.trimmingCharacters(in: .whitespaces)
-        let kept = all.filter { e in
+        // Une recherche se classe par pertinence, pas selon le tri.
+        let kept = (q.isEmpty ? all : catalog.search(q, kind: kind)).filter { e in
             (!unseenOnly || !e.watched) && (genre == nil || e.copies.contains { $0.genres.contains(genre!) })
         }
-        // Une recherche se classe par pertinence, pas selon le tri.
-        return q.isEmpty ? sort.apply(kept) : VideoCatalog.matching(q, in: kept)
+        return q.isEmpty ? sort.apply(kept) : kept
     }
     private var genres: [String] {
         Array(Set(all.flatMap { $0.copies.flatMap(\.genres) })).sorted { $0.localizedStandardCompare($1) == .orderedAscending }

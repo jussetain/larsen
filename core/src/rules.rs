@@ -3,6 +3,8 @@
 
 use crate::model::{Track, VolumeMode};
 use larsen_index::matching::Query;
+use larsen_index::search::Catalog;
+use std::sync::atomic::AtomicBool;
 use larsen_index::rules::{self, Leveling, Song};
 
 pub use larsen_index::rules::{server_rank, smooth_latency, subsonic_rank};
@@ -59,10 +61,10 @@ pub fn volume_factor(mode: VolumeMode, track: Track, previous: Option<Track>, ne
 /// les indices de celles qui répondent, les meilleures d'abord.
 #[uniffi::export]
 pub fn match_titles(query: String, titles: Vec<Vec<String>>) -> Vec<u32> {
-    if query.trim().is_empty() {
+    let q = Query::new(&query);
+    if q.is_empty() {
         return Vec::new();
     }
-    let q = Query::new(&query);
     let mut hits: Vec<(u32, u32)> = titles
         .iter()
         .enumerate()
@@ -70,6 +72,30 @@ pub fn match_titles(query: String, titles: Vec<Vec<String>>) -> Vec<u32> {
         .collect();
     hits.sort();
     hits.into_iter().map(|(_, i)| i).collect()
+}
+
+/// Films et séries prêts pour la recherche à chaque lettre : construit une fois par liste
+/// chargée, il rend les rangs des œuvres trouvées, les meilleures d'abord.
+#[derive(uniffi::Object)]
+pub struct TitleIndex(Catalog);
+
+#[uniffi::export]
+impl TitleIndex {
+    /// Pour chaque œuvre, ses titres (quatre au plus, le principal en premier) et son année.
+    #[uniffi::constructor]
+    pub fn new(titles: Vec<Vec<String>>, years: Vec<u32>) -> Self {
+        let mut c = Catalog::default();
+        for (i, t) in titles.iter().enumerate() {
+            let t: Vec<&str> = t.iter().map(String::as_str).collect();
+            c.add(&t, years.get(i).copied().unwrap_or(0) as i64);
+        }
+        TitleIndex(c.done())
+    }
+
+    pub fn search(&self, query: String, limit: u32) -> Vec<u32> {
+        let hits = self.0.search(&Query::new(&query), limit as usize, &AtomicBool::new(false));
+        hits.unwrap_or_default().into_iter().map(|h| h.at as u32).collect()
+    }
 }
 
 #[cfg(test)]

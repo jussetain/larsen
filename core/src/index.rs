@@ -12,8 +12,10 @@ use crate::model::*;
 use crate::util::{arr, n, opt, s};
 use crate::{on_rt, parse_library, plex, subsonic, CoreError, Inner, LarsenCore, Lib, Res};
 use futures::future::join_all;
-use larsen_index::rusqlite::Connection;
-use larsen_index::{Row, Shape};
+use larsen_index::matching::Query;
+use larsen_index::rusqlite::{Connection, OpenFlags};
+use larsen_index::search::{groups, Episodes, Limits, Music};
+use larsen_index::{Episode, Row, Shape};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -25,6 +27,8 @@ use std::time::Duration;
 const FILE: &str = "index.sqlite";
 const PAGE: usize = 200;
 const SUB_PAGE: usize = 500;
+/// Épisodes montrés par une recherche.
+const MAX_EPISODES: usize = 20;
 
 #[derive(Default)]
 pub(crate) struct IndexState {
@@ -32,6 +36,24 @@ pub(crate) struct IndexState {
     running: AtomicBool,
     cancel: AtomicBool,
     progress: Mutex<Vec<IndexProgress>>,
+    /// Copie en mémoire pour la recherche, relue après chaque synchronisation.
+    search: Mutex<Option<Arc<Loaded>>>,
+    /// Drapeau d'abandon de la recherche en cours : une nouvelle saisie arrête la précédente.
+    stop: Mutex<Arc<AtomicBool>>,
+}
+
+#[derive(Default)]
+struct Loaded {
+    music: Music,
+    episodes: Episodes,
+}
+
+/// Copies trouvées dans l'index, avec leur score, les meilleures d'abord.
+#[derive(Default)]
+pub(crate) struct LocalFound {
+    pub artists: Vec<(u32, Artist)>,
+    pub albums: Vec<(u32, Album)>,
+    pub tracks: Vec<(u32, Track)>,
 }
 
 /// Avancement de la synchronisation d'un serveur.
@@ -144,6 +166,92 @@ impl Inner {
             return Ok(T::default());
         }
         self.with_index(f)
+    }
+
+    /// Index relu en mémoire si besoin ; None s'il n'existe pas.
+    fn loaded(&self) -> Option<Arc<Loaded>> {
+        let mut g = self.index.search.lock().unwrap();
+        if g.is_none() {
+            // Le fichier existe et ses tables sont à jour.
+            self.read_index(|_| Ok(Some(()))).ok()??;
+            // Connexion à part : la lecture ne retient pas la synchronisation.
+            let c = Connection::open_with_flags(self.index_path(), OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+            *g = Some(Arc::new(Loaded { music: Music::load(&c).ok()?, episodes: Episodes::load(&c).ok()? }));
+        }
+        g.clone()
+    }
+
+    fn forget_loaded(&self) {
+        *self.index.search.lock().unwrap() = None;
+    }
+
+    /// Drapeau d'une nouvelle recherche ; la précédente s'arrête.
+    fn next_search(&self) -> Arc<AtomicBool> {
+        let mut g = self.index.stop.lock().unwrap();
+        g.store(true, Ordering::Relaxed);
+        *g = Arc::default();
+        g.clone()
+    }
+
+    /// Recherche tolérante aux fautes dans l'index (règle commune de larsen-index).
+    pub(crate) fn find_local(&self, libs: &[String], q: &Query, stop: &AtomicBool) -> LocalFound {
+        let mut out = LocalFound::default();
+        let Some(l) = self.loaded() else { return out };
+        let Some(f) = l.music.search(q, libs, Limits::default(), stop) else { return out };
+        fn read<T: DeserializeOwned>(i: &Inner, kind: &str, found: &[larsen_index::search::Found], libs: &[String]) -> Vec<(u32, T)> {
+            let rows = if found.is_empty() { Vec::new() } else { i.read_index(|c| groups(c, kind, found, libs, Shape::Obj)).unwrap_or_default() };
+            let one = |(f, g): (&larsen_index::search::Found, Vec<Value>)| {
+                let score = f.score;
+                g.into_iter().filter_map(move |mut x| Some((score, serde_json::from_value(x["obj"].take()).ok()?))).collect::<Vec<_>>()
+            };
+            found.iter().zip(rows).flat_map(one).collect()
+        }
+        out.artists = read(self, "artists", &f.artists, libs);
+        out.albums = read(self, "albums", &f.albums, libs);
+        out.tracks = read(self, "tracks", &f.tracks, libs);
+        out
+    }
+
+    /// Épisodes d'une bibliothèque de séries Plex : titres et identifiants seulement. Rien n'est
+    /// relu si le nombre d'épisodes et la date du dernier changement n'ont pas bougé.
+    async fn sync_episodes(&self, lib: &Library, section: &str) -> Res<()> {
+        let (src, id) = (lib.source_id.as_str(), lib.id.as_str());
+        let prev = self.with_index(|c| larsen_index::register_library(c, id, src, section, &lib.title, &lib.server_name))?;
+        let gen = now();
+        let base = format!("/library/sections/{section}/all?type=4&includeGuids=1");
+        let head = self.plex_page(src, &format!("{base}&X-Plex-Container-Start=0&X-Plex-Container-Size=0")).await?;
+        let total = n(&head["MediaContainer"], "totalSize").max(0) as usize;
+        let local = self.with_index(|c| larsen_index::count(c, "episodes", id))? as usize;
+        self.set_prog(src, |p| {
+            p.phase = "épisodes".into();
+            p.done = 0;
+            p.total = total as u64;
+        });
+        let incremental = prev.is_some() && local == total;
+        let url = match prev {
+            Some(t) if incremental => format!("{base}&updatedAt>>={}", t - 300),
+            _ => base,
+        };
+        let mut start = 0usize;
+        loop {
+            if self.cancelled() {
+                return Err(CoreError::msg("annulé"));
+            }
+            let v = self.plex_page(src, &format!("{url}&X-Plex-Container-Start={start}&X-Plex-Container-Size={SUB_PAGE}")).await?;
+            let list = arr(&v["MediaContainer"], "Metadata");
+            let rows: Vec<Episode> = list.iter().map(|m| plex::light_episode(m, src, id)).collect();
+            self.with_index(|c| larsen_index::upsert_episodes(c, gen, &rows))?;
+            start += list.len();
+            self.set_prog(src, |p| p.done += list.len() as u64);
+            if list.len() < SUB_PAGE {
+                break;
+            }
+        }
+        if !incremental {
+            self.with_index(|c| larsen_index::drop_older(c, "episodes", id, gen))?;
+        }
+        self.with_index(|c| larsen_index::mark_synced(c, id, gen))?;
+        Ok(())
     }
 
     fn set_prog(&self, src: &str, f: impl FnOnce(&mut IndexProgress)) {
@@ -292,14 +400,17 @@ impl Inner {
             }
             offset += SUB_PAGE;
         }
-        // Titres : getAlbum, deux albums à la fois
+        // Titres
         let total: u64 = albums.iter().map(|a| a.1).sum();
         self.set_prog(src, |p| {
             p.phase = "titres".into();
             p.done = 0;
             p.total = total;
         });
-        for pair in albums.chunks(2) {
+        // D'un bloc, par pages : la recherche vide rend tout (OpenSubsonic). Un serveur qui ne le
+        // fait pas, ou pas en entier : album par album, deux à la fois.
+        let whole = self.all_songs(id, src, gen, total).await?;
+        for pair in albums.chunks(2).filter(|_| !whole) {
             if self.cancelled() {
                 return Err(CoreError::msg("annulé"));
             }
@@ -324,7 +435,40 @@ impl Inner {
         Ok(())
     }
 
+    /// Tous les titres par la recherche vide, 500 à la fois ; faux si le serveur n'en rend pas autant
+    /// que ses albums l'annoncent.
+    async fn all_songs(&self, id: &str, src: &str, gen: i64, total: u64) -> Res<bool> {
+        let (mut got, mut offset) = (0u64, 0usize);
+        loop {
+            if self.cancelled() {
+                return Err(CoreError::msg("annulé"));
+            }
+            let p = [("query", String::new()), ("artistCount", "0".into()), ("albumCount", "0".into()), ("songCount", SUB_PAGE.to_string()), ("songOffset", offset.to_string())];
+            let Ok(v) = self.ss_call(src, "search3", &p).await else { break };
+            let list = arr(&v["searchResult3"], "song");
+            let rows: Vec<Row> = list.iter().map(|t| ss_track_row(t, src)).collect();
+            self.with_index(|c| larsen_index::upsert_rows(c, "tracks", id, src, gen, &rows))?;
+            got += list.len() as u64;
+            offset += list.len();
+            self.set_prog(src, |p| p.done = got.min(p.total));
+            // Page courte : fini. Bien au-delà du compte : ce serveur ignore les pages.
+            if list.len() < SUB_PAGE || got > total + total / 5 + SUB_PAGE as u64 {
+                break;
+            }
+        }
+        let have = self.with_index(|c| larsen_index::count_since(c, "tracks", id, gen))? as u64;
+        let whole = have > 0 && have >= total;
+        if !whole {
+            self.set_prog(src, |p| p.done = 0);
+        }
+        Ok(whole)
+    }
+
     async fn sync_library(&self, lib: &Library) -> Res<()> {
+        if self.cfg().plex_video_libraries.iter().any(|l| l.id == lib.id) {
+            let Lib::Plex { section, .. } = parse_library(&lib.id)? else { return Ok(()) };
+            return self.sync_episodes(lib, &section).await;
+        }
         match parse_library(&lib.id)? {
             Lib::Plex { section, .. } => self.sync_plex(lib, &section).await,
             Lib::Subsonic { .. } => self.sync_subsonic(lib).await,
@@ -355,6 +499,8 @@ impl Inner {
                         });
                         return false;
                     }
+                    // Tout premier index : cherchable dès la première bibliothèque lue.
+                    i.forget_loaded();
                 }
                 i.set_prog(&src, |p| {
                     p.phase = "ok".into();
@@ -365,6 +511,7 @@ impl Inner {
         });
         let all_ok = join_all(jobs).await.into_iter().all(|ok| ok);
         let _ = self.with_index(larsen_index::link_sources);
+        self.forget_loaded();
         // Synchro annulée : la date reste celle de la précédente synchro complète.
         if !self.cancelled() {
             let _ = self.with_index(|c| larsen_index::set_last_sync(c, now()));
@@ -518,11 +665,24 @@ impl LarsenCore {
         }
     }
 
-    /// Lance la synchronisation des bibliothèques données (retour immédiat ; suivre avec
-    /// `index_status`). Les bibliothèques qui ne sont plus choisies sont retirées de l'index.
-    pub fn index_sync(&self, library_ids: Vec<String>) -> Res<()> {
+    /// Bibliothèques à relire : jamais lues, ou pas depuis `max_age_secs`.
+    pub fn index_due(&self, library_ids: Vec<String>, max_age_secs: u64) -> Vec<String> {
+        let i = &self.inner;
+        if !i.index_path().exists() {
+            return library_ids;
+        }
+        i.with_index(|c| larsen_index::due(c, &library_ids, now() - max_age_secs as i64)).unwrap_or_default()
+    }
+
+    /// Lance la synchronisation des bibliothèques données, musique ou séries Plex (leurs épisodes) :
+    /// retour immédiat ; suivre avec `index_status`. Les bibliothèques qui ne sont ni là ni dans
+    /// `keep_ids` sont retirées de l'index.
+    pub fn index_sync(&self, library_ids: Vec<String>, keep_ids: Vec<String>) -> Res<()> {
         let i = self.inner.clone();
-        let libs: Vec<Library> = i.libraries().into_iter().filter(|l| library_ids.contains(&l.id)).collect();
+        let shows = i.cfg().plex_video_libraries.into_iter().filter(|l| l.kind == VideoKind::Show).map(|l| Library {
+            id: l.id, source_id: l.source_id, kind: SourceKind::Plex, title: l.title, server_name: l.server_name, owned: l.owned,
+        });
+        let libs: Vec<Library> = i.libraries().into_iter().chain(shows).filter(|l| library_ids.contains(&l.id)).collect();
         if libs.is_empty() {
             return Err(CoreError::msg("Aucune bibliothèque à indexer."));
         }
@@ -530,13 +690,42 @@ impl LarsenCore {
             return Err(CoreError::msg("Synchronisation déjà en cours."));
         }
         i.index.cancel.store(false, Ordering::SeqCst);
-        let keep: Vec<String> = libs.iter().map(|l| l.id.clone()).collect();
+        let mut keep: Vec<String> = libs.iter().map(|l| l.id.clone()).collect();
+        // Index écrit avec une ancienne règle : tout doit être relu, on ne garde que ce qui l'est.
+        if i.with_index(|c| Ok(larsen_index::rule_version(c))).unwrap_or(0) >= larsen_index::RULE_VERSION {
+            keep.extend(keep_ids);
+        }
         if let Err(e) = i.with_index(|c| larsen_index::keep_only(c, &keep)) {
             i.index.running.store(false, Ordering::SeqCst);
             return Err(e);
         }
         crate::runtime().spawn(i.run_index(libs));
         Ok(())
+    }
+
+    /// Recherche immédiate, sur l'iPhone seulement : à appeler à chaque lettre (une nouvelle
+    /// recherche abandonne la précédente). `search_multi` y ajoute ensuite les serveurs, sans
+    /// changer l'ordre de ce qui est déjà là. Épisodes : bibliothèques de séries `show_ids`.
+    pub async fn search_local(&self, library_ids: Vec<String>, show_ids: Vec<String>, query: String) -> Res<LocalResults> {
+        let i = self.inner.clone();
+        let stop = i.next_search();
+        on_rt(async move {
+            let q = Query::new(&query);
+            if q.is_empty() {
+                return Ok(LocalResults::default());
+            }
+            let found = i.find_local(&library_ids, &q, &stop);
+            let episodes = i.loaded().and_then(|l| i.read_index(|c| Ok(l.episodes.search(c, &q, &show_ids, MAX_EPISODES * 2, &stop).transpose()?)).ok()?).unwrap_or_default();
+            let ranks = i.ranks();
+            let owned: HashMap<String, bool> = i.cfg().plex_video_libraries.into_iter().map(|l| (l.id, l.owned)).collect();
+            let items: Vec<VideoItem> = episodes.iter().map(|(_, e)| plex::episode_item(e, owned.get(&e.lib) == Some(&true))).collect();
+            let place: HashMap<String, usize> = items.iter().enumerate().map(|(k, v)| (v.uid.clone(), k)).collect();
+            let mut entries = crate::video::group(items, |v| crate::video::video_rank(&ranks, &v.source_id));
+            entries.sort_by_key(|e| e.copies.iter().filter_map(|c| place.get(&c.uid)).min().copied());
+            entries.truncate(MAX_EPISODES);
+            Ok(LocalResults { music: i.merge_search(&q, found, Vec::new()), episodes: entries })
+        })
+        .await
     }
 
     pub fn index_cancel(&self) {
@@ -550,6 +739,7 @@ impl LarsenCore {
             return Err(CoreError::msg("Annulez d'abord la synchronisation en cours."));
         }
         *i.index.db.lock().unwrap() = None;
+        i.forget_loaded();
         i.index.progress.lock().unwrap().clear();
         let p = i.index_path();
         for f in [p.clone(), p.with_extension("sqlite-journal")] {

@@ -64,22 +64,52 @@ final class AppModel {
 
     func refreshIndexStatus() { indexStatus = core.indexStatus() }
 
+    /// Catalogue de la recherche (titres, artistes, albums, épisodes ; jamais l'audio) : c'est lui
+    /// qui répond à chaque lettre et malgré les fautes de frappe, ce que les serveurs ne font pas.
+    var searchCatalog = UserDefaults.standard.object(forKey: "larsen.search.catalog") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(searchCatalog, forKey: "larsen.search.catalog")
+            lastAutoSync = nil
+            autoSyncIndex()
+        }
+    }
+    @ObservationIgnored private var lastAutoSync: Date?
+
+    /// Bibliothèques musicales où l'on cherche.
+    var searchedLibraryIDs: [String] { commonLibraryIDs ?? [selectedLibrary?.id].compactMap { $0 } }
+    /// Séries Plex dont les épisodes se cherchent.
+    var searchedShowIDs: [String] { core.videoLibraries().filter { $0.kind == .show && $0.id.hasPrefix("plex:") }.map(\.id) }
+
+    /// Ce que l'index peut garder : tant que la recherche s'en sert, changer de bibliothèque
+    /// n'efface pas la précédente.
+    private var keptInIndex: [String] { searchCatalog ? libraries.map(\.id) + searchedShowIDs : indexLibraryIDs }
+
     func startIndexSync() {
         do {
-            try core.indexSync(libraryIds: indexLibraryIDs)
+            try core.indexSync(libraryIds: indexLibraryIDs + (searchCatalog ? searchedShowIDs : []), keepIds: keptInIndex)
         } catch {
             toast(describe(error))
         }
         refreshIndexStatus()
     }
 
-    /// Au lancement : index à jour si l'utilisateur l'a demandé.
-    private func autoSyncIndex() {
+    /// Au lancement, au retour dans l'app et au changement de bibliothèque : ce qui manque ou date
+    /// (6 h pour la bibliothèque commune, un jour pour la recherche seule) est relu, en Wi-Fi.
+    func autoSyncIndex() {
         refreshIndexStatus()
-        guard commonEnabled, indexEnabled, indexAuto, indexStatus?.running == false else { return }
-        let last = indexStatus?.lastSync.map { Date(timeIntervalSince1970: TimeInterval($0)) } ?? .distantPast
-        if Date().timeIntervalSince(last) > 6 * 3600 { startIndexSync() }
+        guard indexStatus?.running != true, NetworkKind.shared.known, !NetworkKind.shared.cellular, NetworkKind.shared.online else { return }
+        var due: [String] = []
+        if commonEnabled, indexEnabled, indexAuto { due = core.indexDue(libraryIds: indexLibraryIDs, maxAgeSecs: 6 * 3600) }
+        if searchCatalog { due += core.indexDue(libraryIds: searchedLibraryIDs + searchedShowIDs, maxAgeSecs: 24 * 3600).filter { !due.contains($0) } }
+        // Un serveur éteint reste « à relire » : pas plus d'un essai par quart d'heure pour les mêmes.
+        if let t = lastAutoSync, Date().timeIntervalSince(t) < 900, due == lastDue { return }
+        guard !due.isEmpty else { return }
+        lastAutoSync = Date()
+        lastDue = due
+        try? core.indexSync(libraryIds: due, keepIds: keptInIndex)
+        refreshIndexStatus()
     }
+    @ObservationIgnored private var lastDue: [String] = []
 
     // MARK: Lecture
 
@@ -201,10 +231,10 @@ final class AppModel {
         libraries = core.libraries()
         preferences = core.preferences()
         refreshLastfm()
-        if !libraries.isEmpty { autoSyncIndex() }
         if selectedLibraryID == nil || !libraries.contains(where: { $0.id == selectedLibraryID }) {
             selectedLibraryID = libraries.first?.id
         }
+        if hasSources { autoSyncIndex() }
     }
 
     /// Redécouvre les serveurs Plex (adresses, partages) et leurs bibliothèques.
@@ -225,6 +255,7 @@ final class AppModel {
     func selectLibrary(id: String) {
         selectedLibraryID = id
         UserDefaults.standard.set(id, forKey: "larsen.library")
+        autoSyncIndex()
     }
 
     func removeSource(_ source: SourceInfo) {

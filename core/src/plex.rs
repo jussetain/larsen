@@ -1000,6 +1000,49 @@ fn external_id(v: &Value, scheme: &str) -> Option<String> {
     arr(v, "Guid").iter().find_map(|g| s(g, "id").strip_prefix(&prefix).map(str::to_string)).filter(|x| !x.is_empty())
 }
 
+/// Épisode réduit à ce que garde l'index de la recherche.
+pub fn light_episode(v: &Value, src: &str, lib: &str) -> larsen_index::Episode {
+    larsen_index::Episode {
+        lib: lib.into(),
+        rk: s(v, "ratingKey"),
+        machine_id: src.into(),
+        title: s(v, "title"),
+        show: s(v, "grandparentTitle"),
+        show_rk: s(v, "grandparentRatingKey"),
+        season: n(v, "parentIndex"),
+        idx: n(v, "index"),
+        year: n(v, "year"),
+        duration: n(v, "duration"),
+        thumb: opt(v, "grandparentThumb").or_else(|| opt(v, "thumb")).unwrap_or_default(),
+        tmdb: external_id(v, "tmdb"),
+        imdb: external_id(v, "imdb"),
+        tvdb: external_id(v, "tvdb"),
+    }
+}
+
+/// L'inverse : de quoi ouvrir la fiche, qui relit le reste (vu, position, résumé) sur le serveur.
+pub fn episode_item(e: &larsen_index::Episode, owned: bool) -> VideoItem {
+    VideoItem {
+        uid: uid(&e.machine_id, &e.rk),
+        source_id: e.machine_id.clone(),
+        id: e.rk.clone(),
+        kind: VideoKind::Episode,
+        title: e.title.clone(),
+        year: e.year.max(0) as u32,
+        poster: art(&e.machine_id, (!e.thumb.is_empty()).then(|| e.thumb.clone())),
+        duration_ms: e.duration.max(0) as u64,
+        tmdb: e.tmdb.clone(),
+        imdb: e.imdb.clone(),
+        tvdb: e.tvdb.clone(),
+        show_id: (!e.show_rk.is_empty()).then(|| e.show_rk.clone()),
+        show_title: e.show.clone(),
+        season: e.season.max(0) as u32,
+        episode: e.idx.max(0) as u32,
+        owned,
+        ..Default::default()
+    }
+}
+
 /// Film, série, saison ou épisode Plex (une copie). `owned` : serveur à soi.
 pub fn video_item(v: &Value, src: &str, owned: bool) -> Option<VideoItem> {
     let kind = match v["type"].as_str()? {
