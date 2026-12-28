@@ -492,25 +492,20 @@ pub fn page(items: &[Value], offset: usize, limit: usize) -> Value {
     json!({ "total": items.len(), "items": slice })
 }
 
-/// Recherche dans un catalogue déjà chargé : tous les mots de la requête dans le titre (ou le
-/// titre original), les titres qui commencent par la requête d'abord.
+/// Recherche dans un catalogue déjà chargé, selon la règle commune (matching.rs) : chaque mot
+/// saisi doit répondre dans le titre ou le titre d'origine (faute de frappe tolérée), les
+/// meilleurs d'abord.
 pub fn search(items: &[Value], q: &str, limit: usize) -> Vec<Value> {
-    let q = norm(q);
-    if q.is_empty() {
+    if norm(q).is_empty() {
         return Vec::new();
     }
-    let words: Vec<&str> = q.split(' ').collect();
-    let mut hits: Vec<(bool, usize, &Value)> = items
+    let q = crate::matching::Query::new(q);
+    let mut hits: Vec<(u32, usize, &Value)> = items
         .iter()
         .enumerate()
-        .filter_map(|(i, it)| {
-            let t = norm(it["title"].as_str().unwrap_or(""));
-            let o = norm(it["originalTitle"].as_str().unwrap_or(""));
-            let all = |s: &str| words.iter().all(|w| s.contains(w));
-            (all(&t) || (!o.is_empty() && all(&o))).then(|| (!t.starts_with(&q), i, it))
-        })
+        .filter_map(|(i, it)| q.score(&[it["title"].as_str().unwrap_or(""), it["originalTitle"].as_str().unwrap_or("")]).map(|s| (s, i, it)))
         .collect();
-    hits.sort_by_key(|(late, i, _)| (*late, *i));
+    hits.sort_by_key(|(s, i, _)| (*s, *i));
     hits.into_iter().take(limit).map(|(_, _, it)| it.clone()).collect()
 }
 
@@ -726,5 +721,8 @@ mod tests {
         assert_eq!(search(&list, "northern", 10).len(), 1);
         assert_eq!(search(&list, "nuit 77", 10).len(), 1);
         assert!(search(&list, "  ", 10).is_empty());
+        // Faute de frappe tolérée dès cinq lettres ; un mot sans rapport ne donne rien.
+        assert_eq!(search(&list, "frequance", 10).len(), 1);
+        assert!(search(&list, "nuit 78", 10).is_empty());
     }
 }

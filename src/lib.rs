@@ -27,8 +27,11 @@ mod stream;
 mod link;
 mod open;
 mod subsonic;
+mod matching;
+mod rules;
 mod secrets;
 mod system;
+mod util;
 #[cfg(desktop)]
 mod update;
 #[cfg(mobile)]
@@ -110,6 +113,14 @@ struct Session {
     default_source: String,
     /// Le trousseau a refusé d'enregistrer les jetons : message à montrer.
     secrets_warning: Option<&'static str>,
+}
+
+/// Pertinence de résultats de recherche (règle commune, matching.rs) : pour chaque élément, ses
+/// champs (titre d'abord). Rend son score (0 = le meilleur) ou rien s'il ne répond pas à la saisie.
+#[tauri::command]
+fn match_scores(q: String, items: Vec<Vec<String>>) -> Vec<Option<u32>> {
+    let q = matching::Query::new(&q);
+    items.iter().map(|f| q.score(&f.iter().map(String::as_str).collect::<Vec<_>>())).collect()
 }
 
 #[tauri::command]
@@ -355,6 +366,7 @@ pub fn run() {
     builder
         .invoke_handler(tauri::generate_handler![
             get_session,
+            match_scores,
             login_start,
             login_poll,
             list_servers,

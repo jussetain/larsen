@@ -84,6 +84,8 @@ struct Live {
     chapters: Vec<PlayerChapter>,
     /// Titre lu depuis un serveur Plex : de quoi lui signaler la position.
     plex: Option<mix::PlexLive>,
+    /// Titre lu depuis gregoarr : de quoi lui envoyer la position.
+    greg: Option<mix::GregLive>,
     /// Pistes (audio, sous-titres) choisies avant de lancer, pas encore appliquées.
     picks: (Option<mix::TrackPick>, Option<mix::TrackPick>),
 }
@@ -475,6 +477,11 @@ async fn pump(handle: AppHandle, player: Arc<MpvIpc>, mut rx: UnboundedReceiver<
                             if let Some((machine, path)) = l.plex.as_mut().and_then(|p| p.tick(s)) {
                                 mix::report(&handle, machine, path);
                             }
+                            if let Some(g) = l.greg.as_mut() {
+                                if g.tick(s) {
+                                    mix::greg_report(&handle, g.clone(), s.position_ms, false);
+                                }
+                            }
                         }
                         Event::Tracks(t) => {
                             l.tracks = t.clone();
@@ -529,11 +536,18 @@ async fn finish(handle: &AppHandle, player: &MpvIpc, reason: &str, error: Option
     }
 }
 
-/// Lecture Plex qui s'arrête : sa dernière position part vers le serveur.
+/// Lecture qui s'arrête : sa dernière position part vers le serveur, ou « vu » à 90 % de la durée.
 fn plex_end(handle: &AppHandle, live: Option<Live>, eof: bool) {
     if let Some(l) = live {
+        let at = l.session.position_ms();
         if let Some(p) = l.plex {
-            mix::end(handle, p, l.session.position_ms(), eof, l.session.kind == "episode");
+            let seen = crate::rules::video_seen(at, p.duration_ms.max(0) as u64, eof);
+            mix::end(handle, p, at, seen, l.session.kind == "episode");
+        } else if let Some(g) = l.greg {
+            let seen = crate::rules::video_seen(at, g.duration_ms.max(0) as u64, eof);
+            if seen || at > 0 {
+                mix::greg_report(handle, g, at, seen);
+            }
         }
     }
 }
@@ -715,7 +729,8 @@ pub async fn video_play(args: PlayArgs, handle: AppHandle, app: State<'_, App>, 
     });
 
     let player = ensure_player(&handle, &app, &v, exe).await?;
-    *v.live.lock().unwrap() = Some(Live {
+    let greg = mix::GregLive::new(&source, if args.kind == "movie" { "movies" } else { "episodes" }, id, pb.media.duration_ms as i64);
+    let old = v.live.lock().unwrap().replace(Live {
         session: Session::new(&args.kind, id, start_ms),
         source,
         title: title.clone(),
@@ -724,8 +739,10 @@ pub async fn video_play(args: PlayArgs, handle: AppHandle, app: State<'_, App>, 
         tracks: Vec::new(),
         chapters: Vec::new(),
         plex: None,
+        greg: Some(greg),
         picks: (args.audio, args.sub),
     });
+    plex_end(&handle, old, false);
     start(&v, &player, Command::Load { url, title, start_ms, subs: subs_of(&pb) }).await?;
     Ok(info)
 }
@@ -747,6 +764,7 @@ async fn play_plex(handle: &AppHandle, app: &App, v: &Video, kind: &str, machine
         tracks: Vec::new(),
         chapters: Vec::new(),
         plex: Some(pre.live),
+        greg: None,
         picks,
     });
     plex_end(handle, old, false);

@@ -839,7 +839,7 @@
     if (window.OndeMulti?.merged()) {
       const pls = await plsP;
       const fin = (m) => finishSearch(q, limit, m, pls);
-      return fin(await OndeMulti.search(q, limit, (m) => onPartial?.(fin(m))));
+      return fin(await OndeMulti.search(q, limit, (m) => { fin(m).then((r) => onPartial?.(r)); }));
     }
     if (browsingSub()) {
       // Bibliothèque Subsonic parcourue : search3.
@@ -855,16 +855,30 @@
     const get = (type) => items(hubs.find((h) => h.type === type) || {});
     return finishSearch(q, limit, { artists: get('artist'), albums: get('album'), tracks: get('track') }, pls);
   }
-  function finishSearch(q, limit, found, pls) {
-    const s = norm(q);
-    const r = { q, pending: found.pending || 0, artists: remember(found.artists), albums: remember(found.albums), tracks: remember(found.tracks.filter((t) => !t.type || t.type === 'track')), playlists: remember(pls.filter((p) => norm(p.title).includes(s)).slice(0, limit)) };
-    const score = (t) => { const x = norm(t); return x === s ? 3 : x.startsWith(s) ? 2 : x.includes(s) ? 1 : 0; };
+  // Règle commune (Rust, matching.rs) : ne reste que ce qui répond à chaque mot saisi, les
+  // meilleurs d'abord. Si le calcul échoue, la réponse du serveur est gardée telle quelle.
+  async function relevant(q, list, fields) {
+    if (!list.length) return [];
+    const sc = await invoke('match_scores', { q, items: list.map((m) => fields(m).map((x) => String(x || ''))) }).catch(() => null);
+    if (!Array.isArray(sc) || sc.length !== list.length) return list.map((m) => ({ m, sc: 0 }));
+    return list.map((m, i) => ({ m, sc: sc[i], i })).filter((x) => x.sc != null).sort((a, b) => a.sc - b.sc || a.i - b.i);
+  }
+  async function finishSearch(q, limit, found, pls) {
+    const [artists, albums, tracks, playlists] = await Promise.all([
+      relevant(q, found.artists || [], (m) => [m.title]),
+      relevant(q, found.albums || [], (m) => [m.title, m.parentTitle]),
+      relevant(q, (found.tracks || []).filter((t) => !t.type || t.type === 'track'), (m) => [m.title, trackArtist(m), m.parentTitle]),
+      relevant(q, pls, (m) => [m.title]),
+    ]);
+    const keep = (l) => remember(l.map((x) => x.m));
+    const r = { q, pending: found.pending || 0, artists: keep(artists), albums: keep(albums), tracks: keep(tracks), playlists: keep(playlists.slice(0, limit)) };
+    // Meilleur résultat : le meilleur score ; à égalité, artiste, album, titre, playlist.
     const cands = [
-      ...r.artists.slice(0, 3).map((m) => ({ kind: 'artist', m, sc: score(m.title) + 0.3 })),
-      ...r.albums.slice(0, 3).map((m) => ({ kind: 'album', m, sc: score(m.title) + 0.2 })),
-      ...r.tracks.slice(0, 3).map((m) => ({ kind: 'track', m, sc: score(m.title) + 0.1 })),
-      ...r.playlists.slice(0, 2).map((m) => ({ kind: 'playlist', m, sc: score(m.title) })),
-    ].sort((x, y) => y.sc - x.sc);
+      ...artists.slice(0, 3).map((x) => ({ kind: 'artist', m: x.m, sc: x.sc })),
+      ...albums.slice(0, 3).map((x) => ({ kind: 'album', m: x.m, sc: x.sc + 0.1 })),
+      ...tracks.slice(0, 3).map((x) => ({ kind: 'track', m: x.m, sc: x.sc + 0.2 })),
+      ...playlists.slice(0, 2).map((x) => ({ kind: 'playlist', m: x.m, sc: x.sc + 0.3 })),
+    ].sort((x, y) => x.sc - y.sc);
     r.best = cands[0] || null;
     return r;
   }

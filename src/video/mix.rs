@@ -59,6 +59,55 @@ pub(super) struct PlexLive {
     paused: bool,
 }
 
+/// Lecture d'un titre gregoarr : de quoi lui envoyer la position (toutes les dix secondes, à la
+/// pause et à l'arrêt) et « vu » à 90 %.
+#[derive(Clone)]
+pub(super) struct GregLive {
+    pub source: String,
+    /// "movies" ou "episodes".
+    pub list: &'static str,
+    pub id: i64,
+    pub duration_ms: i64,
+    last: Option<Instant>,
+    paused: bool,
+}
+
+impl GregLive {
+    pub(super) fn new(source: &str, list: &'static str, id: i64, duration_ms: i64) -> Self {
+        Self { source: source.to_string(), list, id, duration_ms, last: None, paused: false }
+    }
+    /// Position à envoyer maintenant ? Même rythme que pour Plex.
+    pub(super) fn tick(&mut self, s: &PlayerState) -> bool {
+        let due = self.last.is_none_or(|t| t.elapsed() >= TIMELINE_EVERY) || self.paused != s.paused;
+        if !due || s.position_ms == 0 {
+            return false;
+        }
+        self.last = Some(Instant::now());
+        self.paused = s.paused;
+        true
+    }
+}
+
+/// Envoie à gregoarr la position d'une lecture, ou « vu », sans attendre la réponse.
+pub(super) fn greg_report(handle: &AppHandle, g: GregLive, position_ms: u64, seen: bool) {
+    let handle = handle.clone();
+    tauri::async_runtime::spawn(async move {
+        let app = handle.state::<App>();
+        let v = handle.state::<Video>();
+        if !has_feature(&v, &g.source, "state") {
+            return;
+        }
+        if let Ok(c) = client_of(&app, &v, &g.source).await {
+            let body = if seen { json!({ "watched": true }) } else { json!({ "positionMs": position_ms }) };
+            let _ = c.put_state(g.list, g.id, &body).await;
+        }
+        if seen {
+            // Titre vu : le catalogue est relu à la prochaine demande.
+            expire(&v).await;
+        }
+    });
+}
+
 /// Ce que `video_play` charge dans mpv pour un titre Plex.
 pub(super) struct Prepared {
     pub url: String,
@@ -506,7 +555,24 @@ pub(super) fn report(handle: &AppHandle, machine: String, path: String) {
     });
 }
 
-/// Fin d'une lecture Plex : dernière position (« stopped »), et « vu » si le film est allé au bout.
+/// Autres copies Plex d'un film du catalogue (même titre sur un autre serveur) : (machine, clé).
+fn plex_copies(c: &Catalog, r: &str) -> Vec<(String, i64)> {
+    let Some(it) = c.movies.iter().find(|x| has_ref(x, r)) else { return Vec::new() };
+    it["alts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|x| x["ref"].as_str())
+        .filter(|x| *x != r)
+        .filter_map(|x| match Ref::parse(x) {
+            Some(Ref::Plex { machine, rk }) => Some((machine, rk)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Fin d'une lecture Plex : dernière position (« stopped »), et « vu » à 90 % de la durée
+/// (`eof` : le titre est vu). L'état est recopié sur les autres copies du titre.
 pub(super) fn end(handle: &AppHandle, live: PlexLive, position_ms: u64, eof: bool, episode: bool) {
     let handle = handle.clone();
     tauri::async_runtime::spawn(async move {
@@ -535,6 +601,12 @@ pub(super) fn end(handle: &AppHandle, live: PlexLive, position_ms: u64, eof: boo
             expire(&v).await;
         } else if eof || position_ms > 0 {
             let r = pvideo::make_ref(&live.machine, live.rk);
+            // Le même film sur d'autres serveurs Plex : même position, ou vu, partout.
+            let others = v.catalog.lock().await.as_ref().map(|c| plex_copies(c, &r)).unwrap_or_default();
+            for (machine, rk) in others {
+                let path = if eof { pvideo::watched_path(rk, true) } else { pvideo::timeline_path(rk, "stopped", position_ms, live.duration_ms) };
+                let _ = multi::send_on(&app, &machine, Method::GET, &path).await;
+            }
             // Le même film existe sur gregoarr : la reprise y est recopiée, pour qu'elle soit la même partout.
             let copy = v.catalog.lock().await.as_ref().and_then(|c| greg_copy(c, &r));
             if let Some((source, id)) = copy.filter(|(s, _)| has_feature(&v, s, "state")) {
