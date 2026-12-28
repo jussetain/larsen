@@ -543,15 +543,15 @@ fn plex_end(handle: &AppHandle, live: Option<Live>, eof: bool) {
     if let Some(l) = live {
         let at = l.session.position_ms();
         if let Some(p) = l.plex {
-            let seen = crate::rules::video_seen(at, p.duration_ms.max(0) as u64, eof);
+            let seen = eof || crate::rules::playback_done(at, p.duration_ms.max(0) as u64);
             mix::end(handle, p, at, seen, l.session.kind == "episode");
         } else if let Some(g) = l.greg {
-            let seen = crate::rules::video_seen(at, g.duration_ms.max(0) as u64, eof);
+            let seen = eof || crate::rules::playback_done(at, g.duration_ms.max(0) as u64);
             if seen || at > 0 {
                 mix::greg_report(handle, g, at, seen, "stopped");
             }
         } else if let Some((kind, r, duration)) = l.local {
-            let seen = crate::rules::video_seen(at, duration.max(0) as u64, eof);
+            let seen = eof || crate::rules::playback_done(at, duration.max(0) as u64);
             if seen || at > 0 {
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
                 push_state(handle, json!({ "kind": kind, "ref": r, "positionMs": at, "seen": seen, "at": crate::rules::iso_utc(now) }));

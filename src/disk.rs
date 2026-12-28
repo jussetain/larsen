@@ -53,7 +53,7 @@ fn now() -> u64 {
 
 /// Nom de fichier d'un élément : empreinte, sans rien de lisible.
 pub fn name(server: &str, key: &str, variant: &str) -> String {
-    format!("{:x}", md5::compute(format!("larsen\u{0}{server}\u{0}{key}\u{0}{variant}")))
+    crate::rules::file_key(server, key, variant)
 }
 
 impl Store {

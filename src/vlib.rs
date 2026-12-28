@@ -91,8 +91,8 @@ fn kind_of(it: &Value) -> &str {
 /// local, manuel, distant, relais ; à égalité, une copie disponible d'abord.
 fn rank(it: &Value) -> (usize, bool) {
     let src = &it["src"];
-    let copy = crate::rules::Copy { owned: src["home"].as_bool() == Some(true) || src["owned"].as_bool() == Some(true), kind: src["conn"].as_str().unwrap_or(""), latency_ms: src["latencyMs"].as_u64().unwrap_or(0) };
-    (crate::rules::copy_rank(&copy), it["available"].as_bool() != Some(true))
+    let owned = src["home"].as_bool() == Some(true) || src["owned"].as_bool() == Some(true);
+    (usize::from(crate::rules::server_rank(owned, src["conn"].as_str().unwrap_or(""))), it["available"].as_bool() != Some(true))
 }
 
 /// L'état le plus récent parmi les copies : `updatedAt` le plus grand, sinon la position la

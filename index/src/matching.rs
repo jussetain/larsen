@@ -2,8 +2,17 @@
 //! ou « beinG » pour « Ben »). On ne garde que ce qui répond vraiment à chaque mot saisi, et on
 //! classe les meilleures correspondances en premier.
 
-use crate::util;
+use crate::norm;
 use serde_json::Value;
+
+/// Champ d'une réponse de serveur (chaîne ou nombre), vide si absent.
+fn field(v: &Value, k: &str) -> String {
+    match &v[k] {
+        Value::String(x) => x.clone(),
+        Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    }
+}
 
 /// Mots de liaison : facultatifs s'il reste au moins un autre mot (« the beatles » → « Beatles »).
 const LINKS: &[&str] = &["the", "a", "an", "of", "and", "le", "la", "les", "l", "un", "une", "de", "du", "des", "d", "et", "feat", "ft"];
@@ -16,7 +25,7 @@ struct Word {
 
 fn words(x: &str) -> Vec<Word> {
     let mut flat = String::with_capacity(x.len());
-    for c in util::norm(x).chars() {
+    for c in norm(x).chars() {
         match c {
             'œ' => flat.push_str("oe"),
             'æ' => flat.push_str("ae"),
@@ -145,7 +154,7 @@ impl Query {
 pub fn pick<T>(q: Option<&Query>, list: &[&Value], keys: &[&str], make: impl Fn(&Value) -> T) -> Vec<T> {
     let mut out: Vec<(u32, T)> = Vec::new();
     for m in list {
-        let fields: Vec<String> = keys.iter().map(|k| util::s(m, k)).collect();
+        let fields: Vec<String> = keys.iter().map(|k| field(m, k)).collect();
         let fields: Vec<&str> = fields.iter().map(String::as_str).collect();
         if let Some(score) = q.map_or(Some(0), |q| q.score(&fields)) {
             out.push((score, make(m)));

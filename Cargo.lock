@@ -2424,6 +2424,7 @@ dependencies = [
 name = "larsen-index"
 version = "0.4.1"
 dependencies = [
+ "md5",
  "rusqlite",
  "serde_json",
  "unicode-normalization",

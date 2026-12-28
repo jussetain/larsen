@@ -23,8 +23,6 @@ const PRELOAD_CAP: u64 = 1024 * 1024 * 1024;
 /// Hors ligne : 20 Go par défaut.
 const OFFLINE_CAP: u64 = 20 * 1024 * 1024 * 1024;
 const GB: u64 = 1024 * 1024 * 1024;
-/// Marge gardée libre sur le disque : un téléchargement ne le remplit jamais jusqu'au bout.
-const DISK_MARGIN: u64 = 500 * 1024 * 1024;
 
 /// Échec d'un téléchargement. `Space` : plafond atteint ou disque plein ; la file se met en
 /// pause avec ce message, rien n'est effacé.
@@ -45,13 +43,11 @@ impl From<&str> for Fail {
 
 /// Place pour `need` octets ? Sinon le message de pause : plafond du hors ligne, puis disque.
 fn space_check(need: u64, room: u64, free: Option<u64>) -> Result<(), String> {
-    if need > room {
-        return Err("Plafond du hors ligne atteint. Augmentez le plafond ou supprimez des téléchargements, puis reprenez.".into());
-    }
-    if free.is_some_and(|f| need.saturating_add(DISK_MARGIN) > f) {
-        return Err("Disque presque plein. Libérez de l'espace, puis reprenez les téléchargements.".into());
-    }
-    Ok(())
+    use crate::rules::Full;
+    crate::rules::space_check(need, room, free).map_err(|full| match full {
+        Full::Cap => "Plafond du hors ligne atteint. Augmentez le plafond ou supprimez des téléchargements, puis reprenez.".into(),
+        Full::Disk => "Disque presque plein. Libérez de l'espace, puis reprenez les téléchargements.".into(),
+    })
 }
 
 pub struct Media {

@@ -357,7 +357,7 @@ pub fn play(md: &Value, s: &ServerInfo) -> Option<Play> {
 
 /// Clé de l'épisode (saison, numéro) parmi les épisodes d'une série (`allLeaves`).
 pub fn episode_key(leaves: &[Value], season: i64, number: i64) -> Option<i64> {
-    leaves.iter().find(|m| m["parentIndex"].as_i64() == Some(season) && m["index"].as_i64() == Some(number)).map(|m| num(&m["ratingKey"])).filter(|k| *k > 0)
+    larsen_index::rules::episode_key(leaves, season, number)
 }
 
 /// Adresse du flux converti par le serveur (HLS), plafonné en débit et en définition. Comme

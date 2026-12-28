@@ -31,16 +31,16 @@ mod link;
 mod open;
 mod subsonic;
 #[allow(dead_code)] // repris tel quel de core/ : tout n'est pas encore appelé ici
-mod matching;
 #[allow(dead_code)] // règles communes : certaines sont encore appliquées par la page
-mod rules;
 mod secrets;
 mod sendlog;
 #[cfg(test)]
 mod fakeplex;
 mod system;
 #[allow(dead_code)]
-mod util;
+// Règles communes avec l'app iOS (recherche, vu à 90 %, choix de la copie, hors ligne…) : source
+// unique dans la crate larsen-index, sans copie ici.
+use larsen_index::{matching, rules};
 #[cfg(desktop)]
 mod update;
 #[cfg(mobile)]
