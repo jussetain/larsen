@@ -4,12 +4,14 @@
    clair ou sombre. Le choix vit dans les préférences (logoPalette, logoTrait, logoMode) ; « Système »
    suit le thème clair ou sombre du système.
 
-   La page montre le logo par la variable CSS --logo (image de fond de .logo-mark). Chaque variante
+   Dans l'interface, le ruban est posé sans fond (symbole) : variable CSS --logo, image de fond de
+   .logo-mark, toujours en « sombre » puisque l'interface est sombre. L'icône complète, avec son fond
+   (--logo-icon), sert à l'aperçu des réglages, à la fenêtre et à la zone de notification. Chaque variante
    est une image à part (adresse « blob: ») : les identifiants internes des SVG ne se mélangent pas.
    Sur ordinateur, l'icône de la fenêtre et de la zone de notification suit le même choix
    (commande desktop_set_icon).
 
-   API : OndeLogo.palettes, .traits, .modes, .current(), .url(palette, trait, apparence) */
+   API : OndeLogo.palettes, .traits, .modes, .current(), .url(palette, trait, apparence), .mark(palette, trait) */
 (() => {
   const L = window.LarsenLogo, PR = window.OndePrefs;
   if (!L || !PR) return;
@@ -22,6 +24,12 @@
   const url = (p, t, a) => {
     const k = `${p}-${t}-${a}`;
     if (!urls.has(k)) urls.set(k, URL.createObjectURL(new Blob([L.svg(p, t, a)], { type: 'image/svg+xml' })));
+    return urls.get(k);
+  };
+  // Le ruban seul, sans fond, pour l'interface.
+  const mark = (p, t) => {
+    const k = `${p}-${t}-nu`;
+    if (!urls.has(k)) urls.set(k, URL.createObjectURL(new Blob([L.symbole(p, t, 'sombre')], { type: 'image/svg+xml' })));
     return urls.get(k);
   };
   function current() {
@@ -60,12 +68,13 @@
 
   function apply() {
     const cur = current();
-    document.documentElement.style.setProperty('--logo', `url("${url(cur.palette, cur.trait, cur.look)}")`);
+    document.documentElement.style.setProperty('--logo', `url("${mark(cur.palette, cur.trait)}")`);
+    document.documentElement.style.setProperty('--logo-icon', `url("${url(cur.palette, cur.trait, cur.look)}")`);
     icon(cur);
   }
   PR.on((patch) => { if ('logoPalette' in patch || 'logoTrait' in patch || 'logoMode' in patch) apply(); });
   light?.addEventListener?.('change', apply);
   apply();
 
-  window.OndeLogo = { palettes, traits, modes, current, url };
+  window.OndeLogo = { palettes, traits, modes, current, url, mark };
 })();

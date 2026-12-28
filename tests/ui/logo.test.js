@@ -26,6 +26,10 @@ test('la page reçoit le dessin sans rien ajouter d’autre à l’espace global
     const s = L.svg(p, t, m);
     assert.match(s, /^<svg [^>]*viewBox="0 0 1024 1024"/, `${p}-${t}-${m}`);
     assert.ok(s.includes(`fill="${m === 'clair' ? L.PX[p].bc : L.PX[p].bs}"`), `fond ${p}-${t}-${m}`);
+    // Le ruban de l'interface : même cadre, aucun fond.
+    const n = L.symbole(p, t, m);
+    assert.match(n, /^<svg [^>]*viewBox="0 0 1024 1024"/, `symbole ${p}-${t}-${m}`);
+    assert.ok(!n.includes(`fill="${L.PX[p].bs}"`) && !n.includes(`fill="${L.PX[p].bc}"`), `symbole sans fond ${p}-${t}-${m}`);
   }
 });
 

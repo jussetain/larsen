@@ -176,7 +176,7 @@ html:not(.ios) body.mini .pb-cover { border-radius: 10px; }
 @media (min-width: 1101px) {
   html:not(.ios) body:not(.mini) { --rail: 224px; }
   html:not(.ios) body:not(.mini) .rail { align-items: stretch; gap: 2px; padding: 0 12px 18px; overflow: hidden auto; scrollbar-width: none; }
-  html:not(.ios) body:not(.mini) .rail-logo { place-items: center start; padding-left: 12px; margin-bottom: 4px; flex: none; }
+  html:not(.ios) body:not(.mini) .rail-logo { place-items: center start; padding-left: 8px; margin-bottom: 4px; flex: none; } /* 8 px : le ruban a 4 px de bord fondu, sa partie visible tombe sur le bord gauche des icônes */
   html:not(.ios) body:not(.mini) .nav-item { width: auto; height: 40px; flex: none; display: flex; align-items: center; justify-content: flex-start; gap: 12px; padding: 0 12px; border-radius: 10px; font-size: 15px; font-weight: 600; }
   html:not(.ios) body:not(.mini) .nav-item svg { flex: none; }
   html:not(.ios) body:not(.mini) .nav-item.active::before { left: -12px; }

@@ -275,7 +275,7 @@
     $$('[data-out]', root).forEach((o) => { const c = C[o.dataset.out]; if (c) o.textContent = c.fmt ? c.fmt(c.get()) : c.get(); });
     $$('[data-row]', root).forEach((r) => { const c = C[r.dataset.row]; r.classList.toggle('dis', !!c?.dis?.()); });
     $$('[data-live]', root).forEach(live);
-    if (LG) { const cur = LG.current(); $$('.logo-picks [data-pal]', root).forEach((m) => { m.style.setProperty('--logo', `url("${LG.url(m.dataset.pal, cur.trait, cur.look)}")`); }); }
+    if (LG) { const cur = LG.current(); $$('.logo-picks [data-pal]', root).forEach((m) => { m.style.setProperty('--logo-icon', `url("${LG.url(m.dataset.pal, cur.trait, cur.look)}")`); }); }
     const fixed = PR.get('accentMode') === 'fixed', col = PR.get('accentColor').toLowerCase();
     $$('.swatch[data-c]', root).forEach((s) => { const on = fixed && s.dataset.c === col; s.classList.toggle('on', on); s.setAttribute('aria-pressed', String(on)); });
   }
