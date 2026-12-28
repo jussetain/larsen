@@ -1080,7 +1080,7 @@ impl Inner {
             let c = self.cfg.lock().unwrap();
             c.plex_servers.iter().find(|s| s.machine_id == machine).cloned()
         }
-        .ok_or("Serveur Plex inconnu : actualise les bibliothèques.")?;
+        .ok_or("Serveur Plex inconnu : actualisez les bibliothèques.")?;
         let token = self.secrets.get(&key_plex_server(machine)).ok_or("Jeton du serveur introuvable : reconnectez-vous à Plex.")?;
         Ok(plex::Conn { machine_id: srv.machine_id, uri: srv.uri, token })
     }
@@ -1254,7 +1254,7 @@ impl Inner {
             Lib::Plex { source, section } => {
                 // (id, titre, tri, champ qui doit être non nul)
                 let specs: [(&str, &str, &str, Option<&str>); 5] = [
-                    ("recent-added", "Ajoutés récemment", "addedAt:desc", None),
+                    ("recent-added", "Ajouts récents", "addedAt:desc", None),
                     ("recent-played", "Écoutés récemment", "lastViewedAt:desc", Some("lastViewedAt")),
                     ("most-played", "Les plus écoutés", "viewCount:desc", Some("viewCount")),
                     ("top-rated", "Les mieux notés", "userRating:desc", Some("userRating")),
@@ -1277,7 +1277,7 @@ impl Inner {
             }
             Lib::Subsonic { source } => {
                 let specs = [
-                    ("recent-added", "Ajoutés récemment", "newest"),
+                    ("recent-added", "Ajouts récents", "newest"),
                     ("recent-played", "Écoutés récemment", "recent"),
                     ("most-played", "Les plus écoutés", "frequent"),
                     ("liked", "Albums aimés", "starred"),

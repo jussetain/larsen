@@ -21,7 +21,7 @@ struct VideoGridView: View {
 
     var body: some View {
         ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 104, maximum: 170), spacing: 14, alignment: .top)], spacing: 20) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 104, maximum: 170), spacing: 12, alignment: .top)], spacing: 24) {
                 ForEach(shown, id: \.item.uid) { e in
                     NavigationLink(value: e) { PosterCard(entry: e) }
                         .buttonStyle(AuraPressStyle())
@@ -36,23 +36,17 @@ struct VideoGridView: View {
         .auraScreen()
         .overlay {
             if !catalog.hasVideo {
-                ContentUnavailableView(
+                AuraEmptyView(
                     kind == .movie ? "Aucun film" : "Aucune série",
                     systemImage: kind == .movie ? "film" : "tv",
-                    description: Text("Aucune bibliothèque de \(kind == .movie ? "films" : "séries") sur vos serveurs Plex ni sur ceux de vos amis.")
-                )
+                    message: "Aucune bibliothèque de \(kind == .movie ? "films" : "séries") sur vos serveurs Plex ni sur ceux de vos amis."
+                ) { await catalog.load(force: true) }
             } else if all.isEmpty && catalog.loading {
-                ProgressView()
+                AuraSkeleton(shape: .posters, count: 12).page()
             } else if all.isEmpty, let e = catalog.errorText {
-                ContentUnavailableView {
-                    Label("Connexion impossible", systemImage: "wifi.exclamationmark")
-                } description: {
-                    Text(e)
-                } actions: {
-                    Button("Réessayer") { Task { await catalog.load(force: true) } }
-                }
+                AuraErrorView("Connexion impossible", e) { await catalog.load(force: true) }
             } else if !all.isEmpty && shown.isEmpty {
-                ContentUnavailableView.search(text: filter)
+                AuraEmptyView("Aucun résultat", systemImage: "magnifyingglass", message: "Rien ne correspond à « \(filter) ».")
             }
         }
         .searchable(text: $filter, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Filtrer les \(title.lowercased())")
@@ -79,18 +73,17 @@ struct PosterCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ArtworkView(key: entry.item.poster, size: 600, cornerRadius: 10, placeholder: entry.item.kind == .movie ? "film" : "tv", aspect: 2 / 3)
-                .overlay(alignment: .bottom) { ProgressBar(entry: entry).padding(6) }
+            ArtworkView(key: entry.item.poster, size: 600, cornerRadius: AuraRadius.art, placeholder: entry.item.kind == .movie ? "film" : "tv", aspect: 2 / 3)
+                .overlay(alignment: .bottom) { ProgressBar(entry: entry).padding(8) }
                 .overlay(alignment: .topTrailing) {
                     if entry.watched {
                         Image(systemName: "checkmark.circle.fill")
                             .symbolRenderingMode(.palette)
                             .foregroundStyle(.white, .black.opacity(0.55))
-                            .padding(6)
+                            .padding(8)
                             .accessibilityLabel("Vu")
                     }
                 }
-                .auraCardShadow()
                 .padding(.bottom, 8)
             Text(entry.item.title)
                 .font(.aura(.subheadline, .bold))
@@ -100,7 +93,7 @@ struct PosterCard: View {
                 .font(.aura(.footnote, .semibold))
                 .foregroundStyle(Color.auraMuted)
                 .lineLimit(1)
-                .padding(.top, 2)
+                .padding(.top, 4)
         }
         .accessibilityElement(children: .combine)
     }
@@ -113,9 +106,9 @@ private struct ProgressBar: View {
         let d = entry.item.durationMs
         if entry.resumeMs > 0, d > 0, !entry.watched {
             GeometryReader { g in
-                Capsule().fill(.black.opacity(0.5))
+                Capsule().fill(.black.opacity(0.65))
                     .overlay(alignment: .leading) {
-                        Capsule().fill(.white).frame(width: g.size.width * min(1, Double(entry.resumeMs) / Double(d)))
+                        Capsule().fill(Color(hex: 0xf0b23c)).frame(width: g.size.width * min(1, Double(entry.resumeMs) / Double(d)))
                     }
             }
             .frame(height: 4)
@@ -130,13 +123,13 @@ struct PosterShelf: View {
     let entries: [VideoEntry]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             Text(title)
                 .auraTitle()
                 .padding(.horizontal)
                 .accessibilityAddTraits(.isHeader)
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 14) {
+                LazyHStack(alignment: .top, spacing: 12) {
                     ForEach(entries, id: \.item.uid) { e in
                         NavigationLink(value: e) { PosterCard(entry: e).frame(width: 120) }
                             .buttonStyle(AuraPressStyle())
@@ -160,7 +153,7 @@ struct VideoHomeShelves: View {
         Group {
             if !catalog.resume.isEmpty { PosterShelf(title: "Reprendre", entries: catalog.resume) }
             if !catalog.ongoing.isEmpty { PosterShelf(title: "Séries en cours", entries: catalog.ongoing) }
-            if !catalog.recent.isEmpty { PosterShelf(title: "Ajoutés récemment", entries: catalog.recent) }
+            if !catalog.recent.isEmpty { PosterShelf(title: "Ajouts récents", entries: catalog.recent) }
         }
     }
 }
@@ -235,7 +228,7 @@ struct VideoDetailView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 24) {
                 header
                 if !v.summary.isEmpty {
                     Text(v.summary)
@@ -309,7 +302,7 @@ struct VideoDetailView: View {
                     Label("Lire", systemImage: "play.fill")
                 }
             }
-            .buttonStyle(AuraPrimaryButtonStyle(palette: .rest))
+            .buttonStyle(AuraPrimaryButtonStyle())
             .disabled(starting)
             if entry.resumeMs > 0 {
                 Button {
@@ -318,7 +311,7 @@ struct VideoDetailView: View {
                     Image(systemName: "arrow.counterclockwise")
                 }
                 .buttonStyle(AuraSecondaryButtonStyle())
-                .accessibilityLabel("Lire depuis le début")
+                .accessibilityLabel("Depuis le début")
             }
             Button {
                 Task {
@@ -337,7 +330,7 @@ struct VideoDetailView: View {
 
     @ViewBuilder private var childrenList: some View {
         if loadingChildren && children.isEmpty {
-            ProgressView().frame(maxWidth: .infinity)
+            AuraSkeleton(shape: v.kind == .show ? .posters : .rows, count: 3).padding(.horizontal)
         } else if v.kind == .show {
             PosterShelf(title: "Saisons", entries: children)
         } else {
@@ -348,7 +341,7 @@ struct VideoDetailView: View {
                     .accessibilityAddTraits(.isHeader)
                 ForEach(children, id: \.item.uid) { e in
                     NavigationLink(value: e) { EpisodeRow(entry: e) }
-                        .buttonStyle(AuraPressStyle(scale: 0.98))
+                        .buttonStyle(AuraPressStyle())
                         .contextMenu { WatchedMenu(entry: e) }
                 }
             }
@@ -403,12 +396,11 @@ private struct VideoHeader<Actions: View>: View {
 
     var body: some View {
         let v = entry.item
-        VStack(alignment: .leading, spacing: 20) {
+        VStack(alignment: .leading, spacing: 24) {
             HStack(alignment: .bottom, spacing: space.isWide ? 24 : 16) {
-                ArtworkView(key: v.poster, size: 600, cornerRadius: 12, placeholder: v.kind == .movie ? "film" : "tv", aspect: 2 / 3)
+                ArtworkView(key: v.poster, size: 600, cornerRadius: AuraRadius.art, placeholder: v.kind == .movie ? "film" : "tv", aspect: 2 / 3)
                     .frame(width: posterWidth)
-                    .auraCardShadow()
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 8) {
                     Text(v.title)
                         .font(.aura(space.isWide ? .largeTitle : .title2, .heavy))
                         .foregroundStyle(Color.auraText)
@@ -428,7 +420,7 @@ private struct VideoHeader<Actions: View>: View {
                     if space.isWide {
                         actions
                             .frame(maxWidth: 460)
-                            .padding(.top, 10)
+                            .padding(.top, 8)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -450,10 +442,10 @@ private struct EpisodeRow: View {
     var body: some View {
         let v = entry.item
         HStack(spacing: 12) {
-            ArtworkView(key: v.backdrop ?? v.poster, size: 400, cornerRadius: 8, placeholder: "tv", aspect: 16 / 9)
+            ArtworkView(key: v.backdrop ?? v.poster, size: 400, cornerRadius: AuraRadius.art, placeholder: "tv", aspect: 16 / 9)
                 .frame(width: 120)
                 .overlay(alignment: .bottom) { ProgressBar(entry: entry).padding(4) }
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text("\(v.episode). \(v.title)")
                     .font(.aura(.subheadline, .bold))
                     .foregroundStyle(Color.auraText)
@@ -470,7 +462,7 @@ private struct EpisodeRow: View {
             }
         }
         .padding(.horizontal)
-        .padding(.vertical, 6)
+        .padding(.vertical, 8)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
@@ -501,7 +493,7 @@ struct VersionSheet: View {
                 if let version {
                     form(version)
                 } else {
-                    ContentUnavailableView("Aucune version", systemImage: "film", description: Text("Aucune version lisible sur les serveurs joignables."))
+                    AuraEmptyView("Aucune version", systemImage: "film", message: "Aucune version lisible sur les serveurs joignables.")
                 }
             }
             .navigationTitle("Version")
@@ -525,29 +517,33 @@ struct VersionSheet: View {
 
     private func form(_ version: VideoVersion) -> some View {
         Form {
-            Section("Copie") {
+            Section {
                 Picker("Copie", selection: $index) {
                     ForEach(Array(versions.enumerated()), id: \.offset) { i, v in
                         VStack(alignment: .leading) {
                             Text(v.label.isEmpty ? "Fichier \(v.mediaIndex + 1)" : v.label)
-                            Text(v.serverName).font(.footnote).foregroundStyle(.secondary)
+                            Text(v.serverName).font(.aura(.footnote)).foregroundStyle(Color.auraMuted)
                         }
                         .tag(i)
                     }
                 }
                 .pickerStyle(.inline)
                 .labelsHidden()
+            } header: {
+                Text("Copie").auraNote()
             }
             if !version.audio.isEmpty {
-                Section("Audio") {
+                Section {
                     Picker("Audio", selection: Binding(get: { audio ?? (version.audio.first { $0.selected } ?? version.audio.first)?.id ?? 0 }, set: { audio = $0 })) {
                         ForEach(version.audio, id: \.id) { a in Text(a.label).tag(a.id) }
                     }
                     .pickerStyle(.inline)
                     .labelsHidden()
+                } header: {
+                    Text("Audio").auraNote()
                 }
             }
-            Section("Sous-titres") {
+            Section {
                 Picker("Sous-titres", selection: Binding(get: { subtitle >= 0 ? subtitle : (version.subtitles.first { $0.selected }?.id ?? 0) }, set: { subtitle = $0 })) {
                     Text("Aucun").tag(Int64(0))
                     ForEach(version.subtitles, id: \.id) { s in
@@ -556,6 +552,8 @@ struct VersionSheet: View {
                 }
                 .pickerStyle(.inline)
                 .labelsHidden()
+            } header: {
+                Text("Sous-titres").auraNote()
             }
         }
     }

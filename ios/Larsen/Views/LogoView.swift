@@ -57,16 +57,20 @@ struct LogoSettingsView: View {
                     .padding(.vertical, 8)
                 }
 
-                Section("Couleurs") {
+                Section {
                     grid(LogoPalette.allCases, selected: wanted.palette, label: \.label) {
                         LogoChoice(palette: $0, stroke: wanted.stroke)
                     }
+                } header: {
+                    Text("Couleurs").auraNote()
                 }
 
-                Section("Traits") {
+                Section {
                     grid(LogoStroke.allCases, selected: wanted.stroke, label: \.label) {
                         LogoChoice(palette: wanted.palette, stroke: $0)
                     }
+                } header: {
+                    Text("Traits").auraNote()
                 }
 
                 Section {
@@ -74,7 +78,7 @@ struct LogoSettingsView: View {
                         ForEach(LogoAppearance.allCases) { Text($0.label).tag($0.rawValue) }
                     }
                 } footer: {
-                    Text("Ce choix ne concerne que le logo dans l'app : sur l'écran d'accueil, iOS décide seul. « Teinté » affiche le logo en niveaux de gris.")
+                    Text("Ce choix ne concerne que le logo dans l'app : sur l'écran d'accueil, iOS décide seul. « Teinté » affiche le logo en niveaux de gris.").auraNote()
                 }
             }
             .auraFormRow()
@@ -104,7 +108,7 @@ struct LogoSettingsView: View {
                     Text(wanted == logo.choice ? "Logo actuel" : "Utiliser ce logo")
                 }
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(AuraPrimaryButtonStyle())
             .disabled(logo.applying || wanted == logo.choice)
             if logo.choice != .standard {
                 Button("Revenir au logo d'origine") { apply(.standard) }
@@ -130,14 +134,14 @@ struct LogoSettingsView: View {
                 } label: {
                     VStack(spacing: 8) {
                         LogoImage(choice: choice(value), appearance: thumbnails, size: 64)
-                            .padding(5)
+                            .padding(4)
                             .overlay {
-                                RoundedRectangle(cornerRadius: 19, style: .continuous)
+                                RoundedRectangle(cornerRadius: 18, style: .continuous)
                                     .strokeBorder(on ? AnyShapeStyle(.tint) : AnyShapeStyle(.clear), lineWidth: 2.5)
                             }
                         Text(label(value))
                             .font(.aura(.footnote, on ? .bold : .semibold))
-                            .foregroundStyle(on ? Color.primary : Color.auraMuted)
+                            .foregroundStyle(on ? Color.auraText : Color.auraMuted)
                             .multilineTextAlignment(.center)
                     }
                     .frame(maxWidth: .infinity)

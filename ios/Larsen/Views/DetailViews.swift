@@ -25,6 +25,11 @@ struct AlbumView: View {
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
             Section {
+                if tracks.isEmpty && loading {
+                    AuraSkeleton(shape: .rows).auraRow()
+                } else if tracks.isEmpty, let errorText {
+                    AuraErrorView("Album indisponible", errorText) { await load() }.auraRow()
+                }
                 ForEach(Array(tracks.enumerated()), id: \.offset) { i, t in
                     Button {
                         player.play(tracks, startAt: i)
@@ -39,19 +44,12 @@ struct AlbumView: View {
                 if !tracks.isEmpty {
                     Text("\(tracks.count) titres · \(formatLong(ms: tracks.reduce(0) { $0 + $1.durationMs }))")
                         .auraKicker(Color.auraFaint)
-                        .padding(.top, 10)
+                        .padding(.top, 8)
                 }
             }
         }
         .listStyle(.plain)
         .auraScreen(tint: tint)
-        .overlay {
-            if tracks.isEmpty && loading {
-                ProgressView()
-            } else if tracks.isEmpty, let errorText {
-                ContentUnavailableView("Album indisponible", systemImage: "wifi.exclamationmark", description: Text(errorText))
-            }
-        }
         .navigationTitle(album.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -86,13 +84,12 @@ struct AlbumView: View {
         let state = model.state(album)
         let accent = (tint ?? player.palette).accent
         return AuraHeaderLayout {
-            ArtworkView(key: album.artwork, size: 800, cornerRadius: 16, placeholder: "square.stack")
+            ArtworkView(key: album.artwork, size: 800, cornerRadius: AuraRadius.art, placeholder: "square.stack")
                 .frame(maxWidth: 270)
-                .auraCoverShadow(tint ?? player.palette, strong: true)
-                .padding(.top, 6)
+                .padding(.top, 8)
         } info: {
-            VStack(spacing: 18) {
-            VStack(spacing: 6) {
+            VStack(spacing: 16) {
+            VStack(spacing: 8) {
                 Text(album.year > 0 ? "Album · \(String(album.year))" : "Album")
                     .auraKicker(accent)
                 Text(album.title)
@@ -114,7 +111,7 @@ struct AlbumView: View {
                 } label: {
                     Label("Lire", systemImage: "play.fill")
                 }
-                .buttonStyle(AuraPrimaryButtonStyle(palette: tint ?? player.palette))
+                .buttonStyle(AuraPrimaryButtonStyle())
                 Button {
                     player.play(tracks, shuffled: true)
                 } label: {
@@ -136,7 +133,7 @@ struct AlbumView: View {
                         .contentTransition(.symbolEffect(.replace))
                         .frame(width: 44, height: 44)
                 }
-                .buttonStyle(AuraPressStyle(scale: 0.8))
+                .buttonStyle(AuraPressStyle())
                 .accessibilityLabel(state.liked ? "Je n'aime plus l'album" : "J'aime l'album")
             }
             }
@@ -175,13 +172,12 @@ struct PlaylistView: View {
     var body: some View {
         List {
             Section {
-                AuraHeaderLayout(spacing: 14) {
-                    ArtworkView(key: playlist.artwork, size: 800, cornerRadius: 16, placeholder: "music.note.list")
+                AuraHeaderLayout(spacing: 12) {
+                    ArtworkView(key: playlist.artwork, size: 800, cornerRadius: AuraRadius.art, placeholder: "music.note.list")
                         .frame(maxWidth: 260)
-                        .auraCoverShadow(tint ?? player.palette, strong: true)
                 } info: {
-                    VStack(spacing: 14) {
-                    VStack(spacing: 6) {
+                    VStack(spacing: 12) {
+                    VStack(spacing: 8) {
                         Text("Playlist · \(playlist.trackCount) titres\(playlist.durationMs > 0 ? " · " + formatLong(ms: playlist.durationMs) : "")\(playlist.smart ? " · intelligente" : "")")
                             .auraKicker((tint ?? player.palette).accent)
                             .multilineTextAlignment(.center)
@@ -201,7 +197,7 @@ struct PlaylistView: View {
                         } label: {
                             Label("Lire", systemImage: "play.fill")
                         }
-                        .buttonStyle(AuraPrimaryButtonStyle(palette: tint ?? player.palette))
+                        .buttonStyle(AuraPrimaryButtonStyle())
                         Button {
                             player.play(tracks, shuffled: true)
                         } label: {
@@ -218,6 +214,11 @@ struct PlaylistView: View {
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
             Section {
+                if tracks.isEmpty && loading {
+                    AuraSkeleton(shape: .rows).auraRow()
+                } else if tracks.isEmpty, let errorText {
+                    AuraErrorView("Playlist indisponible", errorText) { await load() }.auraRow()
+                }
                 ForEach(Array(tracks.enumerated()), id: \.element.uid) { i, t in
                     Button {
                         player.play(tracks, startAt: i)
@@ -271,13 +272,6 @@ struct PlaylistView: View {
             Button("Supprimer", role: .destructive) { Task { await deletePlaylist() } }
         } message: {
             Text("La playlist est supprimée sur le serveur ; les titres restent dans la bibliothèque.")
-        }
-        .overlay {
-            if tracks.isEmpty && loading {
-                ProgressView()
-            } else if tracks.isEmpty, let errorText {
-                ContentUnavailableView("Playlist indisponible", systemImage: "wifi.exclamationmark", description: Text(errorText))
-            }
         }
         .navigationTitle(playlist.title)
         .navigationBarTitleDisplayMode(.inline)
@@ -361,13 +355,12 @@ struct ArtistView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                AuraHeaderLayout(spacing: 14) {
+                AuraHeaderLayout(spacing: 12) {
                     ArtworkView(key: artworkKey, size: 600, cornerRadius: 110, placeholder: "music.mic")
                         .frame(width: 210, height: 210)
-                        .auraCoverShadow(tint ?? player.palette, strong: true)
                 } info: {
-                    VStack(spacing: 14) {
-                    VStack(spacing: 6) {
+                    VStack(spacing: 12) {
+                    VStack(spacing: 8) {
                         Text(albums.isEmpty ? "Artiste" : "Artiste · \(albums.count) album\(albums.count > 1 ? "s" : "")")
                             .auraKicker((tint ?? player.palette).accent)
                         Text(artist.name)
@@ -380,7 +373,7 @@ struct ArtistView: View {
                         } label: {
                             Label("Lire", systemImage: "play.fill")
                         }
-                        .buttonStyle(AuraPrimaryButtonStyle(palette: tint ?? player.palette))
+                        .buttonStyle(AuraPrimaryButtonStyle())
                         Button {
                             Task { await shuffleAll() }
                         } label: {
@@ -400,6 +393,11 @@ struct ArtistView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal)
 
+                if albums.isEmpty && top.isEmpty && loading {
+                    AuraSkeleton(shape: .rows).padding(.horizontal)
+                } else if albums.isEmpty, let errorText {
+                    AuraErrorView("Artiste indisponible", errorText) { await load() }
+                }
                 if !top.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Titres populaires")
@@ -411,7 +409,7 @@ struct ArtistView: View {
                             } label: {
                                 TrackRow(track: t)
                             }
-                            .buttonStyle(AuraPressStyle(scale: 0.98))
+                            .buttonStyle(AuraPressStyle())
                             .contextMenu { TrackMenuItems(track: t) }
                         }
                     }
@@ -424,7 +422,7 @@ struct ArtistView: View {
                         Text(group.title)
                             .auraTitle()
                             .accessibilityAddTraits(.isHeader)
-                        LazyVGrid(columns: columns, spacing: 20) {
+                        LazyVGrid(columns: columns, spacing: 24) {
                             ForEach(group.albums, id: \.uid) { album in
                                 NavigationLink(value: album) {
                                     AlbumCard(album: album)
@@ -442,13 +440,6 @@ struct ArtistView: View {
             .padding(.vertical)
         }
         .auraScreen(tint: tint)
-        .overlay {
-            if albums.isEmpty && top.isEmpty && loading {
-                ProgressView()
-            } else if albums.isEmpty, let errorText {
-                ContentUnavailableView("Artiste indisponible", systemImage: "wifi.exclamationmark", description: Text(errorText))
-            }
-        }
         .navigationTitle(artist.name)
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }

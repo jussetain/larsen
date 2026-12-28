@@ -40,7 +40,7 @@ struct AuraHeaderLayout<Art: View, Info: View>: View {
 
     var body: some View {
         let layout = space.isWide
-            ? AnyLayout(HStackLayout(alignment: .center, spacing: 28))
+            ? AnyLayout(HStackLayout(alignment: .center, spacing: 24))
             : AnyLayout(VStackLayout(spacing: spacing))
         layout {
             art

@@ -37,12 +37,12 @@ struct AddGregoarrView: View {
                 }
                 .disabled(url.trimmingCharacters(in: .whitespaces).isEmpty || (busy && link == nil))
             } header: {
-                Text("Serveur gregoarr")
+                Text("Serveur gregoarr").auraNote()
             } footer: {
-                Text("Pas de mot de passe à recopier : vous validez cet iPhone dans gregoarr, qui lui donne sa propre clé. Vous pourrez la révoquer dans gregoarr › Compte › Appareils connectés.")
+                Text("Pas de mot de passe à recopier : vous validez cet iPhone dans gregoarr, qui lui donne sa propre clé. Vous pourrez la révoquer dans gregoarr › Compte › Appareils connectés.").auraNote()
             }
             if let link {
-                Section("Code à valider") {
+                Section {
                     Text(link.userCode)
                         .font(.system(.largeTitle, design: .monospaced).bold())
                         .frame(maxWidth: .infinity)
@@ -56,25 +56,27 @@ struct AddGregoarrView: View {
                         }
                     }
                     Text("Ou ouvrir \(link.manualUrl) et saisir le code.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .font(.aura(.footnote))
+                        .foregroundStyle(Color.auraMuted)
                         .textSelection(.enabled)
-                    HStack(spacing: 10) {
+                    HStack(spacing: 12) {
                         ProgressView()
-                        Text("En attente de validation…").foregroundStyle(.secondary)
+                        Text("En attente de validation…").foregroundStyle(Color.auraMuted)
                     }
+                } header: {
+                    Text("Code à valider").auraNote()
                 }
             } else if busy {
                 Section {
-                    HStack(spacing: 10) {
+                    HStack(spacing: 12) {
                         ProgressView()
-                        Text("Connexion à gregoarr…").foregroundStyle(.secondary)
+                        Text("Connexion à gregoarr…").foregroundStyle(Color.auraMuted)
                     }
                 }
             }
             if let errorText {
                 Section {
-                    Text(errorText).foregroundStyle(.red)
+                    Text(errorText).foregroundStyle(Color.auraDanger)
                 }
             }
         }

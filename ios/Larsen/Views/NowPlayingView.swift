@@ -24,8 +24,8 @@ struct NowPlayingView: View {
             // Une colonne, ou deux (pochette, paroles ou file à gauche ; commandes à droite) quand
             // l'écran est large. AnyLayout : plier ou déplier garde le volet et son défilement.
             let layout = sideBySide
-                ? AnyLayout(HStackLayout(spacing: 28))
-                : AnyLayout(VStackLayout(spacing: 18))
+                ? AnyLayout(HStackLayout(spacing: 24))
+                : AnyLayout(VStackLayout(spacing: 16))
             layout {
                 Group {
                     switch pane {
@@ -36,7 +36,7 @@ struct NowPlayingView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .animation(.spring(duration: 0.4), value: pane)
-                VStack(spacing: isShort ? 8 : 18) {
+                VStack(spacing: isShort ? 8 : 16) {
                     if let t = player.current {
                         info(t)
                     }
@@ -47,7 +47,7 @@ struct NowPlayingView: View {
                 .frame(maxWidth: sideBySide ? min(460, max(290, space.size.width * 0.48)) : 560)
             }
             .padding(.horizontal, 24)
-            .padding(.top, isShort ? 14 : 28)
+            .padding(.top, isShort ? 12 : 24)
             .padding(.bottom, 8)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .onGeometryChange(for: CGSize.self) { $0.size } action: { space = AuraSpace(size: $0) }
@@ -59,8 +59,8 @@ struct NowPlayingView: View {
     // MARK: - Pochette
 
     private var artworkPane: some View {
-        ArtworkView(key: player.current?.artwork, size: 1000, cornerRadius: 18, placeholder: "waveform")
-            .auraCoverShadow(player.palette, strong: true)
+        ArtworkView(key: player.current?.artwork, size: 1000, cornerRadius: AuraRadius.art, placeholder: "waveform")
+            .auraCoverShadow()
             .scaleEffect(player.isPlaying ? 1 : 0.86)
             .animation(.spring(duration: 0.5, bounce: 0.25), value: player.isPlaying)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -70,9 +70,9 @@ struct NowPlayingView: View {
 
     private func info(_ t: Track) -> some View {
         let state = model.state(t)
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center, spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text(t.title)
                         .auraTitle(.title2)
                         .lineLimit(1)
@@ -87,7 +87,7 @@ struct NowPlayingView: View {
                 } label: {
                     Image(systemName: state.liked ? "heart.fill" : "heart")
                         .font(.title2)
-                        .foregroundStyle(state.liked ? player.palette.accent : Color.white.opacity(0.85))
+                        .foregroundStyle(state.liked ? player.palette.accent : Color.auraText)
                         .contentTransition(.symbolEffect(.replace))
                         .frame(width: 44, height: 44)
                 }
@@ -110,8 +110,8 @@ struct NowPlayingView: View {
                 Task { await player.rate(h) }
             }
         }
-        .foregroundStyle(.white)
-        .buttonStyle(AuraPressStyle(scale: 0.8))
+        .foregroundStyle(Color.auraText)
+        .buttonStyle(AuraPressStyle())
     }
 
     // MARK: - Progression
@@ -125,7 +125,7 @@ struct NowPlayingView: View {
             } label: {
                 Image(systemName: "shuffle")
                     .font(.title3.weight(.semibold))
-                    .foregroundStyle(player.shuffle ? player.palette.accent : Color.white.opacity(0.6))
+                    .foregroundStyle(player.shuffle ? player.palette.accent : Color.auraMuted)
                     .frame(width: 44, height: 44)
                     .overlay(alignment: .bottom) { ActiveDot(color: player.palette.accent, on: player.shuffle) }
             }
@@ -147,7 +147,7 @@ struct NowPlayingView: View {
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                     .contentTransition(.symbolEffect(.replace))
             }
-            .buttonStyle(AuraPlayButtonStyle(palette: player.palette, diameter: 76))
+            .buttonStyle(AuraPlayButtonStyle(diameter: 76))
             .accessibilityLabel(player.isPlaying ? "Pause" : "Lecture")
             Spacer()
             Button {
@@ -164,15 +164,15 @@ struct NowPlayingView: View {
             } label: {
                 Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
                     .font(.title3.weight(.semibold))
-                    .foregroundStyle(player.repeatMode == .off ? Color.white.opacity(0.6) : player.palette.accent)
+                    .foregroundStyle(player.repeatMode == .off ? Color.auraMuted : player.palette.accent)
                     .frame(width: 44, height: 44)
                     .overlay(alignment: .bottom) { ActiveDot(color: player.palette.accent, on: player.repeatMode != .off) }
             }
             .accessibilityLabel("Répétition")
             .accessibilityValue(player.repeatMode == .off ? "désactivée" : player.repeatMode == .all ? "toute la file" : "ce titre")
         }
-        .foregroundStyle(.white)
-        .buttonStyle(AuraPressStyle(scale: 0.82))
+        .foregroundStyle(Color.auraText)
+        .buttonStyle(AuraPressStyle())
     }
 
     private var bottomBar: some View {
@@ -182,7 +182,7 @@ struct NowPlayingView: View {
             } label: {
                 Image(systemName: pane == .lyrics ? "quote.bubble.fill" : "quote.bubble")
                     .font(.title3)
-                    .foregroundStyle(pane == .lyrics ? player.palette.accent : Color.white)
+                    .foregroundStyle(pane == .lyrics ? player.palette.accent : Color.auraText)
                     .frame(width: 44, height: 44)
                     .overlay(alignment: .bottom) { ActiveDot(color: player.palette.accent, on: pane == .lyrics) }
             }
@@ -197,15 +197,15 @@ struct NowPlayingView: View {
             } label: {
                 Image(systemName: "list.bullet")
                     .font(.title3)
-                    .foregroundStyle(pane == .queue ? player.palette.accent : Color.white)
+                    .foregroundStyle(pane == .queue ? player.palette.accent : Color.auraText)
                     .frame(width: 44, height: 44)
                     .overlay(alignment: .bottom) { ActiveDot(color: player.palette.accent, on: pane == .queue) }
             }
             .accessibilityLabel(pane == .queue ? "Masquer la file d'attente" : "File d'attente")
         }
-        .foregroundStyle(.white.opacity(0.85))
-        .buttonStyle(AuraPressStyle(scale: 0.82))
-        .padding(.horizontal, 14)
+        .foregroundStyle(Color.auraText)
+        .buttonStyle(AuraPressStyle())
+        .padding(.horizontal, 12)
         .padding(.vertical, 2)
         .auraGlass(Capsule(), interactive: false)
     }
@@ -274,20 +274,18 @@ struct AuraSeekBar: View {
                 if shape.isEmpty { classic(width: w, k: k) } else { wave(k: k) }
                 // Tête de lecture
                 Capsule()
-                    .fill(Color.white)
+                    .fill(Color.auraText)
                     .frame(width: shape.isEmpty ? (dragging ? 20 : 14) : 3,
                            height: shape.isEmpty ? (dragging ? 20 : 14) : (dragging ? h : h * 0.8))
-                    .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
-                    .shadow(color: color.opacity(0.6), radius: 6)
                     .position(x: min(w - 1.5, max(1.5, k * w)), y: h / 2)
             }
             .overlay(alignment: .topLeading) {
                 if dragging {
                     Text(formatTime(k * total))
-                        .font(.aura(.subheadline, .heavy).monospacedDigit())
+                        .font(.aura(.subheadline, .bold).monospacedDigit())
                         .foregroundStyle(Color.auraText)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
                         .auraGlass(Capsule(), interactive: false)
                         .fixedSize()
                         .position(x: min(w - 30, max(30, k * w)), y: -22)
@@ -321,7 +319,7 @@ struct AuraSeekBar: View {
     private func classic(width: CGFloat, k: Double) -> some View {
         let t: CGFloat = dragging ? 10 : 6
         return ZStack(alignment: .leading) {
-            Capsule().fill(Color.white.opacity(0.2))
+            Capsule().fill(Color.auraTrack)
             Capsule().fill(color).frame(width: max(t, width * k))
         }
         .frame(height: t)
@@ -339,7 +337,7 @@ struct AuraSeekBar: View {
                 let rect = CGRect(x: CGFloat(i) * step + (step - barW) / 2, y: (size.height - bh) / 2, width: barW, height: bh)
                 let played = (CGFloat(i) + 0.5) / CGFloat(n) <= k
                 ctx.fill(Path(roundedRect: rect, cornerRadius: barW / 2),
-                         with: .color(played ? color : Color.white.opacity(0.28)))
+                         with: .color(played ? color : Color.auraFaint.opacity(0.6)))
             }
         }
         .scaleEffect(y: dragging ? 1.15 : 1)
@@ -399,14 +397,14 @@ struct LyricsView: View {
             if let lyrics {
                 lyricsList(lyrics)
             } else if loading {
-                ProgressView().tint(.white)
+                ProgressView().tint(Color.auraText)
             } else {
-                ContentUnavailableView(
+                AuraEmptyView(
                     "Pas de paroles",
                     systemImage: "quote.bubble",
-                    description: Text(model.preferences.lrclib
+                    message: model.preferences.lrclib
                         ? "Aucune parole trouvée pour ce titre."
-                        : "Aucune parole sur le serveur. Vous pouvez activer LRCLIB dans Réglages › Paroles.")
+                        : "Aucune parole sur le serveur. Vous pouvez activer LRCLIB dans Réglages › Paroles."
                 )
             }
         }
@@ -416,13 +414,12 @@ struct LyricsView: View {
     private func lyricsList(_ l: Lyrics) -> some View {
         ScrollViewReader { proxy in
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 16) {
                     ForEach(Array(l.lines.enumerated()), id: \.offset) { i, line in
                         Text(line.text.isEmpty ? "♪" : line.text)
                             .font(.aura(.title2, .heavy))
                             .tracking(-0.5)
-                            .foregroundStyle(!l.synced || i == active ? Color.white : Color.white.opacity(0.3))
-                            .shadow(color: l.synced && i == active ? player.palette.accent.opacity(0.6) : .clear, radius: 12)
+                            .foregroundStyle(!l.synced || i == active ? Color.auraText : Color.auraMuted)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .id(i)
                             .contentShape(Rectangle())
@@ -432,7 +429,7 @@ struct LyricsView: View {
                             .animation(.easeInOut(duration: 0.3), value: active)
                     }
                     Text("Paroles : \(l.provider)")
-                        .auraKicker(Color.auraFaint)
+                        .auraKicker(Color.auraMuted)
                         .padding(.top, 12)
                 }
                 .padding(.vertical, 60)
@@ -501,9 +498,11 @@ struct QueueView: View {
     var body: some View {
         List {
             if let cur = player.current {
-                Section("En lecture") {
+                Section {
                     TrackRow(track: cur)
                         .listRowBackground(Color.clear)
+                } header: {
+                    Text("En lecture").auraNote()
                 }
             }
             Section {
@@ -519,7 +518,7 @@ struct QueueView: View {
                 .onDelete { player.removeUpcoming(at: $0) }
             } header: {
                 HStack {
-                    VStack(alignment: .leading, spacing: 1) {
+                    VStack(alignment: .leading, spacing: 4) {
                         Text("À suivre")
                         if !player.upcoming.isEmpty {
                             Text(upcomingSummary)
@@ -549,7 +548,7 @@ struct QueueView: View {
         .environment(\.editMode, .constant(editing ? .active : .inactive))
         .overlay {
             if player.upcoming.isEmpty && player.current == nil {
-                ContentUnavailableView("File vide", systemImage: "list.bullet")
+                AuraEmptyView("File vide", systemImage: "list.bullet")
             }
         }
     }
@@ -564,12 +563,14 @@ struct SleepTimerMenu: View {
         let on = player.sleep != nil
         Menu {
             if let s = player.sleep {
-                Section("Arrêt : \(s.label)") {
+                Section {
                     Button(role: .destructive) {
                         player.setSleep(nil)
                     } label: {
                         Label("Couper le minuteur", systemImage: "xmark")
                     }
+                } header: {
+                    Text("Arrêt : \(s.label)").auraNote()
                 }
             }
             Section {
@@ -582,7 +583,7 @@ struct SleepTimerMenu: View {
         } label: {
             Image(systemName: on ? "moon.zzz.fill" : "moon.zzz")
                 .font(.title3)
-                .foregroundStyle(on ? player.palette.accent : Color.white)
+                .foregroundStyle(on ? player.palette.accent : Color.auraText)
                 .frame(width: 44, height: 44)
                 .overlay(alignment: .bottom) { ActiveDot(color: player.palette.accent, on: on) }
         }

@@ -162,7 +162,7 @@ pub struct Playlist {
     pub smart: bool,
 }
 
-/// Rangée de l'accueil (« Ajoutés récemment », « Écoutés récemment »…).
+/// Rangée de l'accueil (« Ajouts récents », « Écoutés récemment »…).
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct Shelf {
     pub id: String,

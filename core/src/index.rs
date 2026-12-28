@@ -537,7 +537,7 @@ impl LarsenCore {
     pub fn index_delete(&self) -> Res<()> {
         let i = &self.inner;
         if i.index.running.load(Ordering::SeqCst) {
-            return Err(CoreError::msg("Annule d'abord la synchronisation en cours."));
+            return Err(CoreError::msg("Annulez d'abord la synchronisation en cours."));
         }
         *i.index.db.lock().unwrap() = None;
         i.index.progress.lock().unwrap().clear();

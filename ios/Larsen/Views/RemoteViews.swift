@@ -6,18 +6,18 @@ import SwiftUI
 /// Pochette publique d'un résultat du fournisseur.
 struct RemoteCover: View {
     let url: String?
-    var cornerRadius: CGFloat = 8
+    var cornerRadius: CGFloat = AuraRadius.mini
 
     var body: some View {
         AsyncImage(url: url.flatMap(URL.init(string:))) { phase in
             if let img = phase.image {
                 img.resizable().scaledToFill()
             } else {
-                Image(systemName: "music.note").font(.title3).foregroundStyle(.secondary)
+                Image(systemName: "music.note").font(.title3).foregroundStyle(Color.auraMuted)
             }
         }
         .frame(width: 46, height: 46)
-        .background(Color.auraPanel)
+        .background(Color.auraField)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .accessibilityHidden(true)
     }
@@ -42,7 +42,7 @@ private struct RemoteStateButton: View {
                 ProgressView().frame(width: 36, height: 36)
                     .accessibilityLabel(label)
             case .failed:
-                Button(action: download) { icon("exclamationmark.arrow.circlepath", .orange) }
+                Button(action: download) { icon("exclamationmark.arrow.circlepath", .auraDanger) }
                     .accessibilityLabel("Échec, réessayer")
             case .none:
                 if requested {
@@ -95,7 +95,7 @@ struct RemoteSongRow: View {
         let state = downloads.state(videoId: song.videoId)
         HStack(spacing: 12) {
             RemoteCover(url: song.cover)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(song.title)
                     .font(.aura(.body, .bold))
                     .foregroundStyle(Color.auraText)
@@ -133,7 +133,7 @@ struct RemoteAlbumRow: View {
         let ready = req.map(downloads.playable) ?? []
         HStack(spacing: 12) {
             RemoteCover(url: album.cover)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(album.title)
                     .font(.aura(.body, .bold))
                     .foregroundStyle(Color.auraText)
@@ -189,7 +189,7 @@ struct DownloadsSection: View {
             let ready = downloads.playable(r)
             HStack(spacing: 12) {
                 RemoteCover(url: r.cover)
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text(r.title)
                         .font(.aura(.body, .bold))
                         .foregroundStyle(Color.auraText)
@@ -220,7 +220,7 @@ struct DownloadsSection: View {
                     Button { Task { await downloads.retry(r) } } label: {
                         Image(systemName: "exclamationmark.arrow.circlepath")
                             .font(.title2)
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(Color.auraDanger)
                             .frame(width: 36, height: 36)
                     }
                     .buttonStyle(.borderless)

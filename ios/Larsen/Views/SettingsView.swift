@@ -29,17 +29,17 @@ struct SettingsView: View {
                                 .foregroundStyle(.tint)
                                 .frame(width: 28)
                                 .accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 2) {
+                            VStack(alignment: .leading, spacing: 4) {
                                 Text(s.name)
                                 Text(s.detail)
                                     .font(.caption)
-                                    .foregroundStyle(s.relinkUrl == nil ? .secondary : Color.red)
+                                    .foregroundStyle(s.relinkUrl == nil ? Color.auraMuted : Color.auraDanger)
                                     .lineLimit(2)
                                 if let address = s.relinkUrl {
                                     Button("Se reconnecter") {
                                         relink = Relink(url: address)
                                     }
-                                    .font(.caption.bold())
+                                    .font(.aura(.caption, .bold))
                                     .buttonStyle(.borderless)
                                 }
                             }
@@ -91,9 +91,9 @@ struct SettingsView: View {
                         Label("Se déconnecter de tous les serveurs", systemImage: "rectangle.portrait.and.arrow.right")
                     }
                 } header: {
-                    Text("Sources")
+                    Text("Sources").auraNote()
                 } footer: {
-                    Text("Balayez une source vers la gauche pour la retirer seule. Les jetons et mots de passe sont rangés dans le trousseau de l'iPhone.")
+                    Text("Balayez une source vers la gauche pour la retirer seule. Les jetons et mots de passe sont rangés dans le trousseau de l'iPhone.").auraNote()
                 }
 
                 Section {
@@ -120,10 +120,10 @@ struct SettingsView: View {
                     }
                     .disabled(model.refreshing)
                 } header: {
-                    Text("Bibliothèque")
+                    Text("Bibliothèque").auraNote()
                 } footer: {
                     if model.hasPlex {
-                        Text("Les bibliothèques musicales que vos amis partagent avec vous sur Plex apparaissent aussi.")
+                        Text("Les bibliothèques musicales que vos amis partagent avec vous sur Plex apparaissent aussi.").auraNote()
                     }
                 }
 
@@ -133,9 +133,9 @@ struct SettingsView: View {
                     }
                     NavigationLink("Logo", value: SettingsPage.logo)
                 } header: {
-                    Text("Apparence")
+                    Text("Apparence").auraNote()
                 } footer: {
-                    Text("« En lecture » reste sombre, pour laisser toute la place à la pochette.")
+                    Text("« En lecture » reste sombre, pour laisser toute la place à la pochette.").auraNote()
                 }
 
                 Section {
@@ -160,9 +160,9 @@ struct SettingsView: View {
                         }
                     }
                 } header: {
-                    Text("Lecture")
+                    Text("Lecture").auraNote()
                 } footer: {
-                    Text("« Originale » lit le fichier tel quel (FLAC, ALAC…) ; les formats que l'iPhone ne lit pas sont convertis par le serveur. « Précharger » télécharge à l'avance les prochains titres de la file : ils se lisent même sans réseau.")
+                    Text("« Originale » lit le fichier tel quel (FLAC, ALAC…) ; les formats que l'iPhone ne lit pas sont convertis par le serveur. « Précharger » télécharge à l'avance les prochains titres de la file : ils se lisent même sans réseau.").auraNote()
                 }
 
                 Section {
@@ -171,9 +171,9 @@ struct SettingsView: View {
                         set: { model.setLrclib($0) }
                     ))
                 } header: {
-                    Text("Paroles")
+                    Text("Paroles").auraNote()
                 } footer: {
-                    Text("Quand le serveur n'a pas de paroles synchronisées, Larsen peut demander à LRCLIB (lrclib.net) ; le service reçoit l'artiste, le titre, l'album et la durée du morceau. Désactivé par défaut.")
+                    Text("Quand le serveur n'a pas de paroles synchronisées, Larsen peut demander à LRCLIB (lrclib.net) ; le service reçoit l'artiste, le titre, l'album et la durée du morceau. Désactivé par défaut.").auraNote()
                 }
 
                 CommonLibrarySection()
@@ -185,18 +185,20 @@ struct SettingsView: View {
                 Section {
                     NavigationLink("Journal de lecture") { PlaybackLogView() }
                 } header: {
-                    Text("Diagnostic")
+                    Text("Diagnostic").auraNote()
                 } footer: {
-                    Text("Ce que fait le lecteur (chargements, états, erreurs), pour comprendre un blocage. Reste sur l'iPhone ; « Copier » pour le transmettre.")
+                    Text("Ce que fait le lecteur (chargements, états, erreurs), pour comprendre un blocage. Reste sur l'iPhone ; « Copier » pour le transmettre.").auraNote()
                 }
 
-                Section("À propos") {
-                    HStack(spacing: 14) {
+                Section {
+                    HStack(spacing: 12) {
                         LarsenMark(size: 48)
                         Text("Larsen").font(.aura(.headline, .bold))
                     }
                     LabeledContent("Version", value: appVersion)
                     LabeledContent("Cœur", value: model.core.version())
+                } header: {
+                    Text("À propos").auraNote()
                 }
             }
             .auraFormRow()
@@ -298,22 +300,22 @@ struct ListensSection: View {
             .disabled(busy)
             if let message {
                 Text(message)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .font(.aura(.footnote))
+                    .foregroundStyle(Color.auraMuted)
             }
             if let s = status, s.enabled {
                 LabeledContent("Écoutes en attente d'envoi", value: "\(s.pending)")
                 LabeledContent("Écoutes envoyées", value: "\(s.sentTotal)")
                 if !s.lastError.isEmpty {
                     Text(s.lastError)
-                        .font(.footnote)
-                        .foregroundStyle(.red)
+                        .font(.aura(.footnote))
+                        .foregroundStyle(Color.auraDanger)
                 }
             }
         } header: {
-            Text("Service musical")
+            Text("Service musical").auraNote()
         } footer: {
-            Text("Ce réglage relie Larsen à un logiciel qui trouve et télécharge de la musique (Gregoarr). Recherche et téléchargements : la recherche propose aussi ce qui manque à votre bibliothèque, à télécharger puis écouter. Découvertes du jour : une playlist quotidienne sur l'Accueil. Envoyer mes écoutes : chaque écoute (artiste, titre, album, durée écoutée) est transmise au service. La clé d'API est gardée dans le trousseau de l'iPhone.")
+            Text("Ce réglage relie Larsen à un logiciel qui trouve et télécharge de la musique (Gregoarr). Recherche et téléchargements : la recherche propose aussi ce qui manque à votre bibliothèque, à télécharger puis écouter. Découvertes du jour : une playlist quotidienne sur l'Accueil. Envoyer mes écoutes : chaque écoute (artiste, titre, album, durée écoutée) est transmise au service. La clé d'API est gardée dans le trousseau de l'iPhone.").auraNote()
         }
         .onAppear { refresh(fill: true) }
     }
@@ -371,7 +373,7 @@ struct PlaybackLogView: View {
         List {
             if player.events.isEmpty {
                 Text("Rien pour l'instant : lancez un titre.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.auraMuted)
             }
             ForEach(Array(player.events.enumerated().reversed()), id: \.offset) { _, line in
                 Text(line)

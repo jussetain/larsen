@@ -64,7 +64,7 @@ struct MainTabs: View {
             Tab("Musique", systemImage: "music.note", value: AppTab.library) {
                 NavigationStack { LibraryView().larsenDestinations() }
             }
-            Tab("Recherche", systemImage: "magnifyingglass", value: AppTab.search, role: .search) {
+            Tab("Chercher", systemImage: "magnifyingglass", value: AppTab.search, role: .search) {
                 NavigationStack { SearchView().larsenDestinations() }
             }
         }
@@ -98,9 +98,9 @@ struct MiniPlayerHost: ViewModifier {
             content.overlay(alignment: .bottom) {
                 MiniPlayer(open: open)
                     .frame(height: 56)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: AuraRadius.card, style: .continuous))
                     .matchedTransitionSource(id: "mini-player", in: namespace)
-                    .padding(.horizontal, 10)
+                    .padding(.horizontal, 8)
                     .padding(.bottom, 56)
             }
         }
@@ -126,18 +126,20 @@ struct MiniPlayer: View {
     @Environment(AppModel.self) private var model
     let open: () -> Void
     var compact = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         HStack(spacing: 12) {
-            ArtworkView(key: player.current?.artwork, size: 120, cornerRadius: 8, placeholder: "waveform")
+            ArtworkView(key: player.current?.artwork, size: 120, cornerRadius: AuraRadius.mini, placeholder: "waveform")
                 .frame(width: compact ? 30 : 40, height: compact ? 30 : 40)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(player.current?.title ?? "Rien en lecture")
-                    .font(.aura(.subheadline, .heavy))
+                    .font(.aura(.subheadline, .bold))
                     .foregroundStyle(Color.auraText)
                     .lineLimit(1)
-                if !compact {
+                // Hauteur imposée par iOS : une seule ligne en très grande taille de texte.
+                if !compact && !typeSize.isAccessibilitySize {
                     Text(player.current?.artist ?? "Toute la bibliothèque en aléatoire")
                         .font(.aura(.caption, .semibold))
                         .foregroundStyle(player.current == nil ? Color.auraFaint : Color.auraMuted)
@@ -186,7 +188,8 @@ struct MiniPlayer: View {
                 }
             }
         }
-        .buttonStyle(AuraPressStyle(scale: 0.85))
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .buttonStyle(AuraPressStyle())
         .foregroundStyle(Color.auraText)
         .padding(.leading, compact ? 8 : 10)
         .padding(.trailing, 4)

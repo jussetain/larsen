@@ -23,7 +23,7 @@ struct OnboardingView: View {
                         .scaleEffect(appeared ? 1 : 0.6)
                         .rotationEffect(.degrees(appeared ? 0 : -25))
                         .animation(.spring(response: 0.7, dampingFraction: 0.55), value: appeared)
-                    VStack(spacing: 10) {
+                    VStack(spacing: 12) {
                         Text("Larsen")
                             .auraTitle(.largeTitle)
                         Text("Musique et films, chez vous.")
@@ -38,7 +38,7 @@ struct OnboardingView: View {
                         } label: {
                             Label("Se connecter à Plex", systemImage: "play.square.stack")
                         }
-                        .buttonStyle(AuraPrimaryButtonStyle(palette: .rest))
+                        .buttonStyle(AuraPrimaryButtonStyle())
                         Button {
                             sheet = .subsonic
                         } label: {
@@ -198,7 +198,7 @@ struct AddPlexView: View {
         Form {
             Section {
                 Text("Connectez votre compte Plex : Larsen trouve vos serveurs et ceux que vos amis partagent avec vous.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.auraMuted)
             }
             Section {
                 Button {
@@ -214,7 +214,7 @@ struct AddPlexView: View {
             }
             .disabled(busy)
             if let code {
-                Section("Code à saisir") {
+                Section {
                     Text(code)
                         .font(.system(.largeTitle, design: .monospaced).bold())
                         .frame(maxWidth: .infinity)
@@ -227,22 +227,24 @@ struct AddPlexView: View {
                             Label("Ouvrir plex.tv/link", systemImage: "safari")
                         }
                     }
-                    HStack(spacing: 10) {
+                    HStack(spacing: 12) {
                         ProgressView()
-                        Text("En attente de validation…").foregroundStyle(.secondary)
+                        Text("En attente de validation…").foregroundStyle(Color.auraMuted)
                     }
+                } header: {
+                    Text("Code à saisir").auraNote()
                 }
             } else if busy {
                 Section {
-                    HStack(spacing: 10) {
+                    HStack(spacing: 12) {
                         ProgressView()
-                        Text("Connexion à Plex…").foregroundStyle(.secondary)
+                        Text("Connexion à Plex…").foregroundStyle(Color.auraMuted)
                     }
                 }
             }
             if let errorText {
                 Section {
-                    Text(errorText).foregroundStyle(.red)
+                    Text(errorText).foregroundStyle(Color.auraDanger)
                 }
             }
         }
@@ -344,16 +346,18 @@ struct AddSubsonicView: View {
                     .autocorrectionDisabled()
                     .privacySensitive()
             } header: {
-                Text("Serveur")
+                Text("Serveur").auraNote()
             } footer: {
-                Text("Navidrome, Gonic, Airsonic… Le mot de passe est gardé dans le trousseau de l'iPhone ; il n'est jamais envoyé en clair (jeton salé).")
+                Text("Navidrome, Gonic, Airsonic… Le mot de passe est gardé dans le trousseau de l'iPhone ; il n'est jamais envoyé en clair (jeton salé).").auraNote()
             }
-            Section("Nom affiché (facultatif)") {
+            Section {
                 TextField("Salon", text: $name)
+            } header: {
+                Text("Nom affiché (facultatif)").auraNote()
             }
             if let errorText {
                 Section {
-                    Text(errorText).foregroundStyle(.red)
+                    Text(errorText).foregroundStyle(Color.auraDanger)
                 }
             }
         }

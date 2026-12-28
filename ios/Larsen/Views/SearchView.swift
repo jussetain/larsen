@@ -129,28 +129,24 @@ struct SearchView: View {
             if q.isEmpty && showDownloads {
                 EmptyView()
             } else if q.isEmpty {
-                ContentUnavailableView(
-                    "Rechercher",
+                AuraEmptyView(
+                    "Chercher",
                     systemImage: "magnifyingglass",
-                    description: Text(model.selectedLibrary.map { "Artistes, albums et titres de « \($0.title) »." } ?? "Ajoutez d'abord une source.")
+                    message: model.selectedLibrary.map { "Artistes, albums et titres de « \($0.title) »." } ?? "Ajoutez d'abord une source."
                 )
             } else if isEmpty && searching {
-                ProgressView()
+                AuraSkeleton(shape: .rows).page()
             } else if isEmpty, let errorText {
-                ContentUnavailableView("Recherche impossible", systemImage: "wifi.exclamationmark", description: Text(errorText))
+                AuraErrorView("Recherche impossible", errorText) { await search() }
             } else if isEmpty {
-                ContentUnavailableView {
-                    Label("Rien dans votre bibliothèque", systemImage: "magnifyingglass")
-                } description: {
-                    Text("Aucun artiste, album, titre, film ou série ne correspond à « \(q) ».")
-                    if !downloads.enabled {
-                        Text("Pour chercher aussi ailleurs, activez « Recherche et téléchargements » dans Réglages › Service musical.")
-                    }
-                } actions: {
-                    if !downloads.enabled {
-                        Button("Ouvrir les réglages") { showSettings = true }
-                    }
-                }
+                AuraEmptyView(
+                    "Rien dans votre bibliothèque",
+                    systemImage: "magnifyingglass",
+                    message: "Aucun artiste, album, titre, film ou série ne correspond à « \(q) »."
+                        + (downloads.enabled ? "" : " Pour chercher aussi ailleurs, activez « Recherche et téléchargements » dans Réglages › Service musical."),
+                    actionTitle: "Ouvrir les réglages",
+                    action: downloads.enabled ? nil : { showSettings = true }
+                )
             }
         }
         .auraScreen()
@@ -164,7 +160,7 @@ struct SearchView: View {
                     }
             }
         }
-        .navigationTitle("Recherche")
+        .navigationTitle("Chercher")
         .searchable(text: $query, prompt: "Artistes, albums, titres")
         .autocorrectionDisabled()
         .task(id: "\(model.selectedLibrary?.id ?? "")|\(downloads.enabled)|\(query)") { await search() }
@@ -247,11 +243,11 @@ struct VideoRow: View {
     var body: some View {
         let v = entry.item
         HStack(spacing: 12) {
-            ArtworkView(key: v.poster, size: 200, cornerRadius: 6, placeholder: v.kind == .movie ? "film" : "tv", aspect: 2 / 3)
+            ArtworkView(key: v.poster, size: 200, cornerRadius: AuraRadius.mini, placeholder: v.kind == .movie ? "film" : "tv", aspect: 2 / 3)
                 .frame(width: 40)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(v.title)
-                    .font(.aura(.body, .semibold))
+                    .font(.aura(.body, .bold))
                     .foregroundStyle(Color.auraText)
                     .lineLimit(1)
                 Text([v.kind == .movie ? "Film" : "Série", v.year > 0 ? String(v.year) : ""].filter { !$0.isEmpty }.joined(separator: " · "))

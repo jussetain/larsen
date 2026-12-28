@@ -7,21 +7,21 @@ struct LibraryView: View {
     @Environment(AppModel.self) private var model
     @Environment(Player.self) private var player
     @State private var recent: [Album] = []
-    private let columns = [GridItem(.adaptive(minimum: 150), spacing: 14)]
+    private let columns = [GridItem(.adaptive(minimum: 150), spacing: 12)]
 
     var body: some View {
         ScrollView {
             if let lib = model.selectedLibrary {
-                VStack(alignment: .leading, spacing: 28) {
+                VStack(alignment: .leading, spacing: 24) {
                     if model.indexReady {
                         AllLibrariesSection()
                     }
-                    VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 12) {
                         Text("\(lib.title) · \(lib.serverName)")
                             .auraKicker(player.palette.accent)
                             .lineLimit(1)
                         AuraGlassGroup {
-                        LazyVGrid(columns: columns, spacing: 14) {
+                        LazyVGrid(columns: columns, spacing: 12) {
                             NavigationLink(value: LibraryRoute.albums()) { LibraryTile(title: "Albums", symbol: "square.stack.fill") }
                             NavigationLink(value: LibraryRoute.artists) { LibraryTile(title: "Artistes", symbol: "music.mic") }
                             NavigationLink(value: LibraryRoute.playlists) { LibraryTile(title: "Playlists", symbol: "music.note.list") }
@@ -39,11 +39,11 @@ struct LibraryView: View {
                         .buttonStyle(AuraSecondaryButtonStyle())
                     }
                     if !recent.isEmpty {
-                        VStack(alignment: .leading, spacing: 14) {
-                            Text("Ajoutés récemment")
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("Ajouts récents")
                                 .auraTitle()
                                 .accessibilityAddTraits(.isHeader)
-                            LazyVGrid(columns: columns, spacing: 22) {
+                            LazyVGrid(columns: columns, spacing: 24) {
                                 ForEach(recent, id: \.uid) { album in
                                     NavigationLink(value: album) { AlbumCard(album: album) }
                                         .buttonStyle(AuraPressStyle())
@@ -61,7 +61,7 @@ struct LibraryView: View {
         .auraScreen()
         .overlay {
             if model.selectedLibrary == nil {
-                ContentUnavailableView("Aucune bibliothèque", systemImage: "music.note.house", description: Text("Ajoutez une source dans les Réglages."))
+                AuraEmptyView("Aucune bibliothèque", systemImage: "music.note.house", message: "Ajoutez une source dans les Réglages.")
             }
         }
         .navigationTitle("Bibliothèque")
@@ -86,24 +86,26 @@ struct LibraryTile: View {
     @Environment(Player.self) private var player
     let title: String
     let symbol: String
+    @ScaledMetric(relativeTo: .title2) private var iconHeight = 30
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             Image(systemName: symbol)
                 .font(.title2.weight(.semibold))
                 .foregroundStyle(player.palette.accent)
-                .frame(height: 30, alignment: .leading) // même hauteur pour toutes les icônes : grille alignée
+                .frame(height: iconHeight, alignment: .leading) // même hauteur pour toutes les icônes : grille alignée
                 .accessibilityHidden(true)
             Text(title)
-                .font(.aura(.body, .heavy))
+                .font(.aura(.body, .bold))
                 .foregroundStyle(Color.auraText)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
         }
-        .frame(maxWidth: .infinity, minHeight: 86, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 62, alignment: .leading)
+        .padding(.vertical, 12)
         .padding(.horizontal, 16)
-        .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .auraGlass(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: AuraRadius.card, style: .continuous))
+        .auraGlass(RoundedRectangle(cornerRadius: AuraRadius.card, style: .continuous))
     }
 }
 
@@ -124,7 +126,7 @@ struct AlbumsGridView: View {
 
     var body: some View {
         ScrollView {
-            LazyVGrid(columns: columns, spacing: 22) {
+            LazyVGrid(columns: columns, spacing: 24) {
                 ForEach(albums, id: \.uid) { album in
                     NavigationLink(value: album) {
                         AlbumCard(album: album)
@@ -145,9 +147,9 @@ struct AlbumsGridView: View {
         .modifier(AuraKeepPlace())
         .overlay {
             if albums.isEmpty && loading {
-                ProgressView()
+                AuraSkeleton(shape: .covers).page()
             } else if albums.isEmpty, let errorText {
-                ContentUnavailableView("Albums indisponibles", systemImage: "wifi.exclamationmark", description: Text(errorText))
+                AuraErrorView("Albums indisponibles", errorText) { await reload() }
             }
         }
         .auraScreen()
@@ -232,23 +234,21 @@ struct ArtistsListView: View {
         .searchable(text: $filter, prompt: "Filtrer les artistes")
         .overlay {
             if artists.isEmpty && loading {
-                ProgressView()
+                AuraSkeleton(shape: .rows).page()
             } else if artists.isEmpty, let errorText {
-                ContentUnavailableView("Artistes indisponibles", systemImage: "wifi.exclamationmark", description: Text(errorText))
+                AuraErrorView("Artistes indisponibles", errorText) { await reload() }
             }
         }
         .auraScreen()
         .navigationTitle("Artistes")
-        .refreshable {
-            artists = []
-            exhausted = false
-            await loadMore()
-        }
-        .task(id: model.libraryTaskID) {
-            artists = []
-            exhausted = false
-            await loadMore()
-        }
+        .refreshable { await reload() }
+        .task(id: model.libraryTaskID) { await reload() }
+    }
+
+    private func reload() async {
+        artists = []
+        exhausted = false
+        await loadMore()
     }
 
     private func loadMore() async {
@@ -285,7 +285,7 @@ struct PlaylistsListView: View {
                         } label: {
                             Label("Aléatoire", systemImage: "shuffle")
                         }
-                        .tint(.indigo)
+                        .tint(.auraSwipe)
                     }
                     .contextMenu {
                         Button {
@@ -304,11 +304,11 @@ struct PlaylistsListView: View {
         .listStyle(.plain)
         .overlay {
             if playlists.isEmpty && loading {
-                ProgressView()
+                AuraSkeleton(shape: .rows).page()
             } else if playlists.isEmpty, let errorText {
-                ContentUnavailableView("Playlists indisponibles", systemImage: "wifi.exclamationmark", description: Text(errorText))
+                AuraErrorView("Playlists indisponibles", errorText) { await load() }
             } else if playlists.isEmpty && !loading {
-                ContentUnavailableView("Aucune playlist", systemImage: "music.note.list", description: Text("Créez des playlists sur votre serveur, elles apparaîtront ici."))
+                AuraEmptyView("Aucune playlist", systemImage: "music.note.list", message: "Créez des playlists sur votre serveur, elles apparaîtront ici.") { await load() }
             }
         }
         .auraScreen()
@@ -353,11 +353,11 @@ struct LikedTracksView: View {
         .auraScreen()
         .overlay {
             if tracks.isEmpty && loading {
-                ProgressView()
+                AuraSkeleton(shape: .rows).page()
             } else if tracks.isEmpty, let errorText {
-                ContentUnavailableView("Titres indisponibles", systemImage: "wifi.exclamationmark", description: Text(errorText))
+                AuraErrorView("Titres indisponibles", errorText) { await load() }
             } else if tracks.isEmpty && !loading {
-                ContentUnavailableView("Aucun titre aimé", systemImage: "heart", description: Text("Touchez le cœur d'un titre pour le retrouver ici."))
+                AuraEmptyView("Aucun titre aimé", systemImage: "heart", message: "Touchez le cœur d'un titre pour le retrouver ici.") { await load() }
             }
         }
         .navigationTitle("Titres aimés")

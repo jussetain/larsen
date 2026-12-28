@@ -26,7 +26,7 @@ extension DailyPlaylist {
 struct DailyCover: View {
     let item: DailyTrack
     var size = 120
-    var cornerRadius: CGFloat = 8
+    var cornerRadius: CGFloat = AuraRadius.mini
 
     var body: some View {
         if let key = item.track?.artwork {
@@ -36,12 +36,12 @@ struct DailyCover: View {
                 if let img = phase.image {
                     img.resizable().scaledToFill()
                 } else {
-                    Image(systemName: "music.note").font(.title2).foregroundStyle(.secondary)
+                    Image(systemName: "music.note").font(.title2).foregroundStyle(Color.auraMuted)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .aspectRatio(1, contentMode: .fit)
-            .background(Color.auraPanel)
+            .background(Color.auraField)
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .accessibilityHidden(true)
         }
@@ -55,10 +55,10 @@ struct DailyCard: View {
 
     var body: some View {
         let covers = Array(daily.tracks.filter { $0.track?.artwork != nil || $0.cover != nil }.prefix(4))
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             NavigationLink(value: LibraryRoute.daily) {
                 HStack(spacing: 16) {
-                    Grid(horizontalSpacing: 3, verticalSpacing: 3) {
+                    Grid(horizontalSpacing: 4, verticalSpacing: 4) {
                         ForEach(0..<2, id: \.self) { r in
                             GridRow {
                                 ForEach(0..<2, id: \.self) { c in
@@ -66,15 +66,14 @@ struct DailyCard: View {
                                     if k < covers.count {
                                         DailyCover(item: covers[k], size: 160, cornerRadius: 0)
                                     } else {
-                                        Rectangle().fill(Color.auraPanel).aspectRatio(1, contentMode: .fit)
+                                        Rectangle().fill(Color.auraField).aspectRatio(1, contentMode: .fit)
                                     }
                                 }
                             }
                         }
                     }
                     .frame(width: 116, height: 116)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .auraCoverShadow(player.palette)
+                    .clipShape(RoundedRectangle(cornerRadius: AuraRadius.art, style: .continuous))
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Nouveau chaque matin")
                             .auraKicker(player.palette.accent)
@@ -93,14 +92,14 @@ struct DailyCard: View {
                 }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(AuraPressStyle(scale: 0.98))
+            .buttonStyle(AuraPressStyle())
             AuraButtonRow {
                 Button {
                     player.play(daily.playable)
                 } label: {
                     Label("Lire", systemImage: "play.fill")
                 }
-                .buttonStyle(AuraPrimaryButtonStyle(palette: player.palette))
+                .buttonStyle(AuraPrimaryButtonStyle())
                 Button {
                     player.play(daily.playable, shuffled: true)
                 } label: {
@@ -111,7 +110,7 @@ struct DailyCard: View {
             .disabled(daily.playable.isEmpty)
         }
         .padding(16)
-        .background(Color.auraPanel, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .background(Color.auraCard, in: RoundedRectangle(cornerRadius: AuraRadius.card, style: .continuous))
         .padding(.horizontal)
     }
 }
@@ -142,7 +141,7 @@ struct DailyView: View {
                             } label: {
                                 Label("Lire", systemImage: "play.fill")
                             }
-                            .buttonStyle(AuraPrimaryButtonStyle(palette: player.palette))
+                            .buttonStyle(AuraPrimaryButtonStyle())
                             Button {
                                 player.play(daily.playable, shuffled: true)
                             } label: {
@@ -151,7 +150,7 @@ struct DailyView: View {
                             .buttonStyle(AuraSecondaryButtonStyle())
                         }
                         .disabled(daily.playable.isEmpty)
-                        .padding(.top, 6)
+                        .padding(.top, 8)
                         Text("Gardez un titre pour l'ajouter à votre bibliothèque ; les autres disparaissent au bout de 7 jours.")
                             .font(.aura(.footnote, .semibold))
                             .foregroundStyle(Color.auraFaint)
@@ -177,7 +176,7 @@ struct DailyView: View {
                             } label: {
                                 Label(item.kept ? "Ne plus garder" : "Garder", systemImage: item.kept ? "minus.circle" : "plus.circle")
                             }
-                            .tint(item.kept ? .gray : player.palette.accent)
+                            .tint(.auraSwipe)
                         }
                     }
                 }
@@ -187,8 +186,8 @@ struct DailyView: View {
         .auraScreen()
         .overlay {
             if model.daily == nil {
-                ContentUnavailableView("Pas encore de découvertes", systemImage: "sparkles",
-                                       description: Text("La playlist du jour arrive chaque matin."))
+                AuraEmptyView("Pas encore de découvertes", systemImage: "sparkles",
+                                       message: "La playlist du jour arrive chaque matin.") { await model.loadDaily(force: true) }
             }
         }
         .navigationTitle("Découvertes du jour")
@@ -212,7 +211,7 @@ struct DailyRow: View {
                 HStack(spacing: 12) {
                     DailyCover(item: item)
                         .frame(width: 46, height: 46)
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 4) {
                         Text(item.title)
                             .font(.aura(.body, .bold))
                             .foregroundStyle(isCurrent ? accent : Color.auraText)

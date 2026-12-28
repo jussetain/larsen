@@ -135,7 +135,7 @@ final class ArtworkLoader {
 struct ArtworkView: View {
     let key: String?
     var size: Int = 400
-    var cornerRadius: CGFloat = 8
+    var cornerRadius: CGFloat = AuraRadius.mini
     var placeholder: String = "music.note"
     /// Largeur / hauteur du cadre (affiche de film : 2/3, image de fond : 16/9).
     var aspect: CGFloat = 1
@@ -143,7 +143,7 @@ struct ArtworkView: View {
 
     var body: some View {
         Rectangle()
-            .fill(Color.auraPanel)
+            .fill(Color.auraField)
             .aspectRatio(aspect, contentMode: .fit)
             .overlay {
                 if let image {
@@ -154,7 +154,7 @@ struct ArtworkView: View {
                 } else {
                     Image(systemName: placeholder)
                         .font(.title2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.auraMuted)
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))

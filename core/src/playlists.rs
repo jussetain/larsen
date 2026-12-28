@@ -37,7 +37,7 @@ fn editable(p: &Playlist) -> Res<&str> {
 }
 
 fn item_id(t: &Track) -> Res<&str> {
-    let id = t.playlist_item_id.as_deref().ok_or("Position du titre dans la playlist inconnue : recharge la playlist.")?;
+    let id = t.playlist_item_id.as_deref().ok_or("Position du titre dans la playlist inconnue : rechargez la playlist.")?;
     check_id(id)
 }
 
@@ -61,7 +61,7 @@ impl LarsenCore {
                         None => plex::playlists_of(&i.plex_get(&source, "/playlists?playlistType=audio").await?, &source)
                             .into_iter()
                             .find(|p| p.title == title)
-                            .ok_or("Playlist créée mais introuvable : actualise la liste.")?,
+                            .ok_or("Playlist créée mais introuvable : actualisez la liste.")?,
                     };
                     for c in chunks {
                         i.plex_send(&source, Method::PUT, &format!("/playlists/{}/items?uri={}", check_id(&p.id)?, enc(&plex::items_uri(&machine, c)))).await?;
@@ -83,7 +83,7 @@ impl LarsenCore {
                         .map(|p| subsonic::playlist(p, &source))
                         .filter(|p| p.title == title)
                         .last()
-                        .ok_or_else(|| CoreError::msg("Playlist créée mais introuvable : actualise la liste."))
+                        .ok_or_else(|| CoreError::msg("Playlist créée mais introuvable : actualisez la liste."))
                 }
             }
         })
@@ -151,7 +151,7 @@ impl LarsenCore {
             let to = after_item.map(|a| a.parse::<usize>().map_err(|_| "Position invalide.")).transpose()?;
             let stale = ids.get(from) != Some(&track.id) || after.as_ref().zip(to).is_some_and(|(a, k)| ids.get(k) != Some(&a.id));
             if stale {
-                return Err(CoreError::msg("La playlist a changé entre-temps : recharge-la."));
+                return Err(CoreError::msg("La playlist a changé entre-temps : rechargez-la."));
             }
             let order = subsonic::reorder(&ids, from, to).ok_or("Déplacement impossible.")?;
             let mut p = vec![("playlistId", id.to_string())];

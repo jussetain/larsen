@@ -9,14 +9,14 @@ import SwiftUI
 struct AllLibrariesSection: View {
     @Environment(AppModel.self) private var model
     @Environment(Player.self) private var player
-    private let columns = [GridItem(.adaptive(minimum: 150), spacing: 14)]
+    private let columns = [GridItem(.adaptive(minimum: 150), spacing: 12)]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             Text("Toutes les bibliothèques")
                 .auraKicker(player.palette.accent)
             AuraGlassGroup {
-                LazyVGrid(columns: columns, spacing: 14) {
+                LazyVGrid(columns: columns, spacing: 12) {
                     NavigationLink(value: LibraryRoute.allAlbums) { LibraryTile(title: "Albums", symbol: "square.stack.fill") }
                     NavigationLink(value: LibraryRoute.allArtists) { LibraryTile(title: "Artistes", symbol: "music.mic") }
                     NavigationLink(value: LibraryRoute.allTracks) { LibraryTile(title: "Titres", symbol: "music.note") }
@@ -118,7 +118,7 @@ struct LetterRail: View {
                     pick(l.1)
                 } label: {
                     Text(l.0)
-                        .font(.aura(.caption2, .bold))
+                        .font(.aura(.caption, .bold))
                         .frame(width: 22, height: 15)
                         .contentShape(Rectangle())
                 }
@@ -127,7 +127,7 @@ struct LetterRail: View {
                 .accessibilityLabel("Lettre \(l.0)")
             }
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, 8)
         .padding(.trailing, 2)
         .sensoryFeedback(.selection, trigger: starts.count)
     }
@@ -143,13 +143,13 @@ struct AllAlbumsView: View {
     @State private var pager: IndexPager<MergedAlbum>?
     @State private var scrollID: String?
     @State private var loadedKey = ""
-    private let columns = [GridItem(.adaptive(minimum: 150), spacing: 14)]
+    private let columns = [GridItem(.adaptive(minimum: 150), spacing: 12)]
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 if let pager {
-                    LazyVGrid(columns: columns, spacing: 22) {
+                    LazyVGrid(columns: columns, spacing: 24) {
                         ForEach(pager.items, id: \.album.uid) { m in
                             NavigationLink(value: m.album) {
                                 CoverCard(artwork: m.album.artwork, title: m.album.title, subtitle: m.album.artist,
@@ -182,7 +182,7 @@ struct AllAlbumsView: View {
                 }
             }
         }
-        .overlay { IndexOverlay(loading: pager?.loading ?? true, empty: pager?.items.isEmpty ?? true, error: pager?.errorText) }
+        .overlay { IndexOverlay(loading: pager?.loading ?? true, empty: pager?.items.isEmpty ?? true, error: pager?.errorText) { await pager?.reload() } }
         .auraScreen()
         .navigationTitle("Albums")
         .navigationSubtitleIfAvailable(pager.map { "\($0.total) albums" })
@@ -262,7 +262,7 @@ struct AllArtistsView: View {
                 }
             }
         }
-        .overlay { IndexOverlay(loading: pager?.loading ?? true, empty: pager?.items.isEmpty ?? true, error: pager?.errorText) }
+        .overlay { IndexOverlay(loading: pager?.loading ?? true, empty: pager?.items.isEmpty ?? true, error: pager?.errorText) { await pager?.reload() } }
         .auraScreen()
         .navigationTitle("Artistes")
         .navigationSubtitleIfAvailable(pager.map { "\($0.total) artistes" })
@@ -335,7 +335,7 @@ struct AllTracksView: View {
                 }
             }
         }
-        .overlay { IndexOverlay(loading: pager?.loading ?? true, empty: pager?.items.isEmpty ?? true, error: pager?.errorText) }
+        .overlay { IndexOverlay(loading: pager?.loading ?? true, empty: pager?.items.isEmpty ?? true, error: pager?.errorText) { await pager?.reload() } }
         .auraScreen()
         .navigationTitle("Titres")
         .navigationSubtitleIfAvailable(pager.map { "\($0.total) titres" })
@@ -374,15 +374,16 @@ private struct IndexOverlay: View {
     let loading: Bool
     let empty: Bool
     let error: String?
+    let retry: () async -> Void
 
     var body: some View {
         if empty && loading {
-            ProgressView()
+            AuraSkeleton(shape: .rows).page()
         } else if empty, let error {
-            ContentUnavailableView("Index indisponible", systemImage: "exclamationmark.triangle", description: Text(error))
+            AuraEmptyView("Index indisponible", systemImage: "exclamationmark.triangle", message: error, actionTitle: "Réessayer", action: retry)
         } else if empty {
-            ContentUnavailableView("Index vide", systemImage: "tray",
-                                   description: Text("Lancez une synchronisation dans Réglages › Bibliothèque commune."))
+            AuraEmptyView("Index vide", systemImage: "tray",
+                                   message: "Lancez une synchronisation dans Réglages › Bibliothèque commune.")
         }
     }
 }
@@ -433,9 +434,9 @@ struct IndexSection: View {
                 }
             }
         } header: {
-            Text("Index local")
+            Text("Index local").auraNote()
         } footer: {
-            Text("Pour parcourir toutes les bibliothèques cochées comme une seule (Bibliothèque › Toutes les bibliothèques). Larsen recopie sur l'iPhone leurs titres, artistes et albums — jamais l'audio — en restant doux avec les serveurs de vos amis.")
+            Text("Pour parcourir toutes les bibliothèques cochées comme une seule (Bibliothèque › Toutes les bibliothèques). Larsen recopie sur l'iPhone leurs titres, artistes et albums — jamais l'audio — en restant doux avec les serveurs de vos amis.").auraNote()
         }
         .confirmationDialog("Supprimer l'index local ?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Supprimer", role: .destructive) {
@@ -463,13 +464,13 @@ private struct IndexProgressRow: View {
     let progress: IndexProgress
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(progress.name).foregroundStyle(Color.auraText)
                 Spacer()
                 Text(label)
                     .font(.aura(.caption, .semibold))
-                    .foregroundStyle(progress.phase == "erreur" ? Color.red : Color.auraMuted)
+                    .foregroundStyle(progress.phase == "erreur" ? Color.auraDanger : Color.auraMuted)
             }
             if ["artistes", "albums", "titres"].contains(progress.phase), progress.total > 0 {
                 ProgressView(value: Double(min(progress.done, progress.total)), total: Double(progress.total))
