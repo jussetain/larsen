@@ -372,6 +372,8 @@ pub fn album(v: &Value, src: &str) -> Album {
         rating: rating_of(v),
         liked: starred(v),
         kind: album_kind(v),
+        guid: None,
+        mbid: opt(v, "musicBrainzId"),
         id,
     }
 }
@@ -385,6 +387,8 @@ pub fn artist(v: &Value, src: &str) -> Artist {
         artwork: art(src, v),
         album_count: u32_of(v, "albumCount"),
         liked: starred(v),
+        guid: None,
+        mbid: opt(v, "musicBrainzId"),
         id,
     }
 }

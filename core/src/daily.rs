@@ -173,15 +173,14 @@ impl Inner {
             }
         }
         let jobs = libs.iter().map(|l| tokio::time::timeout(SEARCH_TIMEOUT, self.search(l, title, None)));
-        // Premier trouvé dans l'ordre des bibliothèques (Plex, puis Subsonic).
-        for r in futures::future::join_all(jobs).await {
-            if let Ok(Ok(r)) = r {
-                if let Some(t) = r.tracks.into_iter().find(|t| crate::remote::same(&t.title, &t.artist, title, artist)) {
-                    return Some(t);
-                }
-            }
-        }
-        None
+        // Une copie par bibliothèque ; on garde celle du serveur préféré (règle commune).
+        let found: Vec<Track> = futures::future::join_all(jobs)
+            .await
+            .into_iter()
+            .filter_map(|r| r.ok()?.ok()?.tracks.into_iter().find(|t| crate::remote::same(&t.title, &t.artist, title, artist)))
+            .collect();
+        let ranks = self.ranks();
+        found.into_iter().min_by_key(|t| crate::multi::rank_in(&ranks, &t.source_id))
     }
 }
 

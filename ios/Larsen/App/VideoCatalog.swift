@@ -12,6 +12,10 @@ final class VideoCatalog {
     private(set) var shows: [VideoEntry] = []
     private(set) var loading = false
     private(set) var errorText: String?
+    /// Serveurs qui n'ont pas répondu au dernier chargement (les autres sont affichés).
+    private(set) var unreachable: [String] = []
+    /// Œuvres relues après une lecture, par identifiant de copie : les fiches ouvertes les suivent.
+    private(set) var updated: [String: VideoEntry] = [:]
     private var loadedRevision = -1
 
     init(model: AppModel) {
@@ -31,8 +35,9 @@ final class VideoCatalog {
         async let s = list(libs.filter { $0.kind == .show })
         do {
             let (mv, sh) = try await (m, s)
-            movies = mv
-            shows = sh
+            movies = mv.entries
+            shows = sh.entries
+            unreachable = Array(Set(mv.unreachable + sh.unreachable)).sorted()
             errorText = nil
             loadedRevision = model.revision
         } catch {
@@ -40,8 +45,8 @@ final class VideoCatalog {
         }
     }
 
-    private func list(_ libs: [VideoLibrary]) async throws -> [VideoEntry] {
-        libs.isEmpty ? [] : try await model.core.videoList(libraryIds: libs.map(\.id))
+    private func list(_ libs: [VideoLibrary]) async throws -> VideoListing {
+        libs.isEmpty ? VideoListing(entries: [], unreachable: []) : try await model.core.videoList(libraryIds: libs.map(\.id))
     }
 
     /// Films commencés, le plus récent d'abord.
@@ -61,22 +66,25 @@ final class VideoCatalog {
         Array((movies + shows).sorted { added($0) > added($1) }.prefix(20))
     }
 
+    /// Films et séries qui répondent à la recherche, les meilleurs d'abord (règle du cœur, celle
+    /// de la musique, sur le titre et le titre d'origine).
     func search(_ q: String) -> [VideoEntry] {
-        let q = q.trimmingCharacters(in: .whitespaces)
-        guard q.count >= 2 else { return [] }
-        return (movies + shows).filter { Self.matches($0, q) }
+        q.trimmingCharacters(in: .whitespaces).count >= 2 ? Self.matching(q, in: movies + shows) : []
     }
 
-    /// Vrai si le titre, ou le titre d'origine d'une des copies, contient `q`. Les apostrophes
-    /// courbes du clavier de l'iPhone (« Queen’s ») valent l'apostrophe droite des serveurs.
-    static func matches(_ e: VideoEntry, _ q: String) -> Bool {
-        let q = flat(q)
-        let titles = [e.item.title] + e.copies.flatMap { [$0.title, $0.originalTitle] }
-        return titles.contains { !$0.isEmpty && flat($0).localizedStandardContains(q) }
+    static func matching(_ q: String, in list: [VideoEntry]) -> [VideoEntry] {
+        matchTitles(query: q, titles: list.map { e in e.copies.flatMap { [$0.title, $0.originalTitle] } }).map { list[Int($0)] }
     }
 
-    private static func flat(_ s: String) -> String {
-        String(s.map { "\u{2019}\u{2018}\u{02BC}\u{0060}\u{00B4}".contains($0) ? "'" : $0 })
+    /// Une lecture vient de finir : l'œuvre est relue sur les serveurs, puis remplacée partout.
+    func refresh(_ entry: VideoEntry) async {
+        invalidate()
+        if let e = try? await model.core.videoRefresh(copies: entry.copies) {
+            for c in e.copies { updated[c.uid] = e }
+            if let i = movies.firstIndex(where: { $0.item.uid == e.item.uid }) { movies[i] = e }
+        }
+        // Séries : le nombre d'épisodes vus a pu changer.
+        await load()
     }
 
     /// Une fiche a changé (vu, position) : la recharger au prochain affichage.

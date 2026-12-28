@@ -86,6 +86,17 @@ pub fn norm(x: &str) -> String {
     larsen_index::norm(x)
 }
 
+/// Adresse du réseau local (IP privée, « .local », nom sans point, localhost).
+pub fn is_local_url(u: &str) -> bool {
+    let Ok(u) = reqwest::Url::parse(u) else { return false };
+    let Some(h) = u.host_str() else { return false };
+    match h.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(a)) => a.is_private() || a.is_loopback() || a.is_link_local(),
+        Ok(std::net::IpAddr::V6(a)) => a.is_loopback() || (a.segments()[0] & 0xfe00) == 0xfc00 || (a.segments()[0] & 0xffc0) == 0xfe80,
+        Err(_) => h.ends_with(".local") || !h.contains('.'),
+    }
+}
+
 /// Mélange de Fisher-Yates (xorshift amorcé par un UUID aléatoire : pas de dépendance `rand`).
 pub fn shuffle<T>(v: &mut [T]) {
     let mut x = (uuid::Uuid::new_v4().as_u128() as u64) | 1;
@@ -128,5 +139,15 @@ mod tests {
         let mut back = v.clone();
         back.sort();
         assert_eq!(back, (0..50).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn adresses_locales() {
+        for u in ["http://192.168.1.4:4533", "http://10.0.0.2", "https://nas.local", "http://localhost:80", "http://[fd00::1]:80", "http://nas:4533"] {
+            assert!(super::is_local_url(u), "{u}");
+        }
+        for u in ["https://musique.example.com", "http://8.8.8.8", "http://172.40.0.1", "n'importe quoi"] {
+            assert!(!super::is_local_url(u), "{u}");
+        }
     }
 }

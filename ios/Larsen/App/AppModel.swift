@@ -81,9 +81,14 @@ final class AppModel {
 
     // MARK: Lecture
 
-    /// Normalisation du volume (ReplayGain) : on atténue les titres trop forts.
-    var normalize = UserDefaults.standard.object(forKey: "larsen.normalize") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(normalize, forKey: "larsen.normalize") }
+    /// Normalisation du volume (ReplayGain) : on atténue les titres trop forts. Auto par défaut ;
+    /// qui avait coupé l'ancien interrupteur garde « Désactivé ».
+    var volumeMode: VolumeMode = {
+        let d = UserDefaults.standard
+        if let s = d.string(forKey: "larsen.volume") { return VolumeMode(stored: s) }
+        return d.object(forKey: "larsen.normalize") as? Bool == false ? .off : .auto
+    }() {
+        didSet { UserDefaults.standard.set(volumeMode.stored, forKey: "larsen.volume") }
     }
 
     /// Compte Last.fm connecté (nom d'utilisateur), lu dans le cœur.
@@ -115,6 +120,8 @@ final class AppModel {
     @ObservationIgnored private var toastTask: Task<Void, Never>?
 
     var hasSources: Bool { !sources.isEmpty }
+    /// Compte plex.tv lié (un serveur ajouté à la main ne compte pas).
+    var hasPlexAccount: Bool { sources.contains { $0.id == "plex" } }
     var hasPlex: Bool { sources.contains { $0.kind == .plex } }
 
     var selectedLibrary: Library? {
@@ -326,4 +333,23 @@ func describe(_ error: Error) -> String {
 struct PlaylistRequest: Identifiable {
     let id = UUID()
     let tracks: [Track]
+}
+
+extension VolumeMode {
+    init(stored: String) {
+        switch stored {
+        case "off": self = .off
+        case "track": self = .track
+        case "album": self = .album
+        default: self = .auto
+        }
+    }
+    var stored: String {
+        switch self {
+        case .off: "off"
+        case .auto: "auto"
+        case .track: "track"
+        case .album: "album"
+        }
+    }
 }

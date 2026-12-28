@@ -22,8 +22,9 @@ struct LarsenApp: App {
         _player = State(initialValue: Player(model: model))
         _downloads = State(initialValue: Downloads(model: model))
         let player = _player.wrappedValue
-        _video = State(initialValue: VideoPlayback(model: model, music: player))
-        _catalog = State(initialValue: VideoCatalog(model: model))
+        let catalog = VideoCatalog(model: model)
+        _catalog = State(initialValue: catalog)
+        _video = State(initialValue: VideoPlayback(model: model, music: player, catalog: catalog))
         AuraAppearance.install()
     }
 

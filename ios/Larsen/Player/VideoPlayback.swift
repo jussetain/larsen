@@ -17,6 +17,8 @@ struct VideoRequest {
     var audio: Int64?
     var subtitle: Int64?
     var startMs: UInt64
+    /// Toutes les versions connues : une autre copie prend le relais si celle-ci ne se lit pas.
+    var versions: [VideoVersion] = []
 }
 
 @MainActor
@@ -24,11 +26,13 @@ struct VideoRequest {
 final class VideoPlayback: NSObject {
     private let model: AppModel
     private let music: Player
+    private let catalog: VideoCatalog
     /// Session en cours (une seule vidéo à la fois).
     private(set) var current: VideoSession?
 
-    init(model: AppModel, music: Player) {
+    init(model: AppModel, music: Player, catalog: VideoCatalog) {
         self.model = model
+        self.catalog = catalog
         self.music = music
     }
 
@@ -38,6 +42,10 @@ final class VideoPlayback: NSObject {
             if self?.current === s { self?.current = nil }
             if let error { self?.model.toast(error) }
         }
+        // Position et « vu » envoyés aux serveurs : fiche, Reprendre et grilles sont relues.
+        s.onSaved = { [weak self] entry in
+            Task { await self?.catalog.refresh(entry) }
+        }
         current = s
         s.start()
     }
@@ -46,6 +54,12 @@ final class VideoPlayback: NSObject {
 @MainActor
 final class VideoSession: NSObject, VideoRemote, AVPlayerViewControllerDelegate {
     private let request: VideoRequest
+    /// Version en cours de lecture (change si une autre copie prend le relais).
+    private var version: VideoVersion
+    private var failed: Set<String> = []
+    /// « Vu » déjà envoyé à toutes les copies (à 90 %).
+    private var marked = false
+    var onSaved: ((VideoEntry) -> Void)?
     private let core: LarsenCore
     private let music: Player
     private let onEnd: (VideoSession, String?) -> Void
@@ -60,15 +74,18 @@ final class VideoSession: NSObject, VideoRemote, AVPlayerViewControllerDelegate 
     private var stopped = false
     private var poster: UIImage?
     private var lastReport = Date.distantPast
+    /// Position voulue tant que le flux n'a pas démarré.
+    private var resumeAt: UInt64?
 
     init(request: VideoRequest, core: LarsenCore, music: Player, onEnd: @escaping (VideoSession, String?) -> Void) {
         self.request = request
+        self.version = request.version
         self.core = core
         self.music = music
         self.onEnd = onEnd
     }
 
-    private var copy: VideoItem { request.version.copy }
+    private var copy: VideoItem { version.copy }
     private var position: Double {
         let t = engine.currentTime().seconds
         return t.isFinite ? max(0, t) : 0
@@ -104,11 +121,18 @@ final class VideoSession: NSObject, VideoRemote, AVPlayerViewControllerDelegate 
                 updateNowPlaying()
             }
         }
+        open(version, audio: req.audio, subtitle: req.subtitle, at: req.startMs)
+    }
+
+    /// Ouvre une version à une position : au lancement, puis si une autre copie prend le relais.
+    private func open(_ version: VideoVersion, audio: Int64?, subtitle: Int64?, at ms: UInt64) {
+        self.version = version
+        resumeAt = ms
         Task {
             do {
-                let info = try await core.videoStream(version: req.version, audio: req.audio, subtitle: req.subtitle, offsetMs: 0)
+                let info = try await core.videoStream(version: version, audio: audio, subtitle: subtitle, offsetMs: 0)
                 guard !stopped else {
-                    if let id = info.session { await core.videoStop(sourceId: copy.sourceId, session: id) }
+                    if let id = info.session { await core.videoStop(sourceId: version.copy.sourceId, session: id) }
                     return
                 }
                 session = info.session
@@ -118,9 +142,10 @@ final class VideoSession: NSObject, VideoRemote, AVPlayerViewControllerDelegate 
                 item.externalMetadata = metadata()
                 observe(item)
                 engine.replaceCurrentItem(with: item)
-                if req.startMs > 0 {
-                    await engine.seek(to: CMTime(value: CMTimeValue(req.startMs), timescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero)
+                if ms > 0 {
+                    await engine.seek(to: CMTime(value: CMTimeValue(ms), timescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero)
                 }
+                resumeAt = nil
                 engine.play()
             } catch {
                 fail(describe(error))
@@ -129,6 +154,7 @@ final class VideoSession: NSObject, VideoRemote, AVPlayerViewControllerDelegate 
     }
 
     private func observe(_ item: AVPlayerItem) {
+        unobserve()
         statusObservation = item.observe(\.status) { [weak self] item, _ in
             Task { @MainActor in
                 if item.status == .failed { self?.fail(item.error?.localizedDescription ?? "Lecture impossible.") }
@@ -148,9 +174,27 @@ final class VideoSession: NSObject, VideoRemote, AVPlayerViewControllerDelegate 
         }
     }
 
+    private func unobserve() {
+        if let t = timeObserver { engine.removeTimeObserver(t) }
+        timeObserver = nil
+        rateObservation = nil
+        statusObservation = nil
+        if let o = endObserver { NotificationCenter.default.removeObserver(o) }
+        endObserver = nil
+    }
+
     private func tick() {
+        markIfDone()
         guard engine.timeControlStatus == .playing, Date().timeIntervalSince(lastReport) >= 9 else { return }
         report(.playing)
+    }
+
+    /// À 90 % : vue sur toutes les copies, sans attendre l'arrêt.
+    private func markIfDone() {
+        guard !marked, playbackDone(positionMs: positionMs, durationMs: copy.durationMs) else { return }
+        marked = true
+        let (core, copies) = (core, request.entry.copies)
+        Task { try? await core.videoSetWatched(copies: copies, watched: true) }
     }
 
     private func stateChanged() {
@@ -173,19 +217,18 @@ final class VideoSession: NSObject, VideoRemote, AVPlayerViewControllerDelegate 
         guard !stopped else { return }
         stopped = true
         let ms = positionMs
-        let started = engine.currentItem != nil && ms > 0
+        let started = engine.currentItem != nil && ms > 0 && resumeAt == nil
+        markIfDone()
+        let marked = marked && playbackDone(positionMs: ms, durationMs: copy.durationMs)
         engine.pause()
-        if let t = timeObserver { engine.removeTimeObserver(t) }
-        timeObserver = nil
-        rateObservation = nil
-        statusObservation = nil
-        if let o = endObserver { NotificationCenter.default.removeObserver(o) }
+        unobserve()
         engine.replaceCurrentItem(with: nil)
-        let (core, copy, copies, session) = (core, copy, request.entry.copies, session)
+        let (core, copy, entry, session, onSaved) = (core, copy, request.entry, session, onSaved)
         Task {
             if started {
                 try? await core.videoReport(copy: copy, state: .stopped, positionMs: ms)
-                try? await core.videoStopped(copies: copies, played: copy, positionMs: ms)
+                if !marked { try? await core.videoStopped(copies: entry.copies, played: copy, positionMs: ms) }
+                onSaved?(entry)
             }
             if let session { await core.videoStop(sourceId: copy.sourceId, session: session) }
         }
@@ -197,9 +240,28 @@ final class VideoSession: NSObject, VideoRemote, AVPlayerViewControllerDelegate 
 
     private func fail(_ message: String) {
         guard !stopped else { return }
+        // Une autre copie prend le relais, à la même position (pistes par défaut de cette copie :
+        // les numéros de pistes ne valent que pour un fichier).
+        let at = resumeAt ?? positionMs
+        failed.insert(copy.uid)
+        if let next = request.versions.first(where: { !failed.contains($0.copy.uid) }) {
+            closeStream()
+            open(next, audio: nil, subtitle: nil, at: at)
+            return
+        }
         controller?.dismiss(animated: true)
         stop()
         onEnd(self, "Lecture impossible : \(message)")
+    }
+
+    /// Abandonne le flux en cours sans fermer le lecteur.
+    private func closeStream() {
+        unobserve()
+        engine.replaceCurrentItem(with: nil)
+        guard let id = session else { return }
+        session = nil
+        let (core, source) = (core, copy.sourceId)
+        Task { await core.videoStop(sourceId: source, session: id) }
     }
 
     // MARK: - Écran verrouillé

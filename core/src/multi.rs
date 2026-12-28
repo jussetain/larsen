@@ -12,7 +12,7 @@ use crate::matching::Query;
 use crate::model::*;
 use crate::util;
 use larsen_index::dedupe;
-use crate::{on_rt, parse_library, plex, subsonic, Inner, LarsenCore, Lib, Res};
+use crate::{on_rt, parse_library, plex, rules, subsonic, Inner, LarsenCore, Lib, Res};
 use futures::future::join_all;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -45,15 +45,26 @@ impl Mergeable for Track {
     }
 }
 
+fn keys_of(src: &str, id: &str, guid: &Option<String>, mbid: &Option<String>, tkey: String) -> Keys {
+    Keys {
+        server: src.into(),
+        id: id.into(),
+        guid: guid.as_deref().and_then(dedupe::plex_guid),
+        mbid: mbid.clone().filter(|m| !m.is_empty()),
+        tkey,
+        ..Default::default()
+    }
+}
+
 impl Mergeable for Album {
     fn keys(&self) -> Keys {
-        Keys { server: self.source_id.clone(), id: self.id.clone(), tkey: dedupe::album_key(&self.artist, &self.title), ..Default::default() }
+        keys_of(&self.source_id, &self.id, &self.guid, &self.mbid, dedupe::album_key(&self.artist, &self.title))
     }
 }
 
 impl Mergeable for Artist {
     fn keys(&self) -> Keys {
-        Keys { server: self.source_id.clone(), id: self.id.clone(), tkey: dedupe::artist_key(&self.name), ..Default::default() }
+        keys_of(&self.source_id, &self.id, &self.guid, &self.mbid, dedupe::artist_key(&self.name))
     }
 }
 
@@ -105,9 +116,11 @@ impl<T: Mergeable> Merger<T> {
         gs
     }
 
-    /// Un élément par groupe (sa copie la plus pertinente), dans l'ordre de pertinence.
-    pub fn list(&self) -> Vec<T> {
-        self.groups().into_iter().map(|g| self.entries[g[0]].item.clone()).collect()
+    /// Un élément par groupe, dans l'ordre de pertinence : la copie du serveur préféré
+    /// (`prefer` : rang d'une source, plus petit = meilleur), puis la plus pertinente.
+    pub fn list<R: Ord>(&self, prefer: impl Fn(&str) -> R) -> Vec<T> {
+        let best = |g: Vec<usize>| g.into_iter().min_by_key(|&i| (prefer(&self.entries[i].keys.server), self.entries[i].rank));
+        self.groups().into_iter().filter_map(best).map(|i| self.entries[i].item.clone()).collect()
     }
 
     /// Groupes d'au moins deux copies.
@@ -158,12 +171,14 @@ impl LarsenCore {
                 r.tracks.into_iter().enumerate().for_each(|(k, x)| tr.add(x, k, o));
             }
             i.remember(&tr);
+            let ranks = i.ranks();
+            let prefer = |src: &str| rank_in(&ranks, src);
             // Classement commun : la meilleure réponse d'un serveur ne passe pas devant une meilleure
             // d'un autre. Sans score ici (trouvé par son nom de tri) : à la fin.
             Ok(SearchResults {
-                artists: m.sort(ar.list(), |x| m.score(&[&x.name])),
-                albums: m.sort(al.list(), |x| m.score(&[&x.title, &x.artist])),
-                tracks: m.sort(tr.list(), |x| m.score(&[&x.title, &x.artist, &x.album])),
+                artists: m.sort(ar.list(prefer), |x| m.score(&[&x.name])),
+                albums: m.sort(al.list(prefer), |x| m.score(&[&x.title, &x.artist])),
+                tracks: m.sort(tr.list(prefer), |x| m.score(&[&x.title, &x.artist, &x.album])),
             })
         })
         .await
@@ -173,7 +188,34 @@ impl LarsenCore {
     /// pour basculer quand son serveur est hors ligne.
     pub fn track_alternates(&self, track: Track) -> Vec<Track> {
         let alts = self.inner.alts.lock().unwrap().get(&track.uid).cloned();
-        alts.map(|g| g.iter().filter(|t| t.uid != track.uid).cloned().collect()).unwrap_or_default()
+        let mut out: Vec<Track> = alts.map(|g| g.iter().filter(|t| t.uid != track.uid).cloned().collect()).unwrap_or_default();
+        let ranks = self.inner.ranks();
+        out.sort_by_key(|t| rank_in(&ranks, &t.source_id));
+        out
+    }
+
+    /// Autres copies d'un titre, la préférée d'abord : celles déjà connues, sinon une recherche
+    /// sur les autres serveurs (4 s au plus), réunies par la règle commune des doublons.
+    pub async fn track_copies(&self, track: Track) -> Vec<Track> {
+        let known = self.track_alternates(track.clone());
+        if !known.is_empty() {
+            return known;
+        }
+        let (i, t) = (self.inner.clone(), track.clone());
+        let _ = on_rt(async move {
+            let libs: Vec<String> = i.libraries().into_iter().filter(|l| l.source_id != t.source_id).map(|l| l.id).collect();
+            let jobs = libs.iter().map(|l| tokio::time::timeout(SEARCH_TIMEOUT, i.search(l, &t.title, None)));
+            let mut m = Merger::default();
+            m.add(t.clone(), 0, 0);
+            for (o, r) in join_all(jobs).await.into_iter().enumerate() {
+                let Ok(Ok(r)) = r else { continue };
+                r.tracks.into_iter().enumerate().for_each(|(k, x)| m.add(x, k + 1, o));
+            }
+            i.remember(&m);
+            Ok(())
+        })
+        .await;
+        self.track_alternates(track)
     }
 
     /// Mix aléatoire de plusieurs bibliothèques, au prorata de leur taille, dédoublonné et mélangé.
@@ -195,7 +237,8 @@ impl LarsenCore {
             let all: Vec<Track> = join_all(jobs).await.into_iter().flatten().collect();
             let m = dedupe(all);
             i.remember(&m);
-            let mut out = m.list();
+            let ranks = i.ranks();
+            let mut out = m.list(|src| rank_in(&ranks, src));
             util::shuffle(&mut out);
             out.truncate(n as usize);
             Ok(out)
@@ -204,7 +247,37 @@ impl LarsenCore {
     }
 }
 
+/// Rang d'une source : (préférence du serveur, latence par paliers de 50 ms).
+pub(crate) type Rank = (u8, u32);
+
+pub(crate) fn rank_in(ranks: &HashMap<String, Rank>, source: &str) -> Rank {
+    ranks.get(source).copied().unwrap_or((u8::MAX, 0))
+}
+
 impl Inner {
+    /// Rang de chaque source configurée, règle commune (rules.rs). Une source Subsonic est
+    /// toujours à soi ; ajoutée à la main, ou locale si son adresse est privée.
+    pub(crate) fn ranks(&self) -> HashMap<String, Rank> {
+        let c = self.cfg();
+        let lat = self.latency.lock().unwrap();
+        let ms = |id: &str| lat.get(id).copied().unwrap_or(0) / 50;
+        let plex = c.plex_servers.iter().map(|s| {
+            let id = plex::source_id(&s.machine_id);
+            let r = (rules::server_rank(s.owned, &s.kind), ms(&id));
+            (id, r)
+        });
+        let ss = c.subsonic.iter().map(|s| (s.id.clone(), (rules::server_rank(true, if util::is_local_url(&s.url) { "local" } else { "manual" }), ms(&s.id))));
+        plex.chain(ss).collect()
+    }
+
+    /// Temps de réponse d'une source, retenu pour départager deux copies équivalentes.
+    pub(crate) fn note_latency(&self, source: &str, since: Instant) {
+        let ms = since.elapsed().as_millis().min(60_000) as u32;
+        let mut m = self.latency.lock().unwrap();
+        let v = rules::smooth_latency(m.get(source).copied(), ms);
+        m.insert(source.to_string(), v);
+    }
+
     /// Garde les groupes de doublons (uid → toutes les copies).
     pub(crate) fn remember(&self, m: &Merger<Track>) {
         let mut map = self.alts.lock().unwrap();
@@ -306,7 +379,7 @@ mod tests {
         for (k, x) in [a2.clone(), b.clone(), c.clone(), d.clone()].into_iter().enumerate() {
             m.add(x, k, 0);
         }
-        let l = m.list();
+        let l = m.list(|_| 0);
         assert_eq!(l.len(), 2);
         assert_eq!(l[0].uid, a2.uid);
         assert_eq!(l[1].uid, c.uid);
@@ -319,16 +392,16 @@ mod tests {
         e.guid = Some("plex://track/1".into());
         let mut f = t("plex:b", "2", "Daft Punk", "One More Time", 320_000);
         f.guid = Some("plex://track/2".into());
-        assert_eq!(dedupe(vec![e, f]).list().len(), 2);
+        assert_eq!(dedupe(vec![e, f]).list(|_| 0).len(), 2);
         // Deux MBID différents non plus ; un même MBID fusionne malgré des textes différents.
         let mut g = a.clone();
         g.mbid = Some("m1".into());
         let mut h = b.clone();
         h.mbid = Some("m2".into());
-        assert_eq!(dedupe(vec![g.clone(), h]).list().len(), 2);
+        assert_eq!(dedupe(vec![g.clone(), h]).list(|_| 0).len(), 2);
         let mut k = t("ss-3", "z", "Autre", "Nom", 1);
         k.mbid = Some("m1".into());
-        assert_eq!(dedupe(vec![g, k]).list().len(), 1);
+        assert_eq!(dedupe(vec![g, k]).list(|_| 0).len(), 1);
         // Le même élément du même serveur n'est compté qu'une fois.
         assert_eq!(dedupe(vec![a.clone(), a]).duplicates().len(), 0);
     }
@@ -341,7 +414,7 @@ mod tests {
             x.mbid = mbid.map(Into::into);
             x
         };
-        let n = |v: Vec<Track>| dedupe(v).list().len();
+        let n = |v: Vec<Track>| dedupe(v).list(|_| 0).len();
         let base = |src: &str, id: &str| t(src, id, "Daft Punk", "One More Time", 320_000);
         // Même GUID sur trois serveurs : un groupe.
         let g = Some("plex://track/x");
@@ -357,7 +430,7 @@ mod tests {
                 u
             }).collect();
             d.sort();
-            (dedupe(o.iter().map(|&i| v[i].clone()).collect()).list().len(), d)
+            (dedupe(o.iter().map(|&i| v[i].clone()).collect()).list(|_| 0).len(), d)
         };
         let first = shape(&orders[0]);
         assert_eq!(first.0, 2);
@@ -379,8 +452,8 @@ mod tests {
         // Accents et casse.
         assert_eq!(n(vec![t("plex:a", "1", "Beyoncé", "Halo", 200_000), t("ss-1", "x", "BEYONCE", "HALO", 200_000)]), 1);
         // Artistes homonymes : sans identifiant dans le modèle iOS, réunis par le nom.
-        let ar = |src: &str, id: &str| Artist { uid: crate::model::uid(src, id), source_id: src.into(), id: id.into(), name: "Nirvana".into(), artwork: None, album_count: 0, liked: false };
-        assert_eq!(dedupe(vec![ar("plex:a", "1"), ar("ss-1", "2")]).list().len(), 1);
+        let ar = |src: &str, id: &str| Artist { uid: crate::model::uid(src, id), source_id: src.into(), id: id.into(), name: "Nirvana".into(), artwork: None, album_count: 0, liked: false, guid: None, mbid: None };
+        assert_eq!(dedupe(vec![ar("plex:a", "1"), ar("ss-1", "2")]).list(|_| 0).len(), 1);
     }
 
     #[test]
@@ -388,14 +461,25 @@ mod tests {
         let mut m: Merger<Album> = Merger::default();
         let al = |src: &str, title: &str| Album {
             uid: crate::model::uid(src, title), source_id: src.into(), id: title.into(), title: title.into(), artist: "Air".into(), artist_id: None,
-            year: 0, track_count: 0, artwork: None, rating: 0, liked: false, kind: String::new(),
+            year: 0, track_count: 0, artwork: None, rating: 0, liked: false, kind: String::new(), guid: None, mbid: None,
         };
         m.add(al("ss-1", "Talkie Walkie"), 1, 0);
         m.add(al("ss-1", "Moon Safari"), 0, 0);
         m.add(al("plex:a", "Moon Safari"), 0, 1);
-        let l = m.list();
+        let l = m.list(|_| 0);
         assert_eq!(l.iter().map(|a| a.title.as_str()).collect::<Vec<_>>(), ["Moon Safari", "Talkie Walkie"]);
         assert_eq!(l[0].source_id, "ss-1");
+        // La copie montrée est celle du serveur préféré, sans changer l'ordre des œuvres.
+        let l = m.list(|src| src != "plex:a");
+        assert_eq!(l.iter().map(|a| (a.title.as_str(), a.source_id.as_str())).collect::<Vec<_>>(), [("Moon Safari", "plex:a"), ("Talkie Walkie", "ss-1")]);
+        // Identifiants : même MBID malgré deux titres, GUID différents malgré le même titre.
+        let with = |mut a: Album, g: Option<&str>, m: Option<&str>| {
+            a.guid = g.map(Into::into);
+            a.mbid = m.map(Into::into);
+            a
+        };
+        assert_eq!(dedupe(vec![with(al("ss-1", "Moon Safari"), None, Some("m")), with(al("plex:a", "Moon Safari (Deluxe)"), None, Some("m"))]).list(|_| 0).len(), 1);
+        assert_eq!(dedupe(vec![with(al("plex:b", "Moon Safari"), Some("plex://album/1"), None), with(al("plex:a", "Moon Safari"), Some("plex://album/2"), None)]).list(|_| 0).len(), 2);
     }
 
     #[test]

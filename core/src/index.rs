@@ -379,7 +379,8 @@ impl Inner {
     /// Page fusionnée : chaque groupe de copies devient la copie préférée (serveur à soi, source
     /// toujours configurée) et la liste de ses serveurs.
     fn merged<T: DeserializeOwned>(&self, kind: &str, sort: &str, offset: u32, limit: u32, libs: &[String]) -> Res<(u32, Vec<(T, Vec<String>)>, Vec<IndexLetter>)> {
-        let known: HashMap<String, (bool, String)> = self.libraries().into_iter().map(|l| (l.source_id, (l.owned, l.server_name))).collect();
+        let ranks = self.ranks();
+        let known: HashMap<String, String> = self.libraries().into_iter().map(|l| (l.source_id, l.server_name)).collect();
         let v = self.read_index(|c| larsen_index::query(c, kind, sort, offset as i64, limit as i64, libs, Shape::Obj).map(Some))?;
         let Some(v) = v else { return Ok((0, Vec::new(), Vec::new())) };
         let items = v["items"]
@@ -388,10 +389,10 @@ impl Inner {
             .flatten()
             .filter_map(|group| {
                 let mut copies: Vec<&Value> = group.as_array()?.iter().filter(|x| known.contains_key(x["srv"].as_str().unwrap_or(""))).collect();
-                copies.sort_by_key(|x| !known[x["srv"].as_str().unwrap_or("")].0);
+                copies.sort_by_key(|x| crate::multi::rank_in(&ranks, x["srv"].as_str().unwrap_or("")));
                 let mut servers: Vec<String> = Vec::new();
                 for x in &copies {
-                    let name = known[x["srv"].as_str().unwrap_or("")].1.clone();
+                    let name = known[x["srv"].as_str().unwrap_or("")].clone();
                     if !servers.contains(&name) {
                         servers.push(name);
                     }

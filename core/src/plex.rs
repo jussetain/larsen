@@ -443,6 +443,8 @@ pub fn album(v: &Value, src: &str) -> Album {
         rating,
         liked: rating >= 10,
         kind: album_kind(v),
+        guid: opt(v, "guid").filter(|g| g.starts_with("plex://")),
+        mbid: mbid_of(v),
         id,
     }
 }
@@ -456,6 +458,8 @@ pub fn artist(v: &Value, src: &str) -> Artist {
         artwork: art(src, opt(v, "thumb")),
         album_count: u32_of(v, "childCount"),
         liked: rating_of(v) >= 10,
+        guid: opt(v, "guid").filter(|g| g.starts_with("plex://")),
+        mbid: mbid_of(v),
         id,
     }
 }

@@ -134,6 +134,13 @@ pub struct Album {
     #[serde(default)]
     #[uniffi(default)]
     pub kind: String,
+    /// GUID Plex et identifiant MusicBrainz (dédoublonnage), comme pour les titres.
+    #[serde(default)]
+    #[uniffi(default)]
+    pub guid: Option<String>,
+    #[serde(default)]
+    #[uniffi(default)]
+    pub mbid: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
@@ -145,6 +152,13 @@ pub struct Artist {
     pub artwork: Option<String>,
     pub album_count: u32,
     pub liked: bool,
+    /// GUID Plex et identifiant MusicBrainz (dédoublonnage), comme pour les titres.
+    #[serde(default)]
+    #[uniffi(default)]
+    pub guid: Option<String>,
+    #[serde(default)]
+    #[uniffi(default)]
+    pub mbid: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
@@ -606,4 +620,21 @@ pub struct VideoVersion {
     pub height: u32,
     pub audio: Vec<VideoTrackOption>,
     pub subtitles: Vec<VideoTrackOption>,
+}
+
+/// Réglage du volume entre les titres (ReplayGain).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum VolumeMode {
+    Off,
+    /// Album s'il est lu dans l'ordre, titre sinon.
+    Auto,
+    Track,
+    Album,
+}
+
+/// Films ou séries réunis, avec les serveurs qui n'ont pas répondu.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct VideoListing {
+    pub entries: Vec<VideoEntry>,
+    pub unreachable: Vec<String>,
 }

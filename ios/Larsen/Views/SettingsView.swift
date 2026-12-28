@@ -60,7 +60,8 @@ struct SettingsView: View {
                         }
                     }
                     Menu {
-                        if !model.hasPlex {
+                        // Un serveur Plex ajouté à la main n'empêche pas de lier un compte.
+                        if !model.hasPlexAccount {
                             Button {
                                 addSheet = .plex
                             } label: {
@@ -149,7 +150,15 @@ struct SettingsView: View {
                         Text("192 kbit/s").tag(UInt32(192))
                         Text("128 kbit/s").tag(UInt32(128))
                     }
-                    Toggle("Normaliser le volume", isOn: Binding(get: { model.normalize }, set: { model.normalize = $0 }))
+                    Picker("Normaliser le volume", selection: Binding(get: { model.volumeMode }, set: {
+                        model.volumeMode = $0
+                        player.updateNeighbours()
+                    })) {
+                        Text("Désactivé").tag(VolumeMode.off)
+                        Text("Auto").tag(VolumeMode.auto)
+                        Text("Titre").tag(VolumeMode.track)
+                        Text("Album").tag(VolumeMode.album)
+                    }
                     Picker("Fondu entre les titres", selection: Binding(get: { player.fadeSeconds }, set: { player.fadeSeconds = $0 })) {
                         Text("Aucun").tag(0.0)
                         ForEach([2.0, 4.0, 6.0, 8.0, 10.0, 12.0], id: \.self) { Text("\(Int($0)) s").tag($0) }
@@ -162,7 +171,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Lecture").auraNote()
                 } footer: {
-                    Text("« Originale » lit le fichier tel quel (FLAC, ALAC…) ; les formats que l'iPhone ne lit pas sont convertis par le serveur. « Précharger » télécharge à l'avance les prochains titres de la file : ils se lisent même sans réseau.").auraNote()
+                    Text("« Originale » lit le fichier tel quel (FLAC, ALAC…) ; les formats que l'iPhone ne lit pas sont convertis par le serveur. « Auto » garde les écarts de volume d'un album lu dans l'ordre et égalise les titres sinon. Aucun fondu entre deux titres d'un même album. « Précharger » télécharge à l'avance les prochains titres de la file : ils se lisent même sans réseau.").auraNote()
                 }
 
                 Section {

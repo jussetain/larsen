@@ -17,14 +17,15 @@
 //! Authentification : `Authorization: Bearer <clé d'appareil>` (la clé obtenue par
 //! « Se connecter avec gregoarr », rangée comme clé d'API de la source).
 
-use crate::model::{PlaybackState, StreamInfo, VideoEntry, VideoItem, VideoKind, VideoLibrary, VideoMethod, VideoSource, VideoVersion};
+use crate::model::{PlaybackState, StreamInfo, VideoEntry, VideoItem, VideoKind, VideoLibrary, VideoListing, VideoMethod, VideoSource, VideoVersion};
 use crate::CoreError;
 use reqwest::Method;
 use crate::store::Config;
 use crate::{parse_library, plex, Lib, Res};
 use crate::util::norm;
 use std::collections::{BTreeMap, HashMap};
-use crate::{on_rt, subsonic, LarsenCore};
+use crate::multi::rank_in;
+use crate::{on_rt, rules, subsonic, LarsenCore};
 use futures::future::join_all;
 use serde_json::Value;
 use std::time::Duration;
@@ -77,23 +78,14 @@ fn server_name(cfg: &Config, source_id: &str) -> String {
     plex::machine_of(source_id).and_then(|m| cfg.plex_servers.iter().find(|s| s.machine_id == m)).map(|s| s.name.clone()).unwrap_or_else(|| "Plex".into())
 }
 
-/// Préférence d'une copie d'après la config (serveur à soi, type de connexion retenu).
-fn copy_rank(cfg: &Config, v: &VideoItem) -> u8 {
-    let kind = plex::machine_of(&v.source_id).and_then(|m| cfg.plex_servers.iter().find(|s| s.machine_id == m)).map(|s| s.kind.as_str()).unwrap_or("remote");
-    server_rank(v.owned, kind)
-}
+const UNREACHABLE: &str = "Aucun serveur ne répond. Vérifiez le réseau, puis réessayez.";
 
-/// Préférence d'une copie selon son serveur (plus petit = meilleur) : à soi, puis connexion
-/// locale, ajoutée à la main, distante, relais.
-pub fn server_rank(owned: bool, kind: &str) -> u8 {
-    let link = match kind {
-        "local" => 0,
-        "manual" => 1,
-        "remote" => 2,
-        "relay" => 3,
-        _ => 2,
-    };
-    if owned { link } else { 10 + link }
+/// Réponses obtenues ; une erreur si des serveurs étaient interrogés et qu'aucun n'a répondu.
+fn reached<T>(answers: Vec<Option<T>>) -> Res<Vec<T>> {
+    if !answers.is_empty() && answers.iter().all(Option::is_none) {
+        return Err(CoreError::msg(UNREACHABLE));
+    }
+    Ok(answers.into_iter().flatten().collect())
 }
 
 #[derive(Default, Clone)]
@@ -169,9 +161,18 @@ fn find(p: &mut [usize], x: usize) -> usize {
     r
 }
 
-/// Réunit les copies d'une même œuvre. `rank` : préférence de la copie (voir `server_rank`).
+/// Œuvre faite de ces copies, la préférée d'abord ; reprise = position de la dernière lecture.
+fn entry_of<R: Ord>(mut copies: Vec<VideoItem>, rank: impl Fn(&VideoItem) -> R) -> VideoEntry {
+    copies.sort_by(|a, b| (rank(a), &a.source_id, &a.id).cmp(&(rank(b), &b.source_id, &b.id)));
+    let last = copies.iter().filter(|c| c.last_viewed_at > 0).max_by_key(|c| (c.last_viewed_at, std::cmp::Reverse(rank(c))));
+    let resume_ms = last.filter(|c| !c.watched).map_or(0, |c| c.view_offset_ms);
+    let watched = copies.iter().any(|c| c.watched);
+    VideoEntry { item: copies[0].clone(), copies, resume_ms, watched }
+}
+
+/// Réunit les copies d'une même œuvre. `rank` : préférence de la copie (voir rules.rs).
 /// Le résultat ne dépend pas de l'ordre des éléments.
-pub fn group(mut list: Vec<VideoItem>, rank: impl Fn(&VideoItem) -> u8) -> Vec<VideoEntry> {
+pub fn group<R: Ord>(mut list: Vec<VideoItem>, rank: impl Fn(&VideoItem) -> R) -> Vec<VideoEntry> {
     list.sort_by(|a, b| (&a.source_id, &a.id).cmp(&(&b.source_id, &b.id)));
     list.dedup_by(|a, b| a.source_id == b.source_id && a.id == b.id);
     let n = list.len();
@@ -247,13 +248,7 @@ pub fn group(mut list: Vec<VideoItem>, rank: impl Fn(&VideoItem) -> u8) -> Vec<V
     }
     groups
         .into_values()
-        .map(|mut copies| {
-            copies.sort_by(|a, b| (rank(a), &a.source_id, &a.id).cmp(&(rank(b), &b.source_id, &b.id)));
-            let last = copies.iter().filter(|c| c.last_viewed_at > 0).max_by_key(|c| (c.last_viewed_at, std::cmp::Reverse(rank(c))));
-            let resume_ms = last.filter(|c| !c.watched).map_or(0, |c| c.view_offset_ms);
-            let watched = copies.iter().any(|c| c.watched);
-            VideoEntry { item: copies[0].clone(), copies, resume_ms, watched }
-        })
+        .map(|copies| entry_of(copies, &rank))
         .collect()
 }
 
@@ -264,19 +259,19 @@ impl LarsenCore {
     pub async fn video_children(&self, copies: Vec<VideoItem>) -> Res<Vec<VideoEntry>> {
         let i = self.inner.clone();
         on_rt(async move {
-            let cfg = i.cfg();
+            let ranks = i.ranks();
             let jobs = copies.iter().filter(|c| is_key(&c.id)).map(|c| {
                 let i = &i;
                 async move {
                     let path = format!("/library/metadata/{}/children?includeGuids=1", c.id);
                     match tokio::time::timeout(LIST_TIMEOUT, i.plex_get(&c.source_id, &path)).await {
-                        Ok(Ok(v)) => plex::video_items(&v, &c.source_id, c.owned),
-                        _ => Vec::new(),
+                        Ok(Ok(v)) => Some(plex::video_items(&v, &c.source_id, c.owned)),
+                        _ => None,
                     }
                 }
             });
-            let all: Vec<VideoItem> = join_all(jobs).await.into_iter().flatten().collect();
-            let mut out = group(all, |v| copy_rank(&cfg, v));
+            let all: Vec<VideoItem> = reached(join_all(jobs).await)?.into_iter().flatten().collect();
+            let mut out = group(all, |v| rank_in(&ranks, &v.source_id));
             out.sort_by_key(|e| (e.item.season, e.item.episode, norm(&e.item.title)));
             Ok(out)
         })
@@ -289,19 +284,47 @@ impl LarsenCore {
         let i = self.inner.clone();
         on_rt(async move {
             let cfg = i.cfg();
+            let ranks = i.ranks();
             let jobs = copies.iter().filter(|c| is_key(&c.id)).map(|c| {
                 let i = &i;
                 let name = server_name(&cfg, &c.source_id);
                 async move {
                     match tokio::time::timeout(LIST_TIMEOUT, i.plex_get(&c.source_id, &format!("/library/metadata/{}", c.id))).await {
-                        Ok(Ok(v)) => plex::parse_versions(&v, c, &name),
-                        _ => Vec::new(),
+                        Ok(Ok(v)) => Some(plex::parse_versions(&v, c, &name)),
+                        _ => None,
                     }
                 }
             });
-            let mut all: Vec<VideoVersion> = join_all(jobs).await.into_iter().flatten().collect();
-            all.sort_by_key(|v| (copy_rank(&cfg, &v.copy), v.media_index, std::cmp::Reverse(v.height)));
+            let mut all: Vec<VideoVersion> = reached(join_all(jobs).await)?.into_iter().flatten().collect();
+            all.sort_by_key(|v| (rank_in(&ranks, &v.copy.source_id), v.media_index, std::cmp::Reverse(v.height)));
             Ok(all)
+        })
+        .await
+    }
+
+    /// État à jour d'une œuvre après une lecture (vu, position), relu sur toutes ses copies ; une
+    /// copie injoignable garde son dernier état connu.
+    pub async fn video_refresh(&self, copies: Vec<VideoItem>) -> Res<VideoEntry> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            if copies.is_empty() {
+                return Err(CoreError::msg("Vidéo Plex invalide."));
+            }
+            let ranks = i.ranks();
+            let jobs = copies.iter().map(|c| {
+                let i = &i;
+                async move {
+                    let path = format!("/library/metadata/{}?includeGuids=1", check_key(&c.id).ok()?);
+                    let v = tokio::time::timeout(LIST_TIMEOUT, i.plex_get(&c.source_id, &path)).await.ok()?.ok()?;
+                    plex::video_items(&v, &c.source_id, c.owned).into_iter().next()
+                }
+            });
+            let answers = join_all(jobs).await;
+            if answers.iter().all(Option::is_none) {
+                return Err(CoreError::msg(UNREACHABLE));
+            }
+            let copies: Vec<VideoItem> = answers.into_iter().zip(copies.iter()).map(|(new, old)| new.unwrap_or_else(|| old.clone())).collect();
+            Ok(entry_of(copies, |v| rank_in(&ranks, &v.source_id)))
         })
         .await
     }
@@ -349,8 +372,7 @@ impl LarsenCore {
     /// À l'arrêt : la position va aussi vers les autres copies (/:/progress) ; au-delà de 90 %
     /// de la durée, l'œuvre est marquée vue partout.
     pub async fn video_stopped(&self, copies: Vec<VideoItem>, played: VideoItem, position_ms: u64) -> Res<()> {
-        let done = played.duration_ms > 0 && position_ms * 10 >= played.duration_ms * 9;
-        if done {
+        if rules::playback_done(position_ms, played.duration_ms) {
             return self.video_set_watched(copies, true).await;
         }
         let i = self.inner.clone();
@@ -392,27 +414,35 @@ impl LarsenCore {
     }
 
     /// Films ou séries des bibliothèques données, chaque œuvre une seule fois (toutes ses copies
-    /// réunies), triés par titre. Une bibliothèque injoignable est ignorée.
-    pub async fn video_list(&self, library_ids: Vec<String>) -> Res<Vec<VideoEntry>> {
+    /// réunies), triés par titre, et les serveurs injoignables. Erreur si aucun n'a répondu.
+    pub async fn video_list(&self, library_ids: Vec<String>) -> Res<VideoListing> {
         let i = self.inner.clone();
         on_rt(async move {
             let cfg = i.cfg();
+            let ranks = i.ranks();
             let jobs = library_ids.iter().map(|id| {
                 let i = &i;
-                let owned = cfg.plex_video_libraries.iter().find(|l| &l.id == id).map(|l| l.owned);
+                let lib = cfg.plex_video_libraries.iter().find(|l| &l.id == id);
                 async move {
-                    let (Ok(Lib::Plex { source, section }), Some(owned)) = (parse_library(id), owned) else { return Vec::new() };
+                    let (Ok(Lib::Plex { source, section }), Some(lib)) = (parse_library(id), lib) else { return Ok(Vec::new()) };
                     let path = format!("/library/sections/{section}/all?includeGuids=1");
                     match tokio::time::timeout(LIST_TIMEOUT, i.plex_get(&source, &path)).await {
-                        Ok(Ok(v)) => plex::video_items(&v, &source, owned),
-                        _ => Vec::new(),
+                        Ok(Ok(v)) => Ok(plex::video_items(&v, &source, lib.owned)),
+                        _ => Err(lib.server_name.clone()),
                     }
                 }
             });
-            let all: Vec<VideoItem> = join_all(jobs).await.into_iter().flatten().collect();
-            let mut out = group(all, |v| copy_rank(&cfg, v));
-            out.sort_by(|a, b| (norm(&a.item.title), a.item.year).cmp(&(norm(&b.item.title), b.item.year)));
-            Ok(out)
+            let answers = join_all(jobs).await;
+            let mut unreachable: Vec<String> = answers.iter().filter_map(|a| a.as_ref().err().cloned()).collect();
+            unreachable.sort();
+            unreachable.dedup();
+            if !answers.is_empty() && answers.iter().all(Result::is_err) {
+                return Err(CoreError::msg(format!("Serveur injoignable : {}.", unreachable.join(", "))));
+            }
+            let all: Vec<VideoItem> = answers.into_iter().flatten().flatten().collect();
+            let mut entries = group(all, |v| rank_in(&ranks, &v.source_id));
+            entries.sort_by(|a, b| (norm(&a.item.title), a.item.year).cmp(&(norm(&b.item.title), b.item.year)));
+            Ok(VideoListing { entries, unreachable })
         })
         .await
     }
@@ -518,7 +548,7 @@ mod tests {
         let mut maison = ids(mv("plex:b", "7", "La Cité perdue", 1999), Some("101"), None);
         maison.owned = true;
         let ami = ids(mv("plex:a", "1", "The Lost City", 1999), Some("101"), None);
-        let g = group(vec![ami.clone(), maison.clone()], |v| server_rank(v.owned, "remote"));
+        let g = group(vec![ami.clone(), maison.clone()], |v| rules::server_rank(v.owned, "remote"));
         assert_eq!(g.len(), 1);
         assert_eq!(g[0].item.source_id, "plex:b");
         // TMDB différents, même titre et même année : deux œuvres (remake, homonyme).

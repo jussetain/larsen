@@ -32,6 +32,7 @@ mod multi;
 mod opus;
 mod playlists;
 mod remote;
+mod rules;
 mod plex;
 mod store;
 mod subsonic;
@@ -39,6 +40,7 @@ mod util;
 mod video;
 
 pub use error::CoreError;
+pub use rules::*;
 pub use model::*;
 pub use store::SecretStore;
 
@@ -130,6 +132,8 @@ struct Inner {
     alts: Mutex<HashMap<String, Arc<Vec<Track>>>>,
     /// Nombre de titres par bibliothèque (mix au prorata), avec l'heure de la mesure.
     sizes: Mutex<HashMap<String, (u64, Instant)>>,
+    /// Temps de réponse par source, en ms (choix d'une copie à égalité de serveur).
+    latency: Mutex<HashMap<String, u32>>,
     /// Index local de la bibliothèque commune (index.rs).
     index: index::IndexState,
     /// Connexions Plex vérifiées récemment (serveur → heure) : le flux confié au lecteur part
@@ -175,6 +179,7 @@ impl LarsenCore {
             flushing: AtomicBool::new(false),
             alts: Mutex::new(HashMap::new()),
             sizes: Mutex::new(HashMap::new()),
+            latency: Mutex::new(HashMap::new()),
             live: Mutex::new(HashMap::new()),
             upgraded: Mutex::new(HashMap::new()),
             link: Mutex::new(None),
@@ -585,8 +590,18 @@ impl LarsenCore {
         on_rt(async move {
             match parse_library(&library_id)? {
                 Lib::Plex { source, section } => {
-                    let path = format!("/library/sections/{section}/all?type=10&userRating%3E%3E=9&sort=lastViewedAt:desc&includeGuids=1&{}", plex::page(0, 500));
-                    Ok(plex::tracks_of(&i.plex_get(&source, &path).await?, &source))
+                    // Toutes les pages : la liste doit contenir tous les cœurs pleins, et eux seuls.
+                    let mut out: Vec<Track> = Vec::new();
+                    for page in 0..20 {
+                        let path = format!("/library/sections/{section}/all?type=10&userRating%3E%3E=9&sort=lastViewedAt:desc&includeGuids=1&{}", plex::page(page * 500, 500));
+                        let tracks = plex::tracks_of(&i.plex_get(&source, &path).await?, &source);
+                        let last = tracks.len() < 500;
+                        out.extend(tracks.into_iter().filter(|t| t.liked));
+                        if last {
+                            break;
+                        }
+                    }
+                    Ok(out)
                 }
                 Lib::Subsonic { source } => {
                     let r = i.ss_call(&source, "getStarred2", &[]).await?;
@@ -1130,8 +1145,12 @@ impl Inner {
         let m = plex::machine_of(source_id).ok_or("Source Plex invalide.")?;
         let cid = self.cfg().client_id;
         let c = self.plex_conn(m)?;
+        let t = Instant::now();
         match plex::send(&self.http, &cid, &c, method.clone(), path).await {
-            Ok(v) => Ok(v),
+            Ok(v) => {
+                self.note_latency(source_id, t);
+                Ok(v)
+            }
             Err(f) if f.net => {
                 let c = self.reconnect(m).await.map_err(|_| CoreError::msg(f.msg.clone()))?;
                 Ok(plex::send(&self.http, &cid, &c, method, path).await?)
@@ -1173,7 +1192,12 @@ impl Inner {
 
     async fn ss_call(&self, id: &str, endpoint: &str, extra: &[(&str, String)]) -> Res<Value> {
         let c = self.ss_conn(id)?;
-        self.ss_call_with(c, endpoint, extra).await
+        let t = Instant::now();
+        let r = self.ss_call_with(c, endpoint, extra).await;
+        if r.is_ok() {
+            self.note_latency(id, t);
+        }
+        r
     }
 
     /// Appel avec repli « mot de passe hexadécimal » si le serveur refuse le jeton (erreur 41).

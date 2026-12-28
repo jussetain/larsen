@@ -16,11 +16,18 @@ struct VideoGridView: View {
     private var all: [VideoEntry] { kind == .movie ? catalog.movies : catalog.shows }
     private var shown: [VideoEntry] {
         let q = filter.trimmingCharacters(in: .whitespaces)
-        return q.isEmpty ? all : all.filter { VideoCatalog.matches($0, q) }
+        return q.isEmpty ? all : VideoCatalog.matching(q, in: all)
     }
 
     var body: some View {
         ScrollView {
+            if !all.isEmpty && !catalog.unreachable.isEmpty {
+                Label("Serveur injoignable : \(catalog.unreachable.joined(separator: ", "))", systemImage: "wifi.exclamationmark")
+                    .font(.aura(.footnote, .semibold))
+                    .foregroundStyle(Color.auraMuted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
+            }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 104, maximum: 170), spacing: 12, alignment: .top)], spacing: 24) {
                 ForEach(shown, id: \.item.uid) { e in
                     NavigationLink(value: e) { PosterCard(entry: e) }
@@ -45,7 +52,17 @@ struct VideoGridView: View {
                 AuraSkeleton(shape: .posters, count: 12).page()
             } else if all.isEmpty, let e = catalog.errorText {
                 AuraErrorView("Connexion impossible", e) { await catalog.load(force: true) }
-            } else if !all.isEmpty && shown.isEmpty {
+            } else if all.isEmpty {
+                // Des bibliothèques, mais rien dedans (ou pas encore lu par le serveur).
+                AuraEmptyView(
+                    kind == .movie ? "Aucun film" : "Aucune série",
+                    systemImage: kind == .movie ? "film" : "tv",
+                    message: catalog.unreachable.isEmpty
+                        ? "Vos bibliothèques sont vides pour l'instant."
+                        : "Serveur injoignable : \(catalog.unreachable.joined(separator: ", ")).",
+                    actionTitle: "Réessayer"
+                ) { await catalog.load(force: true) }
+            } else if shown.isEmpty {
                 AuraEmptyView("Aucun résultat", systemImage: "magnifyingglass", message: "Rien ne correspond à « \(filter) ».")
             }
         }
@@ -276,6 +293,13 @@ struct VideoDetailView: View {
             }
             .presentationDetents([.medium, .large])
         }
+        // Lecture finie (ici ou depuis un épisode) : la fiche reprend l'état des serveurs.
+        .onChange(of: catalog.updated[entry.item.uid]) { _, fresh in
+            if let fresh { entry = fresh }
+        }
+        .onChange(of: catalog.updated.count) {
+            if v.kind == .show || v.kind == .season { Task { await loadChildren() } }
+        }
         .task(id: entry.item.uid) {
             if v.kind == .show || v.kind == .season { await loadChildren() }
         }
@@ -374,8 +398,7 @@ struct VideoDetailView: View {
         defer { starting = false }
         await loadVersions()
         guard let first = versions.first else { return }
-        video.play(VideoRequest(entry: entry, version: first, audio: nil, subtitle: nil, startMs: startMs))
-        catalog.invalidate()
+        video.play(VideoRequest(entry: entry, version: first, audio: nil, subtitle: nil, startMs: startMs, versions: versions))
     }
 
     /// Bande-annonce : recherche dans le navigateur (Plex ne la sert pas aux applications tierces).
@@ -502,7 +525,7 @@ struct VersionSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Lire") {
                         guard let version else { return }
-                        play(VideoRequest(entry: entry, version: version, audio: audio, subtitle: subtitle >= 0 ? subtitle : nil, startMs: entry.resumeMs))
+                        play(VideoRequest(entry: entry, version: version, audio: audio, subtitle: subtitle >= 0 ? subtitle : nil, startMs: entry.resumeMs, versions: versions))
                     }
                     .bold()
                     .disabled(version == nil)

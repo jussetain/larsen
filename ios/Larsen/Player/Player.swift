@@ -55,10 +55,16 @@ final class Player {
     private(set) var stopAfterTrack = false
     /// Fondu en fin et en début de titre, en secondes (0 : aucun). Réglages › Lecture.
     var fadeSeconds: Double = UserDefaults.standard.double(forKey: "larsen.fade") {
-        didSet { UserDefaults.standard.set(fadeSeconds, forKey: "larsen.fade") }
+        didSet {
+            UserDefaults.standard.set(fadeSeconds, forKey: "larsen.fade")
+            updateNeighbours()
+        }
     }
     /// Atténuation de normalisation (ReplayGain) du titre en cours, 0…1.
     @ObservationIgnored private var gainFactor: Float = 1
+    /// Fondus du titre en cours, en secondes (0 entre deux titres d'un même album).
+    @ObservationIgnored private var fadeIn: Double = 0
+    @ObservationIgnored private var fadeOut: Double = 0
     @ObservationIgnored private var triedAlternates: Set<String> = []
     @ObservationIgnored private var restored = false
     @ObservationIgnored private var savedMark = ""
@@ -579,6 +585,7 @@ final class Player {
         Task { @MainActor [weak self] in
             guard let self else { return }
             self.prefetchPending = false
+            self.updateNeighbours()
             var next = self.upcoming
             if self.repeatMode == .all, self.index > 0 { next += self.queue[..<self.index] }
             self.prefetch.update(current: self.current, upcoming: self.repeatMode == .one ? [] : next)
@@ -609,14 +616,29 @@ final class Player {
             load(index, autoplay: true, at: position)
             return
         }
-        // Serveur injoignable : une autre copie connue du même titre prend le relais.
-        if let t = current, !triedAlternates.contains(t.uid),
-           let alt = core.trackAlternates(track: t).first(where: { $0.uid != t.uid }) {
+        // Serveur injoignable : une autre copie du même titre prend le relais, au même endroit.
+        if let t = current, !triedAlternates.contains(t.uid) {
             triedAlternates.insert(t.uid)
-            queue[index] = alt
-            load(index, autoplay: true)
+            let token = loadToken, at = position
+            Task {
+                let copies = await core.trackCopies(track: t)
+                guard token == loadToken, current?.uid == t.uid else { return }
+                if let alt = copies.first(where: { !triedAlternates.contains($0.uid) }) {
+                    log("Autre copie du titre")
+                    queue[index] = alt
+                    load(index, autoplay: true, at: at)
+                } else {
+                    giveUp(message)
+                }
+            }
             return
         }
+        giveUp(message)
+    }
+
+    /// Aucune copie lisible : on le dit et on passe au titre suivant.
+    private func giveUp(_ message: String) {
+        triedAlternates = []
         errors += 1
         model.toast("Lecture impossible : \(message)")
         if errors < 3, let n = nextIndex(auto: false), n != index {
@@ -655,10 +677,8 @@ final class Player {
     /// Volume = normalisation × fondu de début / fin de titre × fondu du minuteur (30 s).
     private func applyVolume() {
         var v = gainFactor
-        if fadeSeconds > 0, duration > fadeSeconds * 3 {
-            let f = fadeSeconds
-            v *= Float(min(1, max(0.05, position / f), max(0, (duration - position) / f)))
-        }
+        if fadeIn > 0, duration > fadeIn * 3 { v *= Float(min(1, max(0.05, position / fadeIn))) }
+        if fadeOut > 0, duration > fadeOut * 3 { v *= Float(min(1, max(0, (duration - position) / fadeOut))) }
         if case .at(let end) = sleep {
             v *= Float(min(1, max(0, end.timeIntervalSinceNow / 30)))
         }
@@ -707,13 +727,13 @@ final class Player {
         applyVolume()
         guard let t = current, isPlaying else { return }
         // Compteur de lectures du serveur : à 90 % du titre.
-        if !scrobbled, duration > 20, position / duration >= 0.9 {
+        if !scrobbled, playbackDone(positionMs: UInt64(max(0, position) * 1000), durationMs: UInt64(max(0, duration) * 1000)) {
             scrobbled = true
             let core = self.core
             Task { try? await core.scrobble(track: t) }
         }
         // Last.fm : après la moitié du titre ou 4 minutes d'écoute réelle (règle Last.fm).
-        if !lastfmDone, model.lastfmUser != nil, duration > 30, listened >= min(duration / 2, 240) {
+        if !lastfmDone, model.lastfmUser != nil, lastfmDue(listenedSecs: listened, durationSecs: duration) {
             lastfmDone = true
             let core = self.core, started = Int64(listenStart.timeIntervalSince1970)
             Task { await core.lastfmScrobble(track: t, startedAtUnix: started) }
@@ -739,6 +759,7 @@ final class Player {
         closeAbandoned()
         guard let item = engine.currentItem as? TrackItem, let p = preloaded, item === p else { return }
         // Passage automatique (ou « Suivant ») au titre préchargé.
+        triedAlternates = []
         finishListen()
         preloaded = nil
         index = preloadedIndex
@@ -937,14 +958,23 @@ final class Player {
         try? AVAudioSession.sharedInstance().setActive(true)
     }
 
+    /// Volume et fondus du titre en cours, d'après ses voisins dans la file (règles du cœur).
+    func updateNeighbours() {
+        guard let t = current else {
+            (gainFactor, fadeIn, fadeOut) = (1, 0, 0)
+            return
+        }
+        let before = index > 0 ? queue[index - 1] : nil
+        let after = nextIndex(auto: true).map { queue[$0] }
+        gainFactor = volumeFactor(mode: model.volumeMode, track: t, previous: before, next: after)
+        fadeIn = before.map { fadeBetween(settingSecs: fadeSeconds, a: $0, b: t) } ?? fadeSeconds
+        fadeOut = after.map { fadeBetween(settingSecs: fadeSeconds, a: t, b: $0) } ?? fadeSeconds
+    }
+
     // MARK: - Titre en cours : pochette, note, écran verrouillé
 
     private func trackChanged() {
-        if let t = current, model.normalize, let g = t.gainDb, g < 0 {
-            gainFactor = Float(pow(10, Double(g) / 20))
-        } else {
-            gainFactor = 1
-        }
+        updateNeighbours()
         if sleep == .endOfAlbum { stopAfterTrack = isLastOfAlbum }
         updateNowPlaying()
         waveform = []
