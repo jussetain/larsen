@@ -97,7 +97,7 @@ fn parse_start(base: &str, status: u16, bytes: &[u8]) -> Result<Start, String> {
     if status != 200 {
         let (code, msg) = server_error(bytes);
         return Err(match (code.as_str(), msg.is_empty()) {
-            ("too_many", true) => "Trop de demandes de connexion : réessaie dans quelques minutes.".into(),
+            ("too_many", true) => "Trop de demandes de connexion : réessayez dans quelques minutes.".into(),
             (_, false) => msg,
             _ => format!("gregoarr a refusé la demande de connexion (HTTP {status})."),
         });

@@ -692,7 +692,7 @@
         ${row('motion', 'Animations', 'Réduites : pas de mouvements d’ambiance ni de transitions (le réglage d’accessibilité de Windows est aussi respecté).', seg('motion', [['normal', 'Normales'], ['reduced', 'Réduites']], 'Animations'))}
         ${row('accentMode', 'Couleur d’accent', 'Tirée de la pochette du titre en cours, ou une couleur fixe de votre choix.', seg('accentMode', [['cover', 'Pochette'], ['fixed', 'Fixe']], 'Source de la couleur d’accent'))}
         <div class="set-swatches" data-row="accentColor">
-          ${['#f2b134', '#ff6aa0', '#8f7bff', '#4cc9f0', '#3ddc84', '#ff7a45', '#e8e3dc'].map((c) => `<button class="swatch" data-set="swatch" data-c="${c}" style="--sw:${c}" aria-label="Couleur ${c}"></button>`).join('')}
+          ${['#f0b23c', '#ff6b7d', '#b8a2ff', '#5cc8ff', '#4fdc9a', '#ff9a5c', '#f5f0e6'].map((c) => `<button class="swatch" data-set="swatch" data-c="${c}" style="--sw:${c}" aria-label="Couleur ${c}"></button>`).join('')}
           <label class="swatch custom" title="Couleur personnalisée"><input type="color" data-k="accentColor" aria-label="Couleur personnalisée"><span>${I.plus}</span></label>
         </div>
         ${row('compact', 'Affichage compact', 'Pochettes plus petites et listes plus serrées : plus de contenu à l’écran.', sw('compact', 'Affichage compact'))}

@@ -194,7 +194,7 @@ pub(crate) async fn resources(http: &Client, cid: &str, tok: &str) -> Result<Vec
     .await
     .map_err(|e| format!("Impossible de joindre plex.tv : {e}"))?;
     if r.status().as_u16() == 401 {
-        return Err("Session Plex expirée, reconnecte-toi.".into());
+        return Err("Session Plex expirée. Reconnectez-vous.".into());
     }
     if !r.status().is_success() {
         return Err(format!("plex.tv a répondu {}", r.status()));

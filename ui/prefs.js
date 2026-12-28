@@ -12,7 +12,7 @@
     ambient: 'normal',        // off | subtle | normal | intense
     motion: 'normal',         // normal | reduced
     accentMode: 'cover',      // cover | fixed
-    accentColor: '#f2b134',
+    accentColor: '#f0b23c',
     compact: false,
     hero: true,               // message d'accueil sur la page d'accueil
     defaultSection: '',       // '' = la dernière bibliothèque ouverte
@@ -31,6 +31,7 @@
     let s = {};
     try { s = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch { s = {}; }
     const out = { ...DEFAULTS, ...s };
+    if (/^#f2b134$/i.test(out.accentColor)) out.accentColor = DEFAULTS.accentColor;   // ancien jaune par défaut
     for (const [k, vals] of Object.entries(ENUMS)) if (!vals.includes(out[k])) out[k] = DEFAULTS[k];
     if (!/^#[0-9a-f]{6}$/i.test(out.accentColor)) out.accentColor = DEFAULTS.accentColor;
     if (!Array.isArray(out.hiddenShelves)) out.hiddenShelves = [];

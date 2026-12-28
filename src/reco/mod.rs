@@ -470,7 +470,7 @@ fn validate(s: SourceIn) -> Result<SourceCfg, String> {
         "listenbrainz" => {
             c.user = s.user.trim().trim_start_matches('@').to_string();
             if c.user.is_empty() || c.user.len() > 64 || c.user.contains('/') {
-                return Err("Saisis ton nom d'utilisateur ListenBrainz".into());
+                return Err("Saisissez votre nom d'utilisateur ListenBrainz".into());
             }
             if c.name.is_empty() {
                 c.name = "ListenBrainz".into();

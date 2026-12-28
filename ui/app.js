@@ -1171,7 +1171,7 @@ async function loginPlex() {
     showAuth('waiting');
     const started = Date.now();
     pollTimer = setInterval(async () => {
-      if (Date.now() - started > 5 * MIN) return showAuth('start', 'Délai dépassé, réessaie.');
+      if (Date.now() - started > 5 * MIN) return showAuth('start', 'Délai dépassé. Réessayez.');
       try {
         if (await invoke('login_poll', { id: pin.id })) { clearInterval(pollTimer); S.hasAccount = true; chooseServer(); }
       } catch { /* on réessaie */ }

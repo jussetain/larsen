@@ -294,7 +294,7 @@
   const NOTICE = {
     'no-control': 'Seul l’hôte contrôle la lecture dans cette jam',
     'no-edit': 'Seul l’hôte réorganise la file de cette jam',
-    'stale': 'La file a changé entre-temps : réessaie',
+    'stale': 'La file a changé entre-temps : réessayez',
   };
   function session(role, code, name) {
     return {
