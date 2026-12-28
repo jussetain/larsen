@@ -16,6 +16,11 @@ struct SearchView: View {
     /// Dernière recherche menée à son terme : tant qu'elle diffère de la saisie, on ne sait pas encore.
     @State private var searched = ""
     @State private var showSettings = false
+    /// Playlists de toutes les bibliothèques cherchées (chargées une fois).
+    @State private var allPlaylists: [Playlist] = []
+    @State private var playlists: [Playlist] = []
+    @AppStorage("larsen.search.recent") private var recentRaw = ""
+    private var recent: [String] { recentRaw.split(separator: "\n").map(String.init) }
     @State private var errorText: String?
 
     private var typed: String { query.trimmingCharacters(in: .whitespaces) }
@@ -23,7 +28,7 @@ struct SearchView: View {
     private var videos: [VideoEntry] { catalog.search(query) }
     /// Rien dans la bibliothèque (il peut rester des propositions à télécharger).
     private var notOwned: Bool {
-        videos.isEmpty && results.artists.isEmpty && results.albums.isEmpty && results.tracks.isEmpty
+        videos.isEmpty && playlists.isEmpty && results.artists.isEmpty && results.albums.isEmpty && results.tracks.isEmpty
     }
     private var isEmpty: Bool { notOwned && remote.albums.isEmpty && remote.songs.isEmpty }
     private var showDownloads: Bool {
@@ -37,6 +42,35 @@ struct SearchView: View {
                     DownloadsSection()
                 } header: {
                     SearchHeader(title: "Téléchargements")
+                }
+            }
+            if typed.isEmpty, !recent.isEmpty {
+                Section {
+                    ForEach(recent, id: \.self) { q in
+                        Button {
+                            query = q
+                        } label: {
+                            Label(q, systemImage: "clock")
+                                .font(.aura(.body, .semibold))
+                                .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .foregroundStyle(Color.auraText)
+                        .swipeActions {
+                            Button(role: .destructive) {
+                                recentRaw = recent.filter { $0 != q }.joined(separator: "\n")
+                            } label: {
+                                Label("Retirer", systemImage: "trash")
+                            }
+                        }
+                        .auraRow()
+                    }
+                    Button("Effacer les recherches récentes") { recentRaw = "" }
+                        .font(.aura(.footnote, .bold))
+                        .foregroundStyle(Color.auraMuted)
+                        .auraRow()
+                } header: {
+                    SearchHeader(title: "Recherches récentes")
                 }
             }
             if !videos.isEmpty {
@@ -69,6 +103,16 @@ struct SearchView: View {
                     }
                 } header: {
                     SearchHeader(title: "Albums")
+                }
+            }
+            if !playlists.isEmpty {
+                Section {
+                    ForEach(playlists, id: \.uid) { p in
+                        NavigationLink(value: p) { PlaylistRow(playlist: p) }
+                            .auraRow()
+                    }
+                } header: {
+                    SearchHeader(title: "Playlists")
                 }
             }
             if !results.tracks.isEmpty {
@@ -133,7 +177,7 @@ struct SearchView: View {
         .listStyle(.plain)
         .overlay {
             let q = query.trimmingCharacters(in: .whitespaces)
-            if q.isEmpty && showDownloads {
+            if q.isEmpty && (showDownloads || !recent.isEmpty) {
                 EmptyView()
             } else if q.isEmpty {
                 AuraEmptyView(
@@ -170,6 +214,8 @@ struct SearchView: View {
         .navigationTitle("Chercher")
         .searchable(text: $query, prompt: catalog.hasVideo ? "Musique, films, séries" : "Artistes, albums, titres")
         .autocorrectionDisabled()
+        .onSubmit(of: .search) { remember(typed) }
+        .task(id: model.libraryTaskID) { await loadPlaylists() }
         .task(id: "\(model.selectedLibrary?.id ?? "")|\(downloads.enabled)|\(query)") { await search() }
         .task { await catalog.load() }
         .onAppear { downloads.resume() }
@@ -179,6 +225,7 @@ struct SearchView: View {
         let q = query.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty, let lib = model.selectedLibrary else {
             results = SearchResults(artists: [], albums: [], tracks: [])
+            playlists = []
             remote = RemoteResults(albums: [], songs: [])
             errorText = nil
             remoteError = nil
@@ -197,6 +244,7 @@ struct SearchView: View {
             }
             guard !Task.isCancelled else { return }
             results = r
+            playlists = matchTitles(query: q, titles: allPlaylists.map { [$0.title] }).map { allPlaylists[Int($0)] }
             errorText = nil
         } catch {
             guard !Task.isCancelled else { return }
@@ -204,7 +252,27 @@ struct SearchView: View {
             errorText = describe(error)
         }
         await searchRemote(q)
-        if !Task.isCancelled { searched = q }
+        guard !Task.isCancelled else { return }
+        searched = q
+        // Recherche gardée quand on s'y arrête, pas à chaque lettre.
+        try? await Task.sleep(for: .seconds(2))
+        if !Task.isCancelled, !isEmpty { remember(q) }
+    }
+
+    /// Dix dernières recherches ; « dire » puis « dire straits » n'en font qu'une.
+    private func remember(_ q: String) {
+        guard q.count >= 2 else { return }
+        let rest = recent.filter { !q.lowercased().hasPrefix($0.lowercased()) }
+        recentRaw = ([q] + rest).prefix(10).joined(separator: "\n")
+    }
+
+    private func loadPlaylists() async {
+        guard let lib = model.selectedLibrary else { return }
+        var seen = Set<String>(), all: [Playlist] = []
+        for id in model.commonLibraryIDs ?? [lib.id] {
+            all += ((try? await model.core.playlists(libraryId: id)) ?? []).filter { seen.insert($0.uid).inserted }
+        }
+        allPlaylists = all
     }
 
     /// Ce qui manque à la bibliothèque, chez le fournisseur. Après la recherche locale (dont les

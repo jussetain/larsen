@@ -11,6 +11,7 @@ struct AlbumView: View {
     @State private var errorText: String?
     @State private var tint: AuraPalette?
     @State private var showArtist = false
+    @State private var similar: [Album] = []
 
     private var artist: Artist? {
         guard let id = album.artistId else { return nil }
@@ -40,16 +41,23 @@ struct AlbumView: View {
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                 }
-            } footer: {
+                // Une ligne, pas un pied de section : celui d'une liste simple s'épingle sur fond blanc.
                 if !tracks.isEmpty {
                     Text("\(tracks.count) titres · \(formatLong(ms: tracks.reduce(0) { $0 + $1.durationMs }))")
                         .auraKicker(Color.auraFaint)
                         .padding(.top, 8)
+                        .auraRow()
                 }
+            }
+            if !similar.isEmpty {
+                ShelfView(shelf: Shelf(id: "similar", title: "Albums similaires", albums: similar))
+                    .listRowInsets(EdgeInsets(top: 16, leading: 0, bottom: 16, trailing: 0))
+                    .auraRow()
             }
         }
         .listStyle(.plain)
         .auraScreen(tint: tint)
+        .task(id: album.uid) { similar = (try? await model.core.similarAlbums(album: album)) ?? [] }
         .navigationTitle(album.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -345,6 +353,7 @@ struct ArtistView: View {
     let artist: Artist
     @State private var albums: [Album] = []
     @State private var top: [Track] = []
+    @State private var biography = ""
     @State private var loading = false
     @State private var errorText: String?
     @State private var tint: AuraPalette?
@@ -435,6 +444,8 @@ struct ArtistView: View {
                     .padding(.horizontal)
                 }
 
+                if !biography.isEmpty { BiographyView(text: biography).padding(.horizontal) }
+
                 SimilarArtistsShelf(artist: artist)
             }
             .padding(.vertical)
@@ -444,6 +455,7 @@ struct ArtistView: View {
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }
         .task(id: artist.uid) { await load() }
+        .task(id: artist.uid) { biography = (try? await model.core.artistBiography(artist: artist)) ?? "" }
         .task(id: artworkKey) {
             tint = await ArtworkLoader.shared.palette(artworkKey)
         }

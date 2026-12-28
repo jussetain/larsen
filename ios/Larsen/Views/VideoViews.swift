@@ -237,13 +237,14 @@ struct PosterShelf: View {
 
 /// Rangées vidéo de l'Accueil : à reprendre, séries en cours, ajoutés récemment.
 struct VideoHomeShelves: View {
+    @AppStorage(HomeRow.key) private var hidden = ""
     @Environment(VideoCatalog.self) private var catalog
 
     var body: some View {
         Group {
-            if !catalog.resume.isEmpty { PosterShelf(title: "Reprendre", entries: catalog.resume) }
-            if !catalog.ongoing.isEmpty { PosterShelf(title: "Séries en cours", entries: catalog.ongoing) }
-            if !catalog.recent.isEmpty { PosterShelf(title: "Ajouts récents", entries: catalog.recent) }
+            if !catalog.resume.isEmpty, HomeRow.shown("video-resume", hidden) { PosterShelf(title: "Reprendre", entries: catalog.resume) }
+            if !catalog.ongoing.isEmpty, HomeRow.shown("video-ongoing", hidden) { PosterShelf(title: "Séries en cours", entries: catalog.ongoing) }
+            if !catalog.recent.isEmpty, HomeRow.shown("video-recent", hidden) { PosterShelf(title: "Ajouts récents", entries: catalog.recent) }
         }
     }
 }

@@ -23,6 +23,8 @@ final class TrackItem: AVPlayerItem {
     var sourceId = ""
     var session: String?
     var statusObservation: NSKeyValueObservation?
+    /// L'égaliseur peut-il s'appliquer ? (nil : pas encore su, false : flux HLS)
+    var equalizable: Bool?
 }
 
 private func seconds(_ t: CMTime) -> Double {
@@ -53,18 +55,38 @@ final class Player {
     private(set) var sleep: SleepTimer?
     /// S'arrêter à la fin du titre en cours (au lieu d'enchaîner).
     private(set) var stopAfterTrack = false
-    /// Fondu en fin et en début de titre, en secondes (0 : aucun). Réglages › Lecture.
+    /// Fondu enchaîné entre deux titres, en secondes (0 : aucun). Réglages › Lecture.
     var fadeSeconds: Double = UserDefaults.standard.double(forKey: "larsen.fade") {
         didSet {
             UserDefaults.standard.set(fadeSeconds, forKey: "larsen.fade")
-            updateNeighbours()
+            preloadNext()
         }
     }
+    /// Égaliseur : actif, et gain de chaque bande en dB. Réglages › Égaliseur.
+    var equalizerOn = UserDefaults.standard.bool(forKey: "larsen.eq.on") {
+        didSet {
+            UserDefaults.standard.set(equalizerOn, forKey: "larsen.eq.on")
+            applyEqualizer()
+        }
+    }
+    var equalizerGains: [Float] = (UserDefaults.standard.array(forKey: "larsen.eq.gains") as? [Double])
+        .flatMap { $0.count == 10 ? $0.map { Float($0) } : nil } ?? EqualizerPreset.flat.gains {
+        didSet {
+            UserDefaults.standard.set(equalizerGains.map { Double($0) }, forKey: "larsen.eq.gains")
+            applyEqualizer()
+        }
+    }
+    /// L'égaliseur agit-il sur le titre en cours ? (nil : rien en lecture, ou pas encore su)
+    private(set) var equalizable: Bool?
+    @ObservationIgnored private let equalizer = EqualizerSettings()
     /// Atténuation de normalisation (ReplayGain) du titre en cours, 0…1.
     @ObservationIgnored private var gainFactor: Float = 1
-    /// Fondus du titre en cours, en secondes (0 entre deux titres d'un même album).
-    @ObservationIgnored private var fadeIn: Double = 0
+    /// Fondu prévu avec le titre suivant, en secondes (0 dans un même album, ou sans suivant).
     @ObservationIgnored private var fadeOut: Double = 0
+    /// Fondu enchaîné en cours : avancement (0…1) et volume de départ du titre qui s'efface.
+    @ObservationIgnored private var fadeProgress: Double?
+    @ObservationIgnored private var fadeFrom: Float = 1
+    @ObservationIgnored private var fadeTask: Task<Void, Never>?
     @ObservationIgnored private var triedAlternates: Set<String> = []
     @ObservationIgnored private var restored = false
     @ObservationIgnored private var savedMark = ""
@@ -76,19 +98,27 @@ final class Player {
 
     private unowned let model: AppModel
     private var core: LarsenCore { model.core }
-    private let engine = AVQueuePlayer()
+    /// Deux platines : `engine` joue le titre en cours ; `deck` prépare le suivant quand un fondu
+    /// enchaîné est prévu, puis les rôles s'échangent et l'ancienne s'éteint en douceur.
+    @ObservationIgnored private var engine = AVQueuePlayer()
+    @ObservationIgnored private var deck = AVQueuePlayer()
     /// Préchargement des titres à suivre (Réglages › Lecture).
     let prefetch: Prefetcher
     @ObservationIgnored private var prefetchPending = false
+    /// Radio en cours : de quoi la prolonger.
+    @ObservationIgnored private var radio: (() async throws -> [Track])?
+    @ObservationIgnored private var extending = false
     /// Ordre d'origine (pour couper l'aléatoire).
     @ObservationIgnored private var original: [Track] = []
     @ObservationIgnored private var preloaded: TrackItem?
     @ObservationIgnored private var preloadedIndex = 0
+    /// Le titre préchargé attend sur l'autre platine (fondu enchaîné) et non derrière le titre en cours.
+    @ObservationIgnored private var preloadedOnDeck = false
     @ObservationIgnored private var loadToken = 0
     @ObservationIgnored private var preloadToken = 0
     @ObservationIgnored private var pendingSeek: Double = 0
     @ObservationIgnored private var errors = 0
-    @ObservationIgnored private var timeObserver: Any?
+    @ObservationIgnored private var timeObservers: [Any] = []
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private var notes: [NSObjectProtocol] = []
     /// Journal de lecture (Réglages › Journal de lecture) : derniers événements du lecteur, pour
@@ -122,19 +152,29 @@ final class Player {
         self.model = model
         prefetch = Prefetcher(core: model.core)
         configureSession()
-        engine.actionAtItemEnd = .advance
-        engine.automaticallyWaitsToMinimizeStalling = true
-        timeObserver = engine.addPeriodicTimeObserver(
-            forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main
-        ) { [weak self] time in
-            MainActor.assumeIsolated { self?.tick(time) }
+        for p in [engine, deck] {
+            p.actionAtItemEnd = .advance
+            p.automaticallyWaitsToMinimizeStalling = true
+            // Seule la platine active compte ; l'autre se prépare ou s'éteint.
+            timeObservers.append(p.addPeriodicTimeObserver(
+                forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main
+            ) { [weak self, weak p] time in
+                MainActor.assumeIsolated {
+                    if let self, self.engine === p { self.tick(time) }
+                }
+            })
+            observations.append(p.observe(\.timeControlStatus, options: [.new]) { [weak self] p, _ in
+                Task { @MainActor in
+                    if let self, self.engine === p { self.statusChanged() }
+                }
+            })
+            observations.append(p.observe(\.currentItem, options: [.new]) { [weak self] p, _ in
+                Task { @MainActor in
+                    if let self, self.engine === p { self.itemChanged() }
+                }
+            })
         }
-        observations.append(engine.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
-            Task { @MainActor in self?.statusChanged() }
-        })
-        observations.append(engine.observe(\.currentItem, options: [.new]) { [weak self] _, _ in
-            Task { @MainActor in self?.itemChanged() }
-        })
+        applyEqualizer()
         let nc = NotificationCenter.default
         notes.append(nc.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] n in
             let item = n.object as? TrackItem
@@ -171,6 +211,7 @@ final class Player {
                 guard let self, kind != self.networkKind else { return }
                 let first = self.networkKind == nil
                 self.networkKind = kind
+                self.core.setCellular(on: kind == "données mobiles")
                 if first { return }
                 self.core.networkChanged()
                 self.log("Réseau changé : \(kind)")
@@ -193,9 +234,11 @@ final class Player {
     /// Lance une liste de titres à partir de `startAt` (mélangée si `shuffled`).
     func play(_ tracks: [Track], startAt: Int = 0, shuffled: Bool = false) {
         guard !tracks.isEmpty else { return }
+        if let jam = guest { return jam.propose(Array(tracks[min(max(startAt, 0), tracks.count - 1)...]), mode: "now") }
         let start = min(max(startAt, 0), tracks.count - 1)
         original = tracks
         shuffle = shuffled
+        radio = nil
         if shuffled {
             var rest = tracks
             let first = rest.remove(at: shuffled && startAt == 0 ? Int.random(in: 0..<tracks.count) : start)
@@ -209,17 +252,22 @@ final class Player {
     }
 
     func togglePlayPause() {
+        if guest != nil, jamHeld { return resume() }
+        if let jam = guest { return jam.control(isPlaying ? "pause" : "play") }
         isPlaying ? pause() : resume()
     }
 
     /// Arrête tout et vide la file (déconnexion des serveurs).
     func stopAndClear() {
+        jam?.leave()
         loadToken += 1
         preloadToken += 1
+        clearDeck()
         engine.pause()
         engine.removeAllItems()
         closeAbandoned()
         queue = []
+        radio = nil
         original = []
         index = 0
         preloaded = nil
@@ -234,11 +282,27 @@ final class Player {
     }
 
     func pause() {
+        // Casque débranché, appel, vidéo ouverte : on s'arrête chez soi, sans arrêter les autres.
+        if guest != nil { jamHeld = true }
+        pauseNow()
+    }
+
+    private func pauseNow() {
+        if fadeProgress != nil {
+            // Le titre qui s'efface ne revient pas ; le nouveau reprendra à plein volume.
+            endFade()
+            applyVolume()
+            preloadNext()
+        }
         engine.pause()
         persist()
     }
 
     func resume() {
+        if let jam = guest {
+            jamHeld = false
+            return jam.mirror()
+        }
         guard current != nil else { return }
         log("Lecture demandée (position \(Int(position)) s sur \(Int(duration)) s)")
         guard let item = engine.currentItem else {
@@ -259,8 +323,8 @@ final class Player {
 
     func next() {
         guard !queue.isEmpty else { return }
-        if let p = preloaded, engine.currentItem != nil, engine.items().contains(where: { $0 === p }) {
-            engine.advanceToNextItem()
+        if let jam = guest { return jam.control("next") }
+        if engine.currentItem != nil, advanceToPreloaded() {
             engine.play()
         } else if let n = nextIndex(auto: false) {
             load(n, autoplay: true)
@@ -271,6 +335,7 @@ final class Player {
 
     func previous() {
         guard !queue.isEmpty else { return }
+        if let jam = guest { return jam.control("prev") }
         if position > 3 {
             seek(to: 0)
         } else if index > 0 {
@@ -283,6 +348,11 @@ final class Player {
     }
 
     func seek(to s: Double) {
+        if let jam = guest { return jam.control("seek", ["ms": Int(max(0, s) * 1000)]) }
+        move(to: s)
+    }
+
+    private func move(to s: Double) {
         let target = max(0, duration > 0 ? min(s, duration - 0.5) : s)
         position = target
         lastTick = nil
@@ -299,11 +369,13 @@ final class Player {
     /// Saute à un titre de la file.
     func jump(to i: Int) {
         guard queue.indices.contains(i) else { return }
+        if let jam = guest { return jam.control("jump", ["id": jamIDs[safe: i] ?? ""]) }
         load(i, autoplay: true)
     }
 
     func playNext(_ tracks: [Track]) {
         guard !tracks.isEmpty else { return }
+        if let jam = guest { return jam.propose(tracks, mode: "next") }
         guard current != nil else { return play(tracks) }
         queue.insert(contentsOf: tracks, at: index + 1)
         if let cur = current, let oi = original.firstIndex(where: { $0.uid == cur.uid }) {
@@ -318,6 +390,7 @@ final class Player {
 
     func enqueue(_ tracks: [Track]) {
         guard !tracks.isEmpty else { return }
+        if let jam = guest { return jam.propose(tracks, mode: "end") }
         guard current != nil else { return play(tracks) }
         queue.append(contentsOf: tracks)
         original.append(contentsOf: tracks)
@@ -334,6 +407,11 @@ final class Player {
     }
 
     func removeUpcoming(at offsets: IndexSet) {
+        if let jam = guest {
+            var ids = Array(jamIDs.dropFirst(index + 1))
+            ids.remove(atOffsets: offsets)
+            return jam.edit(ids)
+        }
         let absolute = offsets.map { index + 1 + $0 }.filter { queue.indices.contains($0) }.sorted(by: >)
         for i in absolute {
             let t = queue.remove(at: i)
@@ -345,6 +423,11 @@ final class Player {
 
     /// Réordonne les titres « à suivre ».
     func moveUpcoming(from source: IndexSet, to destination: Int) {
+        if let jam = guest {
+            var ids = Array(jamIDs.dropFirst(index + 1))
+            ids.move(fromOffsets: source, toOffset: destination)
+            return jam.edit(ids)
+        }
         var up = upcoming
         up.move(fromOffsets: source, toOffset: destination)
         queue = Array(queue[...index]) + up
@@ -354,6 +437,7 @@ final class Player {
     }
 
     func toggleShuffle() {
+        if guest != nil { return model.toast("Lecture aléatoire indisponible pendant une écoute à plusieurs") }
         shuffle.toggle()
         if let cur = current {
             if shuffle {
@@ -372,6 +456,7 @@ final class Player {
     }
 
     func cycleRepeat() {
+        if guest != nil { return model.toast("Répétition indisponible pendant une écoute à plusieurs") }
         switch repeatMode {
         case .off: repeatMode = .all
         case .all: repeatMode = .one
@@ -418,16 +503,49 @@ final class Player {
         }
     }
 
-    /// Lecture aléatoire de toute la bibliothèque.
-    /// Radio (titres proches d'un titre, d'un album ou d'un artiste).
-    func startRadio(_ fetch: () async throws -> [Track]) async {
+    /// Radio (titre, album, artiste, bibliothèque, genre, ambiance) : `fetch` est rappelé pour la
+    /// prolonger tant qu'on l'écoute.
+    func startRadio(_ fetch: @escaping () async throws -> [Track]) async {
         do {
             let t = try await fetch()
-            if t.isEmpty { model.toast("Pas de radio pour cet élément") } else { play(t) }
+            if t.isEmpty { return model.toast("Pas de radio pour cet élément") }
+            play(t)
+            radio = fetch
         } catch {
             model.toast(describe(error))
         }
     }
+
+    /// Prolonge la radio quand il reste moins de 4 titres (comme l'ordinateur), sans reprendre ceux
+    /// déjà dans la file.
+    private func extendRadio() {
+        guard let fetch = radio, !extending, queue.count - index - 1 < 4 else { return }
+        extending = true
+        Task {
+            defer { extending = false }
+            guard let more = try? await fetch(), radio != nil else { return }
+            let known = Set(queue.map(\.uid))
+            let new = more.filter { !known.contains($0.uid) }
+            guard !new.isEmpty else {
+                radio = nil // plus rien de neuf : la file se termine normalement
+                return
+            }
+            queue += new
+            original += new
+            if preloaded == nil { preloadNext() }
+            persist()
+        }
+    }
+
+    /// Radio de toute la bibliothèque (ou de la bibliothèque commune).
+    func startLibraryRadio(_ lib: Library) async {
+        let core = self.core, ids = model.commonLibraryIDs
+        await startRadio {
+            if let ids { try await core.randomMulti(libraryIds: ids, count: 30) } else { try await core.randomTracks(libraryId: lib.id, count: 30) }
+        }
+    }
+
+    /// Lecture aléatoire de toute la bibliothèque.
 
     func shuffleLibrary(_ lib: Library) async {
         do {
@@ -442,6 +560,83 @@ final class Player {
         }
     }
 
+    // MARK: - Écoute à plusieurs
+
+    /// Source factice d'un titre de la session que nous n'avons pas.
+    static let absent = "jam-absent"
+    weak var jam: Jam?
+    /// Session rejointe : les commandes passent par l'hôte.
+    private var guest: Jam? { beforeJam == nil ? nil : jam }
+    /// File d'avant la session, rendue en la quittant.
+    @ObservationIgnored private var beforeJam: SavedQueue?
+    /// Identifiant de chaque élément de la file dans la session.
+    @ObservationIgnored private var jamIDs: [String] = []
+    var jamCurrent: String? { guest == nil ? nil : jamIDs[safe: index] }
+
+    /// Arrêté chez nous seulement (voir pause) : l'hôte ne relance pas le son à notre place.
+    @ObservationIgnored private var jamHeld = false
+
+    func jamStarted() {
+        pauseNow()
+        jamHeld = false
+        beforeJam = SavedQueue(tracks: queue, index: UInt32(index), position: position, shuffle: shuffle, repeatMode: repeatMode)
+        radio = nil
+        shuffle = false
+        repeatMode = .off
+        stopAfterTrack = false
+    }
+
+    func jamEnded() {
+        guard let saved = beforeJam else { return }
+        clearPlayback()
+        beforeJam = nil
+        jamIDs = []
+        if saved.tracks.isEmpty { updateNowPlaying() } else { restore(saved) }
+    }
+
+    /// Reflète la file de l'hôte ; ne recharge que si le titre en cours change.
+    func jamMirror(_ tracks: [Track], ids: [String], index i: Int, playing: Bool, at start: Double) {
+        guard guest != nil else { return }
+        let playing = playing && !jamHeld
+        guard tracks.indices.contains(i) else {
+            if !queue.isEmpty { clearPlayback() }
+            return
+        }
+        let same = jamCurrent == ids[i] && current?.uid == tracks[i].uid
+        let next = tracks[safe: i + 1]?.uid
+        let nextChanged = next != queue[safe: index + 1]?.uid
+        if queue.map(\.uid) != tracks.map(\.uid) || jamIDs != ids { (queue, original, jamIDs) = (tracks, tracks, ids) }
+        guard same else {
+            load(i, autoplay: playing, at: start > 1 ? start : 0)
+            return
+        }
+        if index != i { index = i }
+        if nextChanged { preloadNext() }
+        guard engine.currentItem != nil else { return }
+        if playing, engine.timeControlStatus == .paused {
+            activateSession()
+            engine.play()
+        } else if !playing, engine.timeControlStatus != .paused {
+            pauseNow()
+        }
+    }
+
+    func jamSeek(_ s: Double) { move(to: s) }
+
+    /// Vide la lecture sans toucher à la file enregistrée.
+    private func clearPlayback() {
+        loadToken += 1
+        preloadToken += 1
+        finishListen()
+        clearDeck()
+        engine.pause()
+        engine.removeAllItems()
+        closeAbandoned()
+        preloaded = nil
+        (queue, original, index, position, duration) = ([], [], 0, 0, 0)
+        trackChanged()
+    }
+
     // MARK: - Chargement
 
     private func load(_ i: Int, autoplay: Bool, at start: Double = 0) {
@@ -453,6 +648,7 @@ final class Player {
         loadToken += 1
         let token = loadToken
         preloadToken += 1
+        clearDeck()
         engine.removeAllItems()
         let closing = closeAbandoned()
         preloaded = nil
@@ -461,6 +657,11 @@ final class Player {
         duration = Double(track.durationMs) / 1000
         startListen(track)
         trackChanged()
+        // Écoute à plusieurs : titre que nous n'avons pas, ou pas encore trouvé.
+        guard track.sourceId != Self.absent else {
+            engine.pause()
+            return
+        }
         Task {
             do {
                 // Conversions abandonnées fermées d'abord : Plex refuse une seconde conversion du
@@ -497,8 +698,10 @@ final class Player {
             item.statusObservation = item.observe(\.status, options: [.new]) { [weak self] it, _ in
                 Task { @MainActor in self?.itemStatus(it) }
             }
+            attachEqualizer(item)
             return item
         }
+        guard t.sourceId != Self.absent else { throw CoreError.Failure(message: "Titre indisponible.") }
         let s = try await core.stream(track: t)
         guard let url = URL(string: s.url) else { throw CoreError.Failure(message: "Adresse de flux invalide.") }
         log("Flux \(s.transcoded ? "converti" : "direct") : \(url.host ?? "?")\(url.path.hasSuffix(".m3u8") ? " (HLS)" : "")")
@@ -518,7 +721,38 @@ final class Player {
         item.statusObservation = item.observe(\.status, options: [.new]) { [weak self] it, _ in
             Task { @MainActor in self?.itemStatus(it) }
         }
+        attachEqualizer(item)
         return item
+    }
+
+    /// Pose l'égaliseur sur un élément, s'il est actif et si le média le permet.
+    private func attachEqualizer(_ item: TrackItem) {
+        if (item.asset as? AVURLAsset)?.url.path.hasSuffix(".m3u8") == true {
+            item.equalizable = false
+            return
+        }
+        item.equalizable = true
+        guard equalizerOn, item.audioMix == nil else { return }
+        let settings = equalizer
+        Task {
+            guard let mix = await EqualizerMix.make(for: item.asset, settings: settings) else {
+                item.equalizable = false
+                updateEqualizable()
+                return
+            }
+            if item.audioMix == nil { item.audioMix = mix }
+        }
+    }
+
+    private func applyEqualizer() {
+        equalizer.set(equalizerOn ? equalizerGains : EqualizerPreset.flat.gains)
+        guard equalizerOn else { return }
+        for case let item as TrackItem in engine.items() + deck.items() { attachEqualizer(item) }
+    }
+
+    private func updateEqualizable() {
+        let e = (engine.currentItem as? TrackItem)?.equalizable
+        if e != equalizable { equalizable = e }
     }
 
     /// Titre suivant : `auto` = fin naturelle du titre (répéter un titre : pas de suivant).
@@ -542,12 +776,13 @@ final class Player {
     private func preloadNext() {
         preloadToken += 1
         let token = preloadToken
-        if let p = preloaded, p !== engine.currentItem {
-            engine.remove(p)
-            close(p)
-        }
+        if let p = preloaded, p !== engine.currentItem { dropPreloaded(p) }
         preloaded = nil
+        updateNeighbours()
         updateEndAction()
+        extendRadio()
+        // Fondu en cours : l'autre platine finit de s'éteindre, on précharge juste après.
+        guard fadeProgress == nil else { return }
         guard engine.currentItem != nil, let ni = preloadTarget else { return }
         let track = queue[ni]
         Task {
@@ -556,10 +791,115 @@ final class Player {
                 close(item)
                 return
             }
-            engine.insert(item, after: cur)
+            if fadeOut > 0 {
+                deck.removeAllItems()
+                deck.volume = 0
+                deck.insert(item, after: nil)
+                preloadedOnDeck = true
+            } else {
+                engine.insert(item, after: cur)
+                preloadedOnDeck = false
+            }
             preloaded = item
             preloadedIndex = ni
         }
+    }
+
+    private func dropPreloaded(_ p: TrackItem) {
+        engine.remove(p)
+        deck.remove(p)
+        close(p)
+        preloadedOnDeck = false
+    }
+
+    // MARK: - Fondu enchaîné
+
+    /// Passe tout de suite au titre préchargé, où qu'il attende. Faux s'il n'y en a pas.
+    private func advanceToPreloaded() -> Bool {
+        guard let p = preloaded else { return false }
+        if preloadedOnDeck {
+            swapDecks(fade: 0)
+            return true
+        }
+        guard engine.items().contains(where: { $0 === p }) else { return false }
+        engine.advanceToNextItem()
+        return true
+    }
+
+    /// Fin du titre proche et suivant prêt : le fondu enchaîné commence.
+    private func crossfadeIfDue() {
+        let left = duration - position
+        guard fadeOut > 0, fadeProgress == nil, isPlaying, preloadedOnDeck, preloaded?.status == .readyToPlay,
+              duration > fadeOut * 3, left <= fadeOut, left > 0.5 else { return }
+        log("Fondu enchaîné (\(Int(left.rounded())) s)")
+        // La fin du titre s'entend pendant le fondu : l'écoute est complète.
+        listened += left
+        if !scrobbled, let t = current {
+            scrobbled = true
+            let core = self.core
+            Task { try? await core.scrobble(track: t) }
+        }
+        swapDecks(fade: left)
+    }
+
+    /// Échange les platines : le titre préchargé devient le titre en cours. `fade` : durée pendant
+    /// laquelle l'ancien s'efface (0 : il s'arrête net).
+    private func swapDecks(fade: Double) {
+        endFade()
+        preloadedOnDeck = false
+        fadeFrom = engine.volume
+        (engine, deck) = (deck, engine)
+        if fade > 0 {
+            deck.actionAtItemEnd = .advance
+            fadeProgress = 0
+        } else {
+            deck.pause()
+            deck.removeAllItems()
+        }
+        movedToPreloaded()
+        applyVolume()
+        engine.play()
+        statusChanged()
+        guard fade > 0 else { return }
+        fadeTask = Task { [weak self] in
+            var last = Date()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(40))
+                guard let self, !Task.isCancelled, let p = self.fadeProgress else { return }
+                let now = Date(), step = now.timeIntervalSince(last)
+                last = now
+                // Le suivant n'a pas encore de son (réseau) : l'ancien ne baisse pas dans le vide.
+                guard self.engine.timeControlStatus == .playing || self.deck.currentItem == nil else { continue }
+                let next = p + step / fade
+                if next >= 1 {
+                    self.endFade()
+                    self.applyVolume()
+                    self.preloadNext()
+                    return
+                }
+                self.fadeProgress = next
+                self.applyVolume()
+            }
+        }
+    }
+
+    /// Termine le fondu : l'ancienne platine se tait et rend sa conversion.
+    private func endFade() {
+        fadeTask?.cancel()
+        fadeTask = nil
+        guard fadeProgress != nil else { return }
+        fadeProgress = nil
+        deck.pause()
+        deck.removeAllItems()
+        closeAbandoned()
+    }
+
+    /// Vide la seconde platine (nouvelle file, arrêt).
+    private func clearDeck() {
+        endFade()
+        preloadedOnDeck = false
+        deck.pause()
+        deck.removeAllItems()
     }
 
     /// Titre à précharger derrière le titre en cours. Rien quand on répète un titre : on revient
@@ -674,19 +1014,23 @@ final class Player {
         return queue[n].albumId != t.albumId || queue[n].albumId == nil
     }
 
-    /// Volume = normalisation × fondu de début / fin de titre × fondu du minuteur (30 s).
+    /// Volume = normalisation × fondu enchaîné (à puissance égale, comme l'ordinateur) × fondu du
+    /// minuteur (30 s).
     private func applyVolume() {
         var v = gainFactor
-        if fadeIn > 0, duration > fadeIn * 3 { v *= Float(min(1, max(0.05, position / fadeIn))) }
-        if fadeOut > 0, duration > fadeOut * 3 { v *= Float(min(1, max(0, (duration - position) / fadeOut))) }
-        if case .at(let end) = sleep {
-            v *= Float(min(1, max(0, end.timeIntervalSinceNow / 30)))
+        var timer: Float = 1
+        if case .at(let end) = sleep { timer = Float(min(1, max(0, end.timeIntervalSinceNow / 30))) }
+        if let p = fadeProgress {
+            v *= Float(sin(p * .pi / 2))
+            deck.volume = fadeFrom * Float(cos(p * .pi / 2)) * timer
         }
+        v *= timer
         if abs(engine.volume - v) > 0.005 { engine.volume = v }
     }
 
     private func reachedEnd() {
         log("Fin de la file")
+        clearDeck()
         engine.pause()
         // Plus d'élément fini dans le lecteur : « lecture » rechargera le titre au début.
         engine.removeAllItems()
@@ -725,6 +1069,7 @@ final class Player {
             deactivateSession()
         }
         applyVolume()
+        crossfadeIfDue()
         guard let t = current, isPlaying else { return }
         // Compteur de lectures du serveur : à 90 % du titre.
         if !scrobbled, playbackDone(positionMs: UInt64(max(0, position) * 1000), durationMs: UInt64(max(0, duration) * 1000)) {
@@ -757,8 +1102,14 @@ final class Player {
     private func itemChanged() {
         // Titre fini et retiré par le lecteur : sa conversion Plex est fermée.
         closeAbandoned()
+        updateEqualizable()
         guard let item = engine.currentItem as? TrackItem, let p = preloaded, item === p else { return }
-        // Passage automatique (ou « Suivant ») au titre préchargé.
+        movedToPreloaded()
+        report(.playing)
+    }
+
+    /// Le titre préchargé est devenu le titre en cours (enchaînement, fondu ou « Suivant »).
+    private func movedToPreloaded() {
         triedAlternates = []
         finishListen()
         preloaded = nil
@@ -770,8 +1121,8 @@ final class Player {
             startListen(t)
         }
         trackChanged()
+        updateEqualizable()
         preloadNext()
-        report(.playing)
         persist()
     }
 
@@ -792,8 +1143,7 @@ final class Player {
             updateNowPlaying()
         case .failed:
             if item === preloaded {
-                engine.remove(item)
-                close(item)
+                dropPreloaded(item)
                 preloaded = nil
             } else if item === engine.currentItem {
                 failed(item.error?.localizedDescription ?? "erreur inconnue")
@@ -805,6 +1155,12 @@ final class Player {
 
     private func didFinish(_ item: TrackItem?) {
         log("Fin du titre (répétition : \(repeatMode), suivant prêt : \(preloaded != nil ? "oui" : "non"))")
+        // Suivant prêt sur l'autre platine sans que le fondu ait eu lieu (titre court, suivant prêt
+        // trop tard) : on y passe directement.
+        if let item, preloadedOnDeck, fadeProgress == nil, item.uid == current?.uid, engine.currentItem == nil || engine.currentItem === item {
+            _ = advanceToPreloaded()
+            return
+        }
         // Un titre préchargé prend le relais tout seul (voir itemChanged).
         guard let item, preloaded == nil, item.uid == current?.uid,
               engine.currentItem == nil || engine.currentItem === item else { return }
@@ -869,7 +1225,7 @@ final class Player {
     /// termine quand Plex a répondu (ou après quelques secondes).
     @discardableResult
     private func closeAbandoned() -> Task<Void, Never> {
-        let kept = engine.items()
+        let kept = engine.items() + deck.items()
         let gone = converting.filter { c in !kept.contains { $0 === c } }
         let tasks = gone.map { close($0) }
         return Task { for t in tasks { await t.value } }
@@ -906,8 +1262,7 @@ final class Player {
         guard Date().timeIntervalSince(since) >= 3 else { return }
         stuckSince = nil
         log("Fin forcée : le flux n'a pas annoncé sa fin")
-        if let p = preloaded, p !== item, engine.items().contains(where: { $0 === p }) {
-            engine.advanceToNextItem()
+        if advanceToPreloaded() {
             engine.play()
         } else {
             didFinish(item)
@@ -958,17 +1313,16 @@ final class Player {
         try? AVAudioSession.sharedInstance().setActive(true)
     }
 
-    /// Volume et fondus du titre en cours, d'après ses voisins dans la file (règles du cœur).
+    /// Volume et fondu du titre en cours, d'après ses voisins dans la file (règles du cœur).
     func updateNeighbours() {
         guard let t = current else {
-            (gainFactor, fadeIn, fadeOut) = (1, 0, 0)
+            (gainFactor, fadeOut) = (1, 0)
             return
         }
         let before = index > 0 ? queue[index - 1] : nil
         let after = nextIndex(auto: true).map { queue[$0] }
         gainFactor = volumeFactor(mode: model.volumeMode, track: t, previous: before, next: after)
-        fadeIn = before.map { fadeBetween(settingSecs: fadeSeconds, a: $0, b: t) } ?? fadeSeconds
-        fadeOut = after.map { fadeBetween(settingSecs: fadeSeconds, a: t, b: $0) } ?? fadeSeconds
+        fadeOut = guest != nil ? 0 : preloadTarget.map { fadeBetween(settingSecs: fadeSeconds, a: t, b: queue[$0]) } ?? 0
     }
 
     // MARK: - Titre en cours : pochette, note, écran verrouillé
@@ -1048,13 +1402,13 @@ final class Player {
         let c = MPRemoteCommandCenter.shared()
         c.playCommand.addTarget { [weak self] _ in
             Task { @MainActor in
-                if let v = self?.video { v.remotePlay() } else { self?.resume() }
+                if let v = self?.video { v.remotePlay() } else if self?.guest != nil { if self?.isPlaying == false { self?.togglePlayPause() } } else { self?.resume() }
             }
             return .success
         }
         c.pauseCommand.addTarget { [weak self] _ in
             Task { @MainActor in
-                if let v = self?.video { v.remotePause() } else { self?.pause() }
+                if let v = self?.video { v.remotePause() } else if self?.guest != nil { if self?.isPlaying == true { self?.togglePlayPause() } } else { self?.pause() }
             }
             return .success
         }
@@ -1157,7 +1511,8 @@ final class Player {
     /// Enregistre la file (titres, position, aléatoire, répétition) pour la reprendre au lancement.
     func persist() {
         lastSave = Date()
-        guard !queue.isEmpty else { return }
+        // La file d'une écoute à plusieurs n'est pas la nôtre.
+        guard !queue.isEmpty, guest == nil else { return }
         // Rien de neuf (même file, même titre, position à peine bougée) : pas d'écriture.
         let mark = "\(queue.count)|\(queue.first?.uid ?? "")|\(queue.last?.uid ?? "")|\(index)|\(shuffle)|\(repeatMode)"
         if mark == savedMark, abs(position - savedPosition) < 5 { return }
@@ -1173,6 +1528,10 @@ final class Player {
         guard !restored else { return }
         restored = true
         guard queue.isEmpty, let saved = await core.loadQueue(), !saved.tracks.isEmpty, queue.isEmpty else { return }
+        restore(saved)
+    }
+
+    private func restore(_ saved: SavedQueue) {
         queue = saved.tracks
         original = saved.tracks
         index = min(Int(saved.index), saved.tracks.count - 1)

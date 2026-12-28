@@ -37,7 +37,7 @@ final class Prefetcher {
     /// Fichiers complets présents (clé → fichier).
     private var files: [String: URL] = [:]
     private var wanted: [Track] = []
-    private var recent: [String] = []
+    private var recent: [Track] = []
     private var worker: Task<Void, Never>?
     private var failures: [String: Int] = [:]
 
@@ -63,22 +63,22 @@ final class Prefetcher {
         }
     }
 
-    /// Fichier préchargé d'un titre, s'il est complet (et à la qualité actuelle).
+    /// Fichier préchargé d'un titre, s'il est complet : à la qualité du réseau en cours, sinon à
+    /// l'autre (préchargé en Wi-Fi, lu en voiture).
     func localURL(_ t: Track) -> URL? {
-        guard let f = files[key(t)] else { return nil }
-        guard FileManager.default.fileExists(atPath: f.path) else {
-            files[key(t)] = nil
-            return nil
+        for k in keys(t) {
+            guard let f = files[k] else { continue }
+            if FileManager.default.fileExists(atPath: f.path) { return f }
+            files[k] = nil
         }
-        return f
+        return nil
     }
 
     /// Nouvelle fenêtre : titre en cours et titres à suivre, dans l'ordre de lecture.
     func update(current: Track?, upcoming: [Track]) {
         if let c = current {
-            let k = key(c)
-            recent.removeAll { $0 == k }
-            recent.append(k)
+            recent.removeAll { $0.uid == c.uid }
+            recent.append(c)
             if recent.count > Self.keepRecent + 1 { recent.removeFirst(recent.count - Self.keepRecent - 1) }
         }
         var next = Array(upcoming.prefix(count))
@@ -111,14 +111,21 @@ final class Prefetcher {
     // MARK: - Interne
 
     /// Clé de fichier : titre et qualité (changer de débit invalide les fichiers convertis).
-    private func key(_ t: Track) -> String {
-        let raw = "\(t.uid)#\(core.preferences().maxBitrate)"
+    private func key(_ t: Track, _ bitrate: UInt32) -> String {
+        let raw = "\(t.uid)#\(bitrate)"
         return SHA256.hash(data: Data(raw.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Clés possibles d'un titre : qualité du réseau en cours d'abord, puis l'autre.
+    private func keys(_ t: Track) -> [String] {
+        let p = core.preferences(), active = core.activeBitrate()
+        let other = active == p.maxBitrate ? p.maxBitrateCellular ?? active : p.maxBitrate
+        return (active == other ? [active] : [active, other]).map { key(t, $0) }
     }
 
     /// Garde les titres voulus et les derniers joués ; supprime le reste.
     private func evict() {
-        let keep = Set(wanted.map(key) + recent)
+        let keep = Set((wanted + recent).flatMap(keys))
         for (k, f) in files where !keep.contains(k) {
             try? FileManager.default.removeItem(at: f)
             files[k] = nil
@@ -172,7 +179,7 @@ final class Prefetcher {
         let ext = http.mimeType.flatMap { UTType(mimeType: $0) }.flatMap { $0.conforms(to: .audio) ? $0.preferredFilenameExtension : nil }
             ?? (url.pathExtension.isEmpty || url.pathExtension == "view" ? nil : url.pathExtension)
             ?? "mp3"
-        let k = key(t)
+        let k = key(t, core.activeBitrate())
         var dest = dir.appendingPathComponent("\(k).\(ext)")
         try? FileManager.default.removeItem(at: dest)
         if Self.isOgg(tmp) {
@@ -192,7 +199,7 @@ final class Prefetcher {
             try FileManager.default.moveItem(at: tmp, to: dest)
         }
         // Encore voulu ? (la file a pu changer pendant le téléchargement)
-        guard wanted.contains(where: { key($0) == k }) || recent.contains(k) else {
+        guard (wanted + recent).contains(where: { keys($0).contains(k) }) else {
             try? FileManager.default.removeItem(at: dest)
             return
         }

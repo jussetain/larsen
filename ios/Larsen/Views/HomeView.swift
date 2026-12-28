@@ -7,6 +7,7 @@ struct HomeView: View {
     @Environment(AppModel.self) private var model
     @Environment(Player.self) private var player
     @Environment(VideoCatalog.self) private var catalog
+    @AppStorage(HomeRow.key) private var hidden = ""
     @State private var shelves: [Shelf] = []
     @State private var playlists: [Playlist] = []
     @State private var loading = false
@@ -41,7 +42,7 @@ struct HomeView: View {
                     }
                     .padding(.horizontal)
                 }
-                if let daily = model.daily, !daily.tracks.isEmpty {
+                if let daily = model.daily, !daily.tracks.isEmpty, HomeRow.shown("daily", hidden) {
                     DailyCard(daily: daily)
                 }
                 // Dans la page, et non par-dessus : le reste de l'Accueil peut déjà être affiché.
@@ -52,10 +53,10 @@ struct HomeView: View {
                         AuraErrorView("Connexion impossible", errorText) { await load() }
                     }
                 }
-                ForEach(shelves, id: \.id) { shelf in
+                ForEach(shelves.filter { HomeRow.shown($0.id, hidden) }, id: \.id) { shelf in
                     ShelfView(shelf: shelf)
                 }
-                if !playlists.isEmpty {
+                if !playlists.isEmpty, HomeRow.shown("playlists", hidden) {
                     VStack(alignment: .leading, spacing: 12) {
                         Text("Playlists")
                             .auraTitle()

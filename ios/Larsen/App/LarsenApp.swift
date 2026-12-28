@@ -16,6 +16,7 @@ struct LarsenApp: App {
     @State private var catalog: VideoCatalog
     @State private var logo = LogoModel()
     @State private var navigator = Navigator()
+    @State private var jam: Jam
 
     init() {
         let model = AppModel()
@@ -23,6 +24,7 @@ struct LarsenApp: App {
         _player = State(initialValue: Player(model: model))
         _downloads = State(initialValue: Downloads(model: model))
         let player = _player.wrappedValue
+        _jam = State(initialValue: Jam(model: model, player: player))
         let catalog = VideoCatalog(model: model)
         _catalog = State(initialValue: catalog)
         _video = State(initialValue: VideoPlayback(model: model, music: player, catalog: catalog))
@@ -42,6 +44,7 @@ struct LarsenApp: App {
                 .environment(catalog)
                 .environment(logo)
                 .environment(navigator)
+                .environment(jam)
                 .task { downloads.resume() }
                 .onAppear { logo.refresh() }
                 .font(.aura(.body))

@@ -348,6 +348,51 @@ pub struct Preferences {
     pub lrclib: bool,
     /// Débit maximal en kbit/s ; 0 = fichier original.
     pub max_bitrate: u32,
+    /// Débit maximal en données mobiles (vide : comme en Wi-Fi).
+    pub max_bitrate_cellular: Option<u32>,
+}
+
+/// Playlist lue dans un fichier (JSPF, XSPF, M3U, CSV).
+#[derive(Debug, Clone, PartialEq, Default, uniffi::Record)]
+pub struct ImportedPlaylist {
+    pub title: String,
+    pub tracks: Vec<ImportedTrack>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, uniffi::Record)]
+pub struct ImportedTrack {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    /// Secondes (0 : inconnue).
+    pub duration: u64,
+    /// Identifiant MusicBrainz de l'enregistrement.
+    pub mbid: String,
+    /// Emplacement Plex annoncé (machineIdentifier et ratingKey), sinon vides.
+    pub server: String,
+    pub rating_key: String,
+}
+
+/// Radio d'une étiquette de la bibliothèque.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum RadioKind {
+    Genre,
+    Mood,
+}
+
+/// Titre d'une écoute à plusieurs, tel qu'il circule entre participants : rien qui permette
+/// d'accéder à un serveur (ni jeton, ni adresse).
+#[derive(Debug, Clone, PartialEq, Default, uniffi::Record)]
+pub struct JamTrack {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration_ms: u64,
+    pub guid: String,
+    pub mbid: String,
+    pub srv: String,
+    pub rk: String,
+    pub kind: String,
 }
 
 /// Une écoute, au format de l'API gregoarr.

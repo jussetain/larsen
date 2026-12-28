@@ -102,7 +102,7 @@ use futures::stream::{self, StreamExt};
 /// Résolutions menées en parallèle.
 const PARALLEL: usize = 8;
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(6);
-const SEARCH_TIMEOUT: Duration = Duration::from_secs(5);
+pub const SEARCH_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[uniffi::export]
 impl LarsenCore {

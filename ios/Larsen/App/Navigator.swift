@@ -8,6 +8,8 @@ import SwiftUI
 final class Navigator {
     var tab: AppTab = .home
     var showPlayer = false
+    /// Feuille « Écoute à plusieurs ».
+    var showJam = false
     /// Serveur d'un lien qui n'est pas encore une source : « Connecter ce serveur ? ».
     var unknownServer: LinkRequest?
     private var paths: [AppTab: NavigationPath] = [:]
@@ -22,6 +24,21 @@ final class Navigator {
         if let tab { self.tab = tab }
         paths[self.tab, default: NavigationPath()].append(value)
     }
+
+    /// « Voir l'album », « Voir l'artiste » d'un titre.
+    func openAlbum(of t: Track) {
+        guard let id = t.albumId else { return }
+        open(Album(uid: "\(t.sourceId)|\(id)", sourceId: t.sourceId, id: id, title: t.album, artist: t.artist, artistId: t.artistId,
+                   year: 0, trackCount: 0, artwork: t.artwork, rating: 0, liked: false, kind: "album", guid: nil, mbid: nil), in: musicTab)
+    }
+
+    func openArtist(of t: Track) {
+        guard let id = t.artistId else { return }
+        open(Artist(uid: "\(t.sourceId)|\(id)", sourceId: t.sourceId, id: id, name: t.artist, artwork: nil, albumCount: 0, liked: false), in: musicTab)
+    }
+
+    /// Depuis Films ou Séries, la musique s'ouvre dans son onglet ; ailleurs, sur place.
+    private var musicTab: AppTab? { tab == .movies || tab == .shows ? .library : nil }
 
     /// Lien larsen://play ou larsen://open (gregoarr).
     func handle(_ url: URL, model: AppModel, player: Player, video: VideoPlayback) async {
@@ -45,9 +62,9 @@ final class Navigator {
             case .track(let t):
                 if play {
                     player.play([t])
-                } else if let id = t.albumId {
-                    open(Album(uid: "\(t.sourceId)|\(id)", sourceId: t.sourceId, id: id, title: t.album, artist: t.artist, artistId: t.artistId,
-                               year: 0, trackCount: 0, artwork: t.artwork, rating: 0, liked: false, kind: "album", guid: nil, mbid: nil), in: .library)
+                } else {
+                    tab = .library
+                    openAlbum(of: t)
                 }
             }
         } catch {
@@ -62,6 +79,7 @@ struct LinkHandler: ViewModifier {
     @Environment(Player.self) private var player
     @Environment(VideoPlayback.self) private var video
     @Environment(Navigator.self) private var navigator
+    @Environment(Jam.self) private var jam
     @State private var connect: Prefill?
 
     private struct Prefill: Identifiable {
@@ -72,6 +90,12 @@ struct LinkHandler: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onOpenURL { url in
+                if url.scheme == "larsen", url.host()?.lowercased() == "jam" {
+                    jam.join(url.absoluteString)
+                    navigator.showPlayer = false
+                    navigator.showJam = true
+                    return
+                }
                 Task { await navigator.handle(url, model: model, player: player, video: video) }
             }
             .alert(
@@ -83,6 +107,9 @@ struct LinkHandler: ViewModifier {
                 Button("Annuler", role: .cancel) {}
             } message: { r in
                 Text("Le lien vient de \(r.host), qui n'est pas dans vos sources." + (r.insecure ? " Attention : la connexion à ce serveur n'est pas chiffrée." : ""))
+            }
+            .sheet(isPresented: Bindable(navigator).showJam) {
+                NavigationStack { JamView() }
             }
             .sheet(item: $connect) { p in
                 NavigationStack { AddGregoarrView(prefill: p.url) }

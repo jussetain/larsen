@@ -5,7 +5,7 @@ import SwiftUI
 
 /// Pages ouvertes depuis les réglages.
 enum SettingsPage: Hashable {
-    case logo
+    case logo, equalizer, home
 }
 
 struct SettingsView: View {
@@ -13,6 +13,7 @@ struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(Downloads.self) private var downloads
     @Environment(Player.self) private var player
+    private static let bitrates: [UInt32] = [0, 320, 256, 192, 128]
     @State private var addSheet: SourceSheet?
     /// « Se reconnecter » : source gregoarr dont la clé a été révoquée (adresse reprise).
     @State private var relink: Relink?
@@ -134,6 +135,7 @@ struct SettingsView: View {
                         ForEach(AppearanceChoice.allCases) { Text($0.label).tag($0.rawValue) }
                     }
                     NavigationLink("Logo", value: SettingsPage.logo)
+                    NavigationLink("Rangées de l'accueil", value: SettingsPage.home)
                 } header: {
                     Text("Apparence").auraNote()
                 } footer: {
@@ -141,15 +143,18 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Picker("Qualité du flux", selection: Binding(
+                    Picker("Qualité en Wi-Fi", selection: Binding(
                         get: { model.preferences.maxBitrate },
                         set: { model.setMaxBitrate($0) }
                     )) {
-                        Text("Originale").tag(UInt32(0))
-                        Text("320 kbit/s").tag(UInt32(320))
-                        Text("256 kbit/s").tag(UInt32(256))
-                        Text("192 kbit/s").tag(UInt32(192))
-                        Text("128 kbit/s").tag(UInt32(128))
+                        ForEach(Self.bitrates, id: \.self) { Text($0 == 0 ? "Originale" : "\($0) kbit/s").tag($0) }
+                    }
+                    Picker("Qualité en données mobiles", selection: Binding(
+                        get: { model.preferences.maxBitrateCellular },
+                        set: { model.setMaxBitrateCellular($0) }
+                    )) {
+                        Text("Comme en Wi-Fi").tag(UInt32?.none)
+                        ForEach(Self.bitrates, id: \.self) { Text($0 == 0 ? "Originale" : "\($0) kbit/s").tag(UInt32?.some($0)) }
                     }
                     Picker("Normaliser le volume", selection: Binding(get: { model.volumeMode }, set: {
                         model.volumeMode = $0
@@ -160,9 +165,12 @@ struct SettingsView: View {
                         Text("Titre").tag(VolumeMode.track)
                         Text("Album").tag(VolumeMode.album)
                     }
-                    Picker("Fondu entre les titres", selection: Binding(get: { player.fadeSeconds }, set: { player.fadeSeconds = $0 })) {
+                    Picker("Fondu enchaîné", selection: Binding(get: { player.fadeSeconds }, set: { player.fadeSeconds = $0 })) {
                         Text("Aucun").tag(0.0)
                         ForEach([2.0, 4.0, 6.0, 8.0, 10.0, 12.0], id: \.self) { Text("\(Int($0)) s").tag($0) }
+                    }
+                    NavigationLink(value: SettingsPage.equalizer) {
+                        LabeledContent("Égaliseur", value: player.equalizerOn ? "Activé" : "Désactivé")
                     }
                     Picker("Précharger", selection: Binding(get: { player.prefetch.count }, set: { player.prefetch.count = $0 })) {
                         ForEach(Prefetcher.choices, id: \.self) { n in
@@ -172,7 +180,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Lecture").auraNote()
                 } footer: {
-                    Text("« Originale » lit le fichier tel quel (FLAC, ALAC…) ; les formats que l'iPhone ne lit pas sont convertis par le serveur. « Auto » garde les écarts de volume d'un album lu dans l'ordre et égalise les titres sinon. Aucun fondu entre deux titres d'un même album. « Précharger » télécharge à l'avance les prochains titres de la file : ils se lisent même sans réseau.").auraNote()
+                    Text("« Originale » lit le fichier tel quel (FLAC, ALAC…) ; les formats que l'iPhone ne lit pas sont convertis par le serveur. Un titre préchargé en Wi-Fi garde sa qualité en déplacement. « Auto » garde les écarts de volume d'un album lu dans l'ordre et égalise les titres sinon. Le fondu enchaîné superpose la fin d'un titre et le début du suivant, sauf entre deux titres d'un même album. « Précharger » télécharge à l'avance les prochains titres de la file : ils se lisent même sans réseau.").auraNote()
                 }
 
                 if catalog.hasVideo { VideoSettingsSection() }
@@ -220,6 +228,8 @@ struct SettingsView: View {
         .navigationDestination(for: SettingsPage.self) { page in
             switch page {
             case .logo: LogoSettingsView()
+            case .equalizer: EqualizerView()
+            case .home: HomeSettingsView()
             }
         }
         .onAppear { model.refreshSources() }

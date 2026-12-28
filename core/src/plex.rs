@@ -539,6 +539,11 @@ pub fn total_size(v: &Value) -> u64 {
     n(mc, "totalSize").max(n(mc, "size")).max(0) as u64
 }
 
+/// Albums de /library/metadata/{id}/related.
+pub fn related_albums(v: &Value, src: &str) -> Vec<Album> {
+    arr(&v["MediaContainer"], "Hub").iter().flat_map(|h| arr(h, "Metadata")).filter(|m| m["type"].as_str() == Some("album")).map(|m| album(m, src)).collect()
+}
+
 /// Artistes de /library/metadata/{id}/related (hubs non soniques, ceux-là viennent de /nearest).
 pub fn related_artists(v: &Value, src: &str) -> Vec<Artist> {
     arr(&v["MediaContainer"], "Hub")

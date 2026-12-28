@@ -159,6 +159,84 @@ impl LarsenCore {
         .await
     }
 
+    /// Étiquettes proposées en radio : genres ou ambiances de la bibliothèque (Subsonic :
+    /// genres seulement).
+    pub async fn radio_tags(&self, library_id: String, kind: RadioKind) -> Res<Vec<Tag>> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            match parse_library(&library_id)? {
+                Lib::Plex { source, section } => Ok(plex::tags_of(&i.plex_get(&source, &format!("/library/sections/{section}/{}?type=9", field(kind))).await?)),
+                Lib::Subsonic { source } if kind == RadioKind::Genre => Ok(subsonic::genres(&i.ss_call(&source, "getGenres", &[]).await?)),
+                Lib::Subsonic { .. } => Ok(Vec::new()),
+            }
+        })
+        .await
+    }
+
+    /// Radio d'un genre ou d'une ambiance (`tag` : `id` d'un Tag de `radio_tags`).
+    pub async fn radio_for_tag(&self, library_id: String, kind: RadioKind, tag: String) -> Res<Vec<Track>> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            match parse_library(&library_id)? {
+                Lib::Plex { source, section } => {
+                    let list = i.from_albums(&source, &section, &format!("{}={}", field(kind), enc(tag.trim())), 15).await?;
+                    Ok(radio_mix(list, &HashSet::new()))
+                }
+                Lib::Subsonic { source } => {
+                    if kind != RadioKind::Genre {
+                        return Ok(Vec::new());
+                    }
+                    let r = i.ss_call(&source, "getRandomSongs", &[("size", RADIO.to_string()), ("genre", tag)]).await?;
+                    Ok(subsonic::songs(arr(&r["randomSongs"], "song"), &source))
+                }
+            }
+        })
+        .await
+    }
+
+    /// Albums proches d'un album (Plex : voisins soniques, sinon albums liés ; Subsonic : albums
+    /// des titres similaires à l'artiste).
+    pub async fn similar_albums(&self, album: Album) -> Res<Vec<Album>> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            let id = check_id(&album.id)?;
+            let src = &album.source_id;
+            let mut out: Vec<Album> = if is_plex(src) {
+                let near = i.plex_get(src, &format!("/library/metadata/{id}/nearest?limit=20")).await.map(|v| plex::albums_of(&v, src)).unwrap_or_default();
+                if near.iter().any(|a| a.id != id) {
+                    near
+                } else {
+                    plex::related_albums(&i.plex_get(src, &format!("/library/metadata/{id}/related")).await?, src)
+                }
+            } else {
+                let Some(artist) = album.artist_id.as_deref() else { return Ok(Vec::new()) };
+                let r = i.ss_call(src, "getSimilarSongs2", &[("id", check_id(artist)?.to_string()), ("count", "60".into())]).await?;
+                subsonic::albums_of_songs(arr(&r["similarSongs2"], "song"), src)
+            };
+            let mut seen = HashSet::from([id.to_string()]);
+            out.retain(|a| seen.insert(a.id.clone()));
+            out.truncate(20);
+            Ok(out)
+        })
+        .await
+    }
+
+    /// Biographie d'un artiste, en texte simple (vide si le serveur n'en a pas).
+    pub async fn artist_biography(&self, artist: Artist) -> Res<String> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            let id = check_id(&artist.id)?;
+            let src = &artist.source_id;
+            if is_plex(src) {
+                let v = i.plex_get(src, &format!("/library/metadata/{id}")).await?;
+                return Ok(plex::items(&v).first().map(|m| util::s(m, "summary").trim().to_string()).unwrap_or_default());
+            }
+            let r = i.ss_call(src, "getArtistInfo2", &[("id", id.to_string()), ("count", "0".into())]).await?;
+            Ok(plain_text(&util::s(&r["artistInfo2"], "biography")))
+        })
+        .await
+    }
+
     /// Titres au hasard d'une décennie (« 1990 », `id` d'un Tag de `decades`).
     pub async fn time_travel(&self, library_id: String, decade: String, count: u32) -> Res<Vec<Track>> {
         let i = self.inner.clone();
@@ -168,22 +246,7 @@ impl LarsenCore {
                 Lib::Plex { source, section } => {
                     // Comme le bureau : albums de la décennie tirés au hasard, deux titres de chacun.
                     let n_albums = (count / 2).clamp(5, 50);
-                    let path = format!("/library/sections/{section}/all?type=9&decade={}&sort=random&{}", enc(decade.trim()), plex::page(0, n_albums));
-                    let albums = plex::albums_of(&i.plex_get(&source, &path).await?, &source);
-                    let got = join_all(albums.iter().filter(|a| check_id(&a.id).is_ok()).map(|a| {
-                        let (i, source) = (&i, &source);
-                        async move {
-                            let mut ts = match i.plex_get(source, &format!("/library/metadata/{}/children?includeGuids=1", a.id)).await {
-                                Ok(v) => plex::tracks_of(&v, source),
-                                Err(_) => Vec::new(),
-                            };
-                            util::shuffle(&mut ts);
-                            ts.truncate(2);
-                            ts
-                        }
-                    }))
-                    .await;
-                    let mut out: Vec<Track> = got.into_iter().flatten().collect();
+                    let mut out = i.from_albums(&source, &section, &format!("decade={}", enc(decade.trim())), n_albums).await?;
                     util::shuffle(&mut out);
                     out.truncate(count as usize);
                     Ok(out)
@@ -200,7 +263,51 @@ impl LarsenCore {
     }
 }
 
+/// Champ de filtre Plex d'une étiquette.
+fn field(kind: RadioKind) -> &'static str {
+    match kind {
+        RadioKind::Genre => "genre",
+        RadioKind::Mood => "mood",
+    }
+}
+
+/// Texte d'une biographie Subsonic : sans balises ni le lien « Read more on Last.fm » de la fin.
+fn plain_text(html: &str) -> String {
+    let body = html.rfind("<a ").filter(|i| html[*i..].to_ascii_lowercase().contains("last.fm")).map_or(html, |i| &html[..i]);
+    let mut out = String::new();
+    let mut tag = false;
+    for c in body.chars() {
+        match c {
+            '<' => tag = true,
+            '>' if tag => tag = false,
+            c if !tag => out.push(c),
+            _ => {}
+        }
+    }
+    for (e, c) in [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&#34;", "\""), ("&nbsp;", " "), ("&amp;", "&")] {
+        out = out.replace(e, c);
+    }
+    out.trim().to_string()
+}
+
 impl Inner {
+    /// Deux titres de chacun des `n` albums tirés au hasard qui répondent au filtre (comme le bureau).
+    async fn from_albums(&self, source: &str, section: &str, filter: &str, n: u32) -> Res<Vec<Track>> {
+        let path = format!("/library/sections/{section}/all?type=9&{filter}&sort=random&{}", plex::page(0, n));
+        let albums = plex::albums_of(&self.plex_get(source, &path).await?, source);
+        let got = join_all(albums.iter().filter(|a| check_id(&a.id).is_ok()).map(|a| async move {
+            let mut ts = match self.plex_get(source, &format!("/library/metadata/{}/children?includeGuids=1", a.id)).await {
+                Ok(v) => plex::tracks_of(&v, source),
+                Err(_) => Vec::new(),
+            };
+            util::shuffle(&mut ts);
+            ts.truncate(2);
+            ts
+        }))
+        .await;
+        Ok(got.into_iter().flatten().collect())
+    }
+
     /// Voisins soniques d'un titre Plex ; vide sans analyse sonique.
     async fn nearest(&self, src: &str, id: &str, limit: u32) -> Vec<Track> {
         let path = format!("/library/metadata/{id}/nearest?limit={limit}&maxDistance=0.3&includeGuids=1");
@@ -244,6 +351,13 @@ impl Inner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn biographie() {
+        assert_eq!(plain_text("Duo &amp; machines.\n<b>Paris</b>. <a target='_blank' href=\"https://www.last.fm/music/X\">Read more on Last.fm</a>"), "Duo & machines.\nParis.");
+        assert_eq!(plain_text(""), "");
+        assert_eq!(plain_text("Voir <a href='x'>le site</a>."), "Voir le site.");
+    }
 
     #[test]
     fn radio_variety() {

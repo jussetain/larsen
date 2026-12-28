@@ -22,7 +22,9 @@ mod daily;
 mod discover;
 pub mod error;
 mod gvideo;
+mod imports;
 mod index;
+mod jam;
 mod lastfm;
 mod link;
 mod listens;
@@ -146,6 +148,8 @@ struct Inner {
     upgraded: Mutex<HashMap<String, Instant>>,
     /// Liaison « Se connecter avec gregoarr » en cours (link.rs).
     link: Mutex<Option<link::Pending>>,
+    /// En données mobiles (annoncé par l'app).
+    cellular: AtomicBool,
 }
 
 /// Cœur de Larsen, un seul par application.
@@ -187,6 +191,7 @@ impl LarsenCore {
             upgraded: Mutex::new(HashMap::new()),
             link: Mutex::new(None),
             index: Default::default(),
+            cellular: AtomicBool::new(false),
         });
         if fresh {
             inner.save();
@@ -682,7 +687,7 @@ impl LarsenCore {
     pub async fn stream(&self, track: Track) -> Res<StreamInfo> {
         let i = self.inner.clone();
         on_rt(async move {
-            let br = i.cfg().max_bitrate;
+            let br = i.bitrate();
             if let Some(m) = plex::machine_of(&track.source_id) {
                 let c = i.plex_live(m).await?;
                 let session = uuid::Uuid::new_v4().to_string();
@@ -700,7 +705,7 @@ impl LarsenCore {
     pub async fn download_source(&self, track: Track) -> Res<StreamInfo> {
         let i = self.inner.clone();
         on_rt(async move {
-            let br = i.cfg().max_bitrate;
+            let br = i.bitrate();
             if let Some(m) = plex::machine_of(&track.source_id) {
                 let c = i.plex_live(m).await?;
                 let cid = i.cfg().client_id;
@@ -722,7 +727,7 @@ impl LarsenCore {
     /// Le préchargement de ce titre demanderait-il une conversion Plex ? (Alors on ne précharge
     /// pas le titre en cours : deux conversions du même titre se gênent.)
     pub fn download_converts(&self, track: Track) -> bool {
-        plex::machine_of(&track.source_id).is_some() && plex::download_converts(&track, self.inner.cfg().max_bitrate)
+        plex::machine_of(&track.source_id).is_some() && plex::download_converts(&track, self.inner.bitrate())
     }
 
     /// Ferme une conversion Plex que le lecteur abandonne (titre passé, remplacé, rechargé).
@@ -872,7 +877,7 @@ impl LarsenCore {
 
     pub fn preferences(&self) -> Preferences {
         let c = self.inner.cfg();
-        Preferences { lrclib: c.lrclib, max_bitrate: c.max_bitrate }
+        Preferences { lrclib: c.lrclib, max_bitrate: c.max_bitrate, max_bitrate_cellular: c.max_bitrate_cellular }
     }
 
     pub fn set_lrclib(&self, enabled: bool) {
@@ -883,6 +888,22 @@ impl LarsenCore {
     pub fn set_max_bitrate(&self, kbps: u32) {
         let v = if kbps == 0 { 0 } else { kbps.clamp(64, 320) };
         self.inner.update(|c| c.max_bitrate = v);
+    }
+
+    /// Même réglage pour les données mobiles ; vide : comme en Wi-Fi.
+    pub fn set_max_bitrate_cellular(&self, kbps: Option<u32>) {
+        let v = kbps.map(|k| if k == 0 { 0 } else { k.clamp(64, 320) });
+        self.inner.update(|c| c.max_bitrate_cellular = v);
+    }
+
+    /// L'appareil est-il en données mobiles ? (Choisit le débit des prochains flux.)
+    pub fn set_cellular(&self, on: bool) {
+        self.inner.cellular.store(on, Ordering::Relaxed);
+    }
+
+    /// Débit maximal qui s'applique au réseau en cours.
+    pub fn active_bitrate(&self) -> u32 {
+        self.inner.bitrate()
     }
 
     /* ───────── Écoutes (gregoarr) ───────── */
@@ -987,6 +1008,11 @@ impl LarsenCore {
 }
 
 impl Inner {
+    fn bitrate(&self) -> u32 {
+        let c = self.cfg();
+        c.max_bitrate_cellular.filter(|_| self.cellular.load(Ordering::Relaxed)).unwrap_or(c.max_bitrate)
+    }
+
     fn cfg(&self) -> Config {
         self.cfg.lock().unwrap().clone()
     }
@@ -1510,7 +1536,13 @@ mod tests {
         core.inner.update(|c| c.subsonic.push(subsonic::SubCfg { id: "ss-1".into(), name: "Salon".into(), url: "http://nas:4533".into(), username: "alice".into(), auth: String::new() }));
         core.set_lrclib(true);
         core.set_max_bitrate(1000);
-        assert_eq!(core.preferences(), Preferences { lrclib: true, max_bitrate: 320 });
+        assert_eq!(core.preferences(), Preferences { lrclib: true, max_bitrate: 320, max_bitrate_cellular: None });
+        core.set_cellular(true);
+        assert_eq!(core.active_bitrate(), 320, "sans réglage propre, comme en Wi-Fi");
+        core.set_max_bitrate_cellular(Some(128));
+        assert_eq!(core.active_bitrate(), 128);
+        core.set_cellular(false);
+        assert_eq!(core.active_bitrate(), 320);
         assert_eq!(core.libraries().len(), 1);
         assert_eq!(core.sources()[0].kind, SourceKind::Subsonic);
 

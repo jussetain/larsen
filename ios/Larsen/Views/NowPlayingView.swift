@@ -8,6 +8,10 @@ import SwiftUI
 struct NowPlayingView: View {
     @Environment(Player.self) private var player
     @Environment(AppModel.self) private var model
+    @Environment(Navigator.self) private var navigator
+    @Environment(Jam.self) private var jam
+    @State private var showEqualizer = false
+    @State private var showJam = false
     @State private var pane: Pane = .artwork
     @State private var space = AuraSpace()
     /// Deux colonnes seulement si le lecteur est à peu près aussi large que haut ; en hauteur (déplié,
@@ -37,6 +41,15 @@ struct NowPlayingView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .animation(.spring(duration: 0.4), value: pane)
                 VStack(spacing: isShort ? 8 : 16) {
+                    if jam.active {
+                        Button {
+                            showJam = true
+                        } label: {
+                            Label("Session \(jam.code) · \(jam.members.count)", systemImage: "person.2.wave.2")
+                                .auraKicker(player.palette.accent)
+                        }
+                        .accessibilityLabel("Écoute à plusieurs, session \(jam.code)")
+                    }
                     if let t = player.current {
                         info(t)
                     }
@@ -52,6 +65,10 @@ struct NowPlayingView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .onGeometryChange(for: CGSize.self) { $0.size } action: { space = AuraSpace(size: $0) }
         }
+        .sheet(isPresented: $showEqualizer) {
+            NavigationStack { EqualizerView().toolbar { Button("OK") { showEqualizer = false } } }
+        }
+        .sheet(isPresented: $showJam) { NavigationStack { JamView() } }
         .preferredColorScheme(.dark)
         .modifier(GlobalSheets())
     }
@@ -76,10 +93,16 @@ struct NowPlayingView: View {
                     Text(t.title)
                         .auraTitle(.title2)
                         .lineLimit(1)
-                    Text(t.artist)
-                        .font(.aura(.body, .bold))
-                        .foregroundStyle(Color.auraMuted)
-                        .lineLimit(1)
+                    Button {
+                        navigator.openArtist(of: t)
+                    } label: {
+                        Text(t.artist)
+                            .font(.aura(.body, .bold))
+                            .foregroundStyle(Color.auraMuted)
+                            .lineLimit(1)
+                    }
+                    .disabled(t.artistId == nil)
+                    .accessibilityHint("Ouvre la page de l'artiste")
                 }
                 Spacer()
                 Button {
@@ -97,6 +120,16 @@ struct NowPlayingView: View {
                     Section {
                         Toggle(isOn: Binding(get: { player.stopAfterTrack }, set: { _ in player.toggleStopAfterTrack() })) {
                             Label("Arrêter après ce titre", systemImage: "stop.circle")
+                        }
+                        Button {
+                            showEqualizer = true
+                        } label: {
+                            Label("Égaliseur", systemImage: "slider.vertical.3")
+                        }
+                        Button {
+                            showJam = true
+                        } label: {
+                            Label("Écoute à plusieurs", systemImage: "person.2.wave.2")
                         }
                     }
                 } label: {

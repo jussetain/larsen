@@ -13,7 +13,7 @@ final class AppModel {
     private(set) var sources: [SourceInfo] = []
     private(set) var libraries: [Library] = []
     private(set) var selectedLibraryID: String?
-    private(set) var preferences = Preferences(lrclib: false, maxBitrate: 0)
+    private(set) var preferences = Preferences(lrclib: false, maxBitrate: 0, maxBitrateCellular: nil)
     private(set) var refreshing = false
     /// Incrémenté au retour dans l'app après une absence : les écrans rechargent leurs données
     /// (équivalent du temps réel du bureau, sans connexion permanente qui viderait la batterie).
@@ -252,6 +252,11 @@ final class AppModel {
 
     func setMaxBitrate(_ kbps: UInt32) {
         core.setMaxBitrate(kbps: kbps)
+        preferences = core.preferences()
+    }
+
+    func setMaxBitrateCellular(_ kbps: UInt32?) {
+        core.setMaxBitrateCellular(kbps: kbps)
         preferences = core.preferences()
     }
 

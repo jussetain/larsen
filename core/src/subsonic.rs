@@ -413,6 +413,15 @@ pub fn songs(list: &[Value], src: &str) -> Vec<Track> {
 }
 
 /// getAlbumList2 → albums.
+/// Albums cités par une liste de titres, dans l'ordre, sans doublon.
+pub fn albums_of_songs(list: &[Value], src: &str) -> Vec<Album> {
+    let mut seen = std::collections::HashSet::new();
+    list.iter()
+        .filter(|v| !s(v, "albumId").is_empty() && seen.insert(s(v, "albumId")))
+        .map(|v| album(&serde_json::json!({ "id": s(v, "albumId"), "name": s(v, "album"), "artist": s(v, "artist"), "artistId": s(v, "artistId"), "coverArt": s(v, "coverArt"), "year": v["year"] }), src))
+        .collect()
+}
+
 pub fn album_list(r: &Value, src: &str) -> Vec<Album> {
     arr(&r["albumList2"], "album").iter().map(|a| album(a, src)).collect()
 }

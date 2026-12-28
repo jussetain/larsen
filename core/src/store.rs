@@ -89,6 +89,8 @@ pub struct Config {
     pub lrclib: bool,
     /// Débit maximal (kbit/s), 0 = original.
     pub max_bitrate: u32,
+    /// Même réglage en données mobiles ; vide : comme en Wi-Fi.
+    pub max_bitrate_cellular: Option<u32>,
     pub listens: listens::Cfg,
     /// Nom d'utilisateur Last.fm connecté (clé, secret et session : dans le trousseau).
     pub lastfm_user: String,

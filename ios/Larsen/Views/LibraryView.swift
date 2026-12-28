@@ -4,6 +4,7 @@
 import SwiftUI
 
 struct LibraryView: View {
+    @Environment(Navigator.self) private var navigator
     @Environment(AppModel.self) private var model
     @Environment(Player.self) private var player
     @State private var recent: [Album] = []
@@ -35,6 +36,12 @@ struct LibraryView: View {
                             Task { await player.shuffleLibrary(lib) }
                         } label: {
                             Label("Lecture aléatoire de la bibliothèque", systemImage: "shuffle")
+                        }
+                        .buttonStyle(AuraSecondaryButtonStyle())
+                        Button {
+                            navigator.showJam = true
+                        } label: {
+                            Label("Écoute à plusieurs", systemImage: "person.2.wave.2")
                         }
                         .buttonStyle(AuraSecondaryButtonStyle())
                     }
@@ -268,6 +275,7 @@ struct ArtistsListView: View {
 }
 
 struct PlaylistsListView: View {
+    @State private var importing = false
     @Environment(AppModel.self) private var model
     @Environment(Player.self) private var player
     @State private var playlists: [Playlist] = []
@@ -313,6 +321,19 @@ struct PlaylistsListView: View {
         }
         .auraScreen()
         .navigationTitle("Playlists")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    importing = true
+                } label: {
+                    Image(systemName: "square.and.arrow.down")
+                }
+                .accessibilityLabel("Importer une playlist")
+            }
+        }
+        .sheet(isPresented: $importing, onDismiss: { Task { await load() } }) {
+            NavigationStack { PlaylistImportView() }
+        }
         .refreshable { await load() }
         .task(id: model.libraryTaskID) { await load() }
     }

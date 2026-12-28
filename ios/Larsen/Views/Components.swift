@@ -305,6 +305,7 @@ struct TrackActions: ViewModifier {
 }
 
 struct TrackMenuItems: View {
+    @Environment(Navigator.self) private var navigator
     @Environment(Player.self) private var player
     @Environment(AppModel.self) private var model
     let track: Track
@@ -316,6 +317,7 @@ struct TrackMenuItems: View {
         } label: {
             Label("Lire", systemImage: "play")
         }
+        if track.sourceId != Player.absent { openItems }
         Button {
             player.playNext([track])
         } label: {
@@ -349,6 +351,23 @@ struct TrackMenuItems: View {
         }
         RatingMenu(current: Int(state.rating), allowHalves: track.isPlex) { h in
             Task { await model.rate(track, halves: h) }
+        }
+    }
+
+    @ViewBuilder private var openItems: some View {
+        if track.albumId != nil {
+            Button {
+                navigator.openAlbum(of: track)
+            } label: {
+                Label("Voir l'album", systemImage: "square.stack")
+            }
+        }
+        if track.artistId != nil {
+            Button {
+                navigator.openArtist(of: track)
+            } label: {
+                Label("Voir l'artiste", systemImage: "music.mic")
+            }
         }
     }
 }
