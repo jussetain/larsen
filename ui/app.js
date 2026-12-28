@@ -56,7 +56,6 @@ const I = {
   film: stroke('<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M8 4.5v15M16 4.5v15M3.5 9.5H8M3.5 14.5H8M16 9.5h4.5M16 14.5h4.5"/>'),
   tv: stroke('<rect x="3" y="5" width="18" height="12" rx="2.5"/><path d="M8.5 20.5h7M12 17v3.5"/>'),
   sparkle: stroke('<path d="M12 3.5l1.9 5.1 5.1 1.9-5.1 1.9L12 17.5l-1.9-5.1L5 10.5l5.1-1.9z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/>'),
-  logo: `<svg viewBox="0 0 32 32" fill="none"><defs><linearGradient id="lg" x1="0" y1="0" x2="32" y2="32"><stop stop-color="#8f7bff"/><stop offset="1" stop-color="#ff6aa0"/></linearGradient></defs><rect width="32" height="32" rx="9" fill="url(#lg)"/><path d="M6.5 16c1.6 0 1.9-5.5 3.9-5.5S12.6 21.5 15 21.5s2.4-11 4.6-11 2.2 5.5 3.8 5.5h2.1" stroke="#fff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
 };
 $$('[data-i]').forEach((el) => { el.insertAdjacentHTML('afterbegin', I[el.dataset.i] || ''); });
 

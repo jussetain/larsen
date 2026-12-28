@@ -69,8 +69,8 @@ h1, h2, h3 { letter-spacing: -.03em; }
 .rail { z-index: 6; }
 
 /* ── Logo ── */
-/* Logo de l'app (ui/logo.svg, comme l'icône) : un « L » et ses ondes, l'effet Larsen. */
-.logo-mark { width: 34px; height: 34px; border-radius: 10px; background: url(logo.svg) center / 118% no-repeat; box-shadow: 0 8px 24px -8px var(--c1); pointer-events: none; }
+/* Logo de l'app : le ruban noué, aux couleurs et traits choisis dans Réglages › Apparence (ui/logo.js pose --logo). */
+.logo-mark { width: 34px; height: 34px; border-radius: 10px; background: var(--logo) center / cover no-repeat; pointer-events: none; }
 .logo-mark.big { width: 64px; height: 64px; border-radius: 20px; margin: 0 auto 20px; }
 
 

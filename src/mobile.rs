@@ -44,6 +44,12 @@ pub fn desktop_quit() -> Result<(), String> {
     Err("Sur iOS, on quitte une application depuis le sélecteur d'applications.".into())
 }
 
+/// L'icône d'une app iOS ne se change pas d'ici (voir l'app native).
+#[tauri::command]
+pub fn desktop_set_icon(big: Vec<u8>, small: Vec<u8>) {
+    let _ = (big, small);
+}
+
 #[tauri::command]
 pub fn desktop_mini(on: bool) -> Result<(), String> {
     let _ = on;

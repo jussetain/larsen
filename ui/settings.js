@@ -19,6 +19,7 @@
   const T = window.__TAURI__;
   const E = window.OndeEngine;
   const PR = window.OndePrefs;
+  const LG = window.OndeLogo;   // logo au choix (ui/logo.js)
   const call = (cmd, args) => T.core.invoke(cmd, args);
   const reduceMotion = () => document.documentElement.classList.contains('reduce-motion') || matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -274,6 +275,7 @@
     $$('[data-out]', root).forEach((o) => { const c = C[o.dataset.out]; if (c) o.textContent = c.fmt ? c.fmt(c.get()) : c.get(); });
     $$('[data-row]', root).forEach((r) => { const c = C[r.dataset.row]; r.classList.toggle('dis', !!c?.dis?.()); });
     $$('[data-live]', root).forEach(live);
+    if (LG) { const cur = LG.current(); $$('.logo-picks [data-pal]', root).forEach((m) => { m.style.setProperty('--logo', `url("${LG.url(m.dataset.pal, cur.trait, cur.look)}")`); }); }
     const fixed = PR.get('accentMode') === 'fixed', col = PR.get('accentColor').toLowerCase();
     $$('.swatch[data-c]', root).forEach((s) => { const on = fixed && s.dataset.c === col; s.classList.toggle('on', on); s.setAttribute('aria-pressed', String(on)); });
   }
@@ -426,6 +428,9 @@
     set: (v) => { PR.set({ accentColor: String(v).toLowerCase(), accentMode: 'fixed' }); reapplyAccent(); },
     dis: () => PR.get('accentMode') !== 'fixed',
   });
+  C.logoPalette = prefKey('logoPalette');
+  C.logoTrait = prefKey('logoTrait');
+  C.logoMode = prefKey('logoMode');
   C.compact = prefKey('compact');
   C.hero = prefKey('hero');
 
@@ -692,6 +697,11 @@
         </div>
         ${row('compact', 'Affichage compact', 'Pochettes plus petites et listes plus serrées : plus de contenu à l’écran.', sw('compact', 'Affichage compact'))}
         ${row('hero', 'Message d’accueil', 'Le grand « Bonjour. » en haut de la page d’accueil.', sw('hero', 'Message d’accueil'))}
+        ${LG ? `${group('Logo')}
+        <div class="logo-view"><span class="logo-mark"></span><p data-live="logoName"></p></div>
+        ${row('logoPalette', 'Couleurs', 'Les couleurs du ruban et de son fond.', `<div class="set-seg logo-picks" role="radiogroup" aria-label="Couleurs du logo" data-k="logoPalette">${LG.palettes.map(([v, l]) => `<button role="radio" aria-checked="false" data-v="${esc(v)}" aria-label="${esc(l)}" title="${esc(l)}"><span class="logo-mark" data-pal="${esc(v)}"></span></button>`).join('')}</div>`)}
+        ${row('logoTrait', 'Traits', 'Un ruban plein, des fils séparés ou trois bandes.', seg('logoTrait', LG.traits, 'Traits du logo'))}
+        ${row('logoMode', 'Apparence', 'Fond clair ou sombre du logo. « Système » suit le thème clair ou sombre du système.', seg('logoMode', LG.modes, 'Apparence du logo'))}` : ''}
       </section>
 
       <section class="set-sec" id="set-bibliotheque" aria-labelledby="h-bibliotheque">
@@ -767,6 +777,7 @@
       </section>
       </div></div>`;
   }
+  LIVE.logoName = () => { const c = LG.current(), n = (l, k) => l.find(([v]) => v === k)?.[1] || ''; return `<b>${esc(n(LG.palettes, c.palette))}</b> · ${esc(n(LG.traits, c.trait))} · ${c.look === 'clair' ? 'Clair' : 'Sombre'}`; };
   LIVE.version = () => (SYS
     ? `Version ${esc(SYS.version)} · Tauri ${esc(SYS.tauri)} · WebView2 ${esc(SYS.webview || '?')}<br><span class="set-faint">Réglages : <code class="sel-text">${esc(SYS.config_dir)}</code></span>`
     : 'Version inconnue (aperçu)');

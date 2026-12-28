@@ -39,6 +39,9 @@ pub struct Desktop {
     close_item: Mutex<Option<CheckMenuItem<Wry>>>,
     #[cfg(windows)]
     smtc: Mutex<Option<souvlaki::MediaControls>>,
+    /// Grande icône posée sur la fenêtre (poignée Windows, 0 : celle du programme).
+    #[cfg(windows)]
+    big_icon: Mutex<isize>,
 }
 
 fn emit_media(app: &AppHandle, v: Value) {
@@ -64,6 +67,8 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
         close_item: Mutex::new(None),
         #[cfg(windows)]
         smtc: Mutex::new(None),
+        #[cfg(windows)]
+        big_icon: Mutex::new(0),
     };
 
     // ── Zone de notification ──
@@ -233,6 +238,70 @@ pub fn desktop_set_close_to_tray(on: bool, d: State<Desktop>) {
 pub fn desktop_quit(app: AppHandle) {
     crate::video::shutdown(&app); // mpv (vidéo) ne survit pas à Larsen
     app.exit(0);
+}
+
+/// Icône de la fenêtre et de la zone de notification, d'après le logo choisi (Réglages › Apparence).
+/// La page envoie deux PNG carrés : `big` (barre des tâches, changement de fenêtre) et `small`
+/// (zone de notification, petite icône de la fenêtre). L'icône du fichier, du raccourci et de
+/// l'installateur ne change pas : elle est dans le programme.
+#[tauri::command]
+pub fn desktop_set_icon(big: Vec<u8>, small: Vec<u8>, window: WebviewWindow, d: State<Desktop>) -> Result<(), String> {
+    const MAX: usize = 1 << 20;
+    if big.is_empty() || small.is_empty() || big.len() > MAX || small.len() > MAX {
+        return Err("Icône refusée.".into());
+    }
+    let decode = |b: &[u8]| -> Result<tauri::image::Image<'static>, String> {
+        let i = image::load_from_memory_with_format(b, image::ImageFormat::Png).map_err(|_| "Icône illisible.".to_string())?.into_rgba8();
+        let (w, h) = i.dimensions();
+        if w != h || !(16..=512).contains(&w) {
+            return Err("Icône refusée.".into());
+        }
+        Ok(tauri::image::Image::new_owned(i.into_raw(), w, h))
+    };
+    let (large, little) = (decode(&big)?, decode(&small)?);
+    if let Some(t) = d.tray.lock().unwrap().as_ref() {
+        t.set_icon(Some(little.clone())).map_err(|e| e.to_string())?;
+    }
+    // Windows : Tauri ne pose que la petite icône ; la grande (barre des tâches) est posée ici.
+    #[cfg(windows)]
+    {
+        window.set_icon(little).map_err(|e| e.to_string())?;
+        let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+        let old = std::mem::replace(&mut *d.big_icon.lock().unwrap(), win_icon::set_big(hwnd, &big));
+        win_icon::destroy(old);
+        let _ = large;
+    }
+    #[cfg(not(windows))]
+    {
+        window.set_icon(large).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Grande icône d'une fenêtre Windows (WM_SETICON, ICON_BIG) à partir d'un PNG.
+#[cfg(windows)]
+mod win_icon {
+    use std::ffi::c_void;
+    #[link(name = "user32")]
+    extern "system" {
+        fn CreateIconFromResourceEx(bits: *const u8, len: u32, icon: i32, ver: u32, cx: i32, cy: i32, flags: u32) -> *mut c_void;
+        fn SendMessageW(h: *mut c_void, msg: u32, w: usize, l: isize) -> isize;
+        fn DestroyIcon(h: *mut c_void) -> i32;
+    }
+    /// Rend la poignée de l'icône posée (0 si Windows l'a refusée : l'icône d'avant reste).
+    pub fn set_big(hwnd: isize, png: &[u8]) -> isize {
+        // 0x00030000 : format d'icône moderne (PNG accepté) ; taille 0 : celle de l'image.
+        let icon = unsafe { CreateIconFromResourceEx(png.as_ptr(), png.len() as u32, 1, 0x0003_0000, 0, 0, 0) };
+        if !icon.is_null() {
+            unsafe { SendMessageW(hwnd as *mut c_void, 0x0080, 1, icon as isize) };
+        }
+        icon as isize
+    }
+    pub fn destroy(icon: isize) {
+        if icon != 0 {
+            unsafe { DestroyIcon(icon as *mut c_void) };
+        }
+    }
 }
 
 /// Bascule la fenêtre principale en mini-lecteur (petite, toujours au premier plan) et inversement.

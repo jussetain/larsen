@@ -349,6 +349,7 @@ pub fn run() {
             desktop::desktop_set_close_to_tray,
             desktop::desktop_quit,
             desktop::desktop_mini,
+            desktop::desktop_set_icon,
             plex_get_text,
             #[cfg(mobile)]
             native_audio::mobile::native_audio_open,

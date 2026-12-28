@@ -20,9 +20,13 @@
     hiddenShelves: [],        // titres des rayons masqués sur l'accueil
     resume: true,             // restaurer la file et la position au démarrage
     autoplay: false,          // … et relancer la lecture
+    logoPalette: 'mire',      // couleurs du logo : mire | actuelle (« Braise ») | salle | lagon | framboise | vumetre | cobalt
+    logoTrait: 'plein',       // plein | fils | trois
+    logoMode: 'system',       // system | light | dark
     lrclib: false,            // compléter les paroles avec LRCLIB (service tiers) quand Plex n'en a pas
   };
-  const ENUMS = { ambient: ['off', 'subtle', 'normal', 'intense'], motion: ['normal', 'reduced'], accentMode: ['cover', 'fixed'] };
+  const ENUMS = { ambient: ['off', 'subtle', 'normal', 'intense'], motion: ['normal', 'reduced'], accentMode: ['cover', 'fixed'],
+    logoPalette: ['mire', 'actuelle', 'salle', 'lagon', 'framboise', 'vumetre', 'cobalt'], logoTrait: ['plein', 'fils', 'trois'], logoMode: ['system', 'light', 'dark'] };
   const state = (() => {
     let s = {};
     try { s = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch { s = {}; }
