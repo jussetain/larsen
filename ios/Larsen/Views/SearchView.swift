@@ -116,6 +116,13 @@ struct SearchView: View {
                     .foregroundStyle(Color.auraFaint)
                     .auraRow()
             }
+            if !typed.isEmpty, !searching, let page = model.core.gregoarrPage().flatMap(URL.init) {
+                Link(destination: page) {
+                    Label("Demander un film ou une série sur gregoarr", systemImage: "arrow.up.forward.square")
+                        .font(.aura(.callout, .semibold))
+                }
+                .auraRow()
+            }
             if let remoteError, !query.trimmingCharacters(in: .whitespaces).isEmpty {
                 Text("Hors bibliothèque : \(remoteError)")
                     .font(.aura(.caption, .semibold))
@@ -161,7 +168,7 @@ struct SearchView: View {
             }
         }
         .navigationTitle("Chercher")
-        .searchable(text: $query, prompt: "Artistes, albums, titres")
+        .searchable(text: $query, prompt: catalog.hasVideo ? "Musique, films, séries" : "Artistes, albums, titres")
         .autocorrectionDisabled()
         .task(id: "\(model.selectedLibrary?.id ?? "")|\(downloads.enabled)|\(query)") { await search() }
         .task { await catalog.load() }

@@ -21,6 +21,7 @@ mod browse;
 mod daily;
 mod discover;
 pub mod error;
+mod gvideo;
 mod index;
 mod lastfm;
 mod link;
@@ -29,6 +30,7 @@ mod lyrics;
 mod matching;
 pub mod model;
 mod multi;
+mod open;
 mod opus;
 mod playlists;
 mod remote;
@@ -38,6 +40,7 @@ mod store;
 mod subsonic;
 mod util;
 mod video;
+mod video_info;
 
 pub use error::CoreError;
 pub use rules::*;
@@ -242,9 +245,11 @@ impl LarsenCore {
     pub async fn refresh_libraries(&self) -> Res<Vec<Library>> {
         let i = self.inner.clone();
         on_rt(async move {
-            if i.cfg().plex_signed_in {
-                i.discover_plex().await?;
-            }
+            // Plex injoignable n'empêche pas de relire gregoarr.
+            let signed_in = i.cfg().plex_signed_in;
+            let plex = async { if signed_in { i.discover_plex().await.map(|_| ()) } else { Ok(()) } };
+            let (plex, ()) = futures::future::join(plex, i.refresh_gregoarr_video()).await;
+            plex?;
             Ok(i.libraries())
         })
         .await
@@ -749,10 +754,13 @@ impl LarsenCore {
         on_rt(async move {
             let (src, path) = key.split_once('|').ok_or("Pochette invalide.")?;
             let url = if let Some(m) = plex::machine_of(src) {
-                if !path.starts_with('/') {
+                // Photos des acteurs : adresse publique, chargée et réduite par le serveur Plex.
+                if !path.starts_with('/') && !path.starts_with("https://") {
                     return Err(CoreError::msg("Pochette invalide."));
                 }
                 plex::photo_url(&i.plex_live(m).await?, path, size)
+            } else if path.starts_with('/') {
+                i.gregoarr_image(src, path)?
             } else {
                 subsonic::cover_url(&i.ss_conn(src)?, check_id(path)?, size)?
             };

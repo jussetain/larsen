@@ -10,7 +10,7 @@ final class VersionSheetTests: XCTestCase {
         VideoItem(uid: "plex:x|1", sourceId: "plex:x", id: "1", kind: kind, title: "Titre", originalTitle: "", year: 0, summary: "",
                   poster: nil, backdrop: nil, durationMs: 0, viewOffsetMs: 0, watched: false, lastViewedAt: 0, addedAt: 0,
                   tmdb: nil, imdb: nil, tvdb: nil, showId: nil, showTitle: "", season: 0, episode: 0,
-                  leafCount: 0, viewedLeafCount: 0, owned: true)
+                  leafCount: 0, viewedLeafCount: 0, genres: [], owned: true)
     }
 
     private func version(_ kind: VideoKind, _ index: UInt32 = 0, audio: Int = 0, subtitles: Int = 0, label: String = "") -> VideoVersion {
@@ -18,7 +18,7 @@ final class VersionSheetTests: XCTestCase {
             (0..<n).map { VideoTrackOption(id: base + Int64($0), label: "Piste \($0)", language: "", selected: false, forced: false) }
         }
         return VideoVersion(copy: item(kind), serverName: "Démo", mediaIndex: index, partId: 0, label: label, width: 0, height: 0,
-                            audio: tracks(audio, 10), subtitles: tracks(subtitles, 20))
+                            audio: tracks(audio, 10), subtitles: tracks(subtitles, 20), markers: [])
     }
 
     /// Affiche réellement la feuille : SwiftUI évalue alors son contenu et ses liaisons.

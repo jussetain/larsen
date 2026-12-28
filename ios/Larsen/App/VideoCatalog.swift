@@ -28,9 +28,18 @@ final class VideoCatalog {
     /// Recharge si l'app est revenue au premier plan depuis le dernier chargement (ou `force`).
     func load(force: Bool = false) async {
         guard force || loadedRevision != model.revision, !loading else { return }
-        let libs = libraries
         loading = true
         defer { loading = false }
+        // Bibliothèques redécouvertes pendant le chargement : on recommence avec la liste à jour.
+        var revision: Int
+        repeat {
+            revision = model.revision
+            await fetch(revision)
+        } while revision != model.revision && !Task.isCancelled
+    }
+
+    private func fetch(_ revision: Int) async {
+        let libs = libraries
         async let m = list(libs.filter { $0.kind == .movie })
         async let s = list(libs.filter { $0.kind == .show })
         do {
@@ -39,7 +48,7 @@ final class VideoCatalog {
             shows = sh.entries
             unreachable = Array(Set(mv.unreachable + sh.unreachable)).sorted()
             errorText = nil
-            loadedRevision = model.revision
+            loadedRevision = revision
         } catch {
             errorText = describe(error)
         }

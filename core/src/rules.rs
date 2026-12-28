@@ -34,6 +34,12 @@ pub fn playback_done(position_ms: u64, duration_ms: u64) -> bool {
     duration_ms > 0 && position_ms as u128 * 10 >= duration_ms as u128 * 9
 }
 
+/// Épisode suivant enchaîné tout seul ? Jamais plus de 3 de suite sans action de la personne.
+#[uniffi::export]
+pub fn auto_next_allowed(enabled: bool, chained: u32) -> bool {
+    enabled && chained < 3
+}
+
 /// Écoute à envoyer à Last.fm : titre de plus de 30 s, écouté à moitié ou pendant 4 minutes.
 #[uniffi::export]
 pub fn lastfm_due(listened_secs: f64, duration_secs: f64) -> bool {
@@ -126,6 +132,7 @@ mod tests {
         assert!(!playback_done(89_999, 100_000));
         assert!(playback_done(90_000, 100_000));
         assert!(!playback_done(10, 0), "durée inconnue");
+        assert!(auto_next_allowed(true, 2) && !auto_next_allowed(true, 3) && !auto_next_allowed(false, 0));
         assert!(!lastfm_due(30.0, 30.0), "30 s ou moins : jamais");
         assert!(!lastfm_due(99.0, 200.0));
         assert!(lastfm_due(100.0, 200.0));

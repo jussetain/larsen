@@ -577,6 +577,7 @@ pub struct VideoItem {
     /// Série ou saison : épisodes en tout et vus.
     pub leaf_count: u32,
     pub viewed_leaf_count: u32,
+    pub genres: Vec<String>,
     pub owned: bool,
 }
 
@@ -620,6 +621,8 @@ pub struct VideoVersion {
     pub height: u32,
     pub audio: Vec<VideoTrackOption>,
     pub subtitles: Vec<VideoTrackOption>,
+    /// Intro et générique repérés par le serveur.
+    pub markers: Vec<VideoMarker>,
 }
 
 /// Réglage du volume entre les titres (ReplayGain).
@@ -637,4 +640,96 @@ pub enum VolumeMode {
 pub struct VideoListing {
     pub entries: Vec<VideoEntry>,
     pub unreachable: Vec<String>,
+}
+
+/// Passage repéré par le serveur (« Passer l'intro », « Passer le générique »).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum MarkerKind {
+    Intro,
+    Credits,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct VideoMarker {
+    pub kind: MarkerKind,
+    pub start_ms: u64,
+    pub end_ms: u64,
+}
+
+/// Personne citée par la fiche (distribution, réalisation).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct VideoPerson {
+    pub name: String,
+    /// Rôle joué ; vide pour la réalisation.
+    pub role: String,
+    pub photo: Option<String>,
+}
+
+/// Note d'un site : « Rotten Tomatoes », « 78 % ».
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct VideoRating {
+    pub source: String,
+    pub value: String,
+}
+
+/// Fiche complète d'une œuvre : données de Plex, complétées par gregoarr quand il est lié.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct VideoDetails {
+    /// L'œuvre, relue sur les serveurs (vu, position).
+    pub entry: VideoEntry,
+    pub tagline: String,
+    /// « 12 », « Tous publics »…
+    pub content_rating: String,
+    pub studio: String,
+    pub genres: Vec<String>,
+    pub directors: Vec<VideoPerson>,
+    pub cast: Vec<VideoPerson>,
+    pub ratings: Vec<VideoRating>,
+    pub related: Vec<VideoEntry>,
+}
+
+/// Langues préférées des vidéos. `audio` : code de langue, ou vide (choix du serveur).
+/// `subtitles` : vide (choix du serveur), « off » (aucun), « forced » (forcés seulement), ou un
+/// code de langue.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, uniffi::Record)]
+#[serde(default)]
+pub struct VideoLanguages {
+    pub audio: String,
+    pub subtitles: String,
+}
+
+/// Pistes à demander au serveur ; None : ne rien changer.
+#[derive(Debug, Clone, Default, PartialEq, uniffi::Record)]
+pub struct VideoTracks {
+    pub audio: Option<i64>,
+    /// 0 : sans sous-titres.
+    pub subtitle: Option<i64>,
+}
+
+/// Lien larsen://play ou larsen://open validé (open.rs).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct LinkRequest {
+    /// « play » ou « open ».
+    pub action: String,
+    pub server: String,
+    /// Hôte (et port) à montrer.
+    pub host: String,
+    /// movie, episode, show, album ou track.
+    pub kind: String,
+    pub id: String,
+    /// Position de départ, en ms.
+    pub t: Option<u64>,
+    pub sid: Option<String>,
+    /// `http://` hors réseau local : la connexion passerait en clair.
+    pub insecure: bool,
+}
+
+/// Ce que désigne un lien, dans les sources de Larsen.
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum LinkTarget {
+    /// Serveur pas encore ajouté.
+    Unknown,
+    Video { entry: VideoEntry },
+    Album { album: Album },
+    Track { track: Track },
 }

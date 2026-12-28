@@ -1,7 +1,8 @@
 // Lecteur vidéo : AVPlayerViewController présenté en plein écran par UIKit (bouton de fermeture,
 // image dans l'image, AirPlay et sous-titres du système). La musique est mise en pause au
 // lancement ; l'écran verrouillé et ses commandes passent à la vidéo le temps de la lecture.
-// Position : vers la copie lue pendant la lecture, vers toutes les copies à l'arrêt.
+// Position : vers la copie lue pendant la lecture, vers toutes les copies à l'arrêt. Épisodes :
+// précédent, suivant et enchaînement dans la même fenêtre.
 
 import AVFoundation
 import AVKit
@@ -49,11 +50,54 @@ final class VideoPlayback: NSObject {
         current = s
         s.start()
     }
+
+    /// Lance une œuvre avec la version conseillée (meilleur serveur) et les langues voulues.
+    func play(_ entry: VideoEntry, startMs: UInt64) async {
+        do {
+            let versions = try await model.core.videoVersions(copies: entry.copies)
+            guard let first = versions.first else {
+                model.toast("Aucune version lisible sur les serveurs joignables.")
+                return
+            }
+            let t = model.core.videoTracks(version: first)
+            play(VideoRequest(entry: entry, version: first, audio: t.audio, subtitle: t.subtitle, startMs: startMs, versions: versions))
+        } catch {
+            model.toast(describe(error))
+        }
+    }
+
+    /// « Lire » d'une série ou d'une saison : l'épisode à voir.
+    func playNext(of show: VideoEntry) async {
+        do {
+            guard let e = try await Self.next(of: show, core: model.core).0 else {
+                model.toast("Aucun épisode.")
+                return
+            }
+            await play(e, startMs: e.resumeMs)
+        } catch {
+            model.toast(describe(error))
+        }
+    }
+
+    /// Épisode à voir d'une série ou d'une saison, et les épisodes concernés.
+    static func next(of entry: VideoEntry, core: LarsenCore) async throws -> (VideoEntry?, [VideoEntry]) {
+        var eps = try await core.videoEpisodes(copies: entry.copies)
+        if entry.item.kind == .season { eps = eps.filter { $0.item.season == entry.item.season } }
+        return (core.videoNext(episodes: eps).map { eps[Int($0)] }, eps)
+    }
+}
+
+/// Réglages de lecture des vidéos.
+enum VideoOptions {
+    static let autoNextKey = "larsen.video.autonext"
+    static let autoSkipKey = "larsen.video.autoskip"
+    static var autoNext: Bool { UserDefaults.standard.object(forKey: autoNextKey) as? Bool ?? true }
+    static var autoSkip: Bool { UserDefaults.standard.bool(forKey: autoSkipKey) }
 }
 
 @MainActor
 final class VideoSession: NSObject, VideoRemote, AVPlayerViewControllerDelegate {
-    private let request: VideoRequest
+    private var request: VideoRequest
     /// Version en cours de lecture (change si une autre copie prend le relais).
     private var version: VideoVersion
     private var failed: Set<String> = []
@@ -76,6 +120,29 @@ final class VideoSession: NSObject, VideoRemote, AVPlayerViewControllerDelegate 
     private var lastReport = Date.distantPast
     /// Position voulue tant que le flux n'a pas démarré.
     private var resumeAt: UInt64?
+    /// Numéro de l'ouverture en cours : la réponse d'une ouverture remplacée est ignorée.
+    private var opening = 0
+    /// Début réel de la lecture de ce flux.
+    private var startedAt = Date.distantFuture
+    /// Flux à peine ouvert : un glissement commencé sur l'épisode d'avant peut encore l'envoyer à la
+    /// fin, ce n'est pas une lecture terminée.
+    private var justOpened: Bool { Date().timeIntervalSince(startedAt) < 3 }
+
+    // Commandes ajoutées au lecteur du système.
+    private let controls = VideoControlsView()
+    private var audio: Int64?
+    private var subtitleTrack: Int64?
+    /// Plafond choisi pendant la lecture ; sinon le réglage du réseau en cours.
+    private var chosenKbps: UInt32?
+    private var kbps: UInt32 = 0
+    /// Épisodes de la série, dans l'ordre (vide pour un film).
+    private var episodes: [VideoEntry] = []
+    private var changing = false
+    /// Épisodes enchaînés sans action de la personne.
+    private var chained: UInt32 = 0
+    private var nextCancelled = false
+    /// Passage déjà sauté tout seul (réglage), pour ne pas gêner un retour en arrière.
+    private var skipped: Set<UInt64> = []
 
     init(request: VideoRequest, core: LarsenCore, music: Player, onEnd: @escaping (VideoSession, String?) -> Void) {
         self.request = request
@@ -112,26 +179,47 @@ final class VideoSession: NSObject, VideoRemote, AVPlayerViewControllerDelegate 
             self.stop()
         }
         controller = vc
-        Self.topController()?.present(vc, animated: true)
-
-        let req = request
-        Task {
-            if let key = req.entry.item.poster ?? req.entry.item.backdrop {
-                poster = await ArtworkLoader.shared.image(key, size: 600)
-                updateNowPlaying()
-            }
+        setUpControls()
+        Self.topController()?.present(vc, animated: true) { [weak self, weak vc] in
+            guard let self, let vc else { return }
+            self.controls.install(in: vc.view)
         }
-        open(version, audio: req.audio, subtitle: req.subtitle, at: req.startMs)
+
+        loadPoster()
+        open(version, audio: request.audio, subtitle: request.subtitle, at: request.startMs)
+        guard request.entry.item.kind == .episode else { return }
+        let copies = request.entry.copies
+        Task {
+            episodes = (try? await core.videoEpisodes(copies: copies)) ?? []
+            updateControls()
+        }
+    }
+
+    private func loadPoster() {
+        let entry = request.entry
+        Task {
+            guard let key = entry.item.poster ?? entry.item.backdrop else { return }
+            let image = await ArtworkLoader.shared.image(key, size: 600)
+            guard request.entry.item.uid == entry.item.uid else { return }
+            poster = image
+            updateNowPlaying()
+        }
     }
 
     /// Ouvre une version à une position : au lancement, puis si une autre copie prend le relais.
     private func open(_ version: VideoVersion, audio: Int64?, subtitle: Int64?, at ms: UInt64) {
         self.version = version
+        self.audio = audio
+        subtitleTrack = subtitle
         resumeAt = ms
+        opening += 1
+        let turn = opening
+        kbps = chosenKbps ?? VideoQuality.current
+        updateControls()
         Task {
             do {
-                let info = try await core.videoStream(version: version, audio: audio, subtitle: subtitle, offsetMs: 0)
-                guard !stopped else {
+                let info = try await core.videoStream(version: version, audio: audio, subtitle: subtitle, offsetMs: 0, maxKbps: kbps)
+                guard !stopped, turn == opening else {
                     if let id = info.session { await core.videoStop(sourceId: version.copy.sourceId, session: id) }
                     return
                 }
@@ -145,9 +233,12 @@ final class VideoSession: NSObject, VideoRemote, AVPlayerViewControllerDelegate 
                 if ms > 0 {
                     await engine.seek(to: CMTime(value: CMTimeValue(ms), timescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero)
                 }
+                guard !stopped, turn == opening else { return }
                 resumeAt = nil
+                startedAt = Date()
                 engine.play()
             } catch {
+                guard turn == opening else { return }
                 fail(describe(error))
             }
         }
@@ -163,13 +254,12 @@ final class VideoSession: NSObject, VideoRemote, AVPlayerViewControllerDelegate 
         rateObservation = engine.observe(\.timeControlStatus) { [weak self] _, _ in
             Task { @MainActor in self?.stateChanged() }
         }
-        timeObserver = engine.addPeriodicTimeObserver(forInterval: CMTime(seconds: 10, preferredTimescale: 1), queue: .main) { [weak self] _ in
+        timeObserver = engine.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
         endObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.controller?.dismiss(animated: true)
-                self?.stop()
+                self?.ended()
             }
         }
     }
@@ -184,7 +274,9 @@ final class VideoSession: NSObject, VideoRemote, AVPlayerViewControllerDelegate 
     }
 
     private func tick() {
-        markIfDone()
+        guard resumeAt == nil else { return }
+        if !justOpened { markIfDone() }
+        followMarkers()
         guard engine.timeControlStatus == .playing, Date().timeIntervalSince(lastReport) >= 9 else { return }
         report(.playing)
     }
@@ -212,18 +304,24 @@ final class VideoSession: NSObject, VideoRemote, AVPlayerViewControllerDelegate 
         Task { try? await core.videoReport(copy: copy, state: state, positionMs: ms) }
     }
 
-    /// Arrêt (fermeture, fin, erreur) : position vers toutes les copies, conversion fermée.
-    func stop() {
-        guard !stopped else { return }
-        stopped = true
-        let ms = positionMs
-        let started = engine.currentItem != nil && ms > 0 && resumeAt == nil
-        markIfDone()
+    /// Fin de l'œuvre en cours (arrêt ou changement d'épisode) : position vers toutes les copies,
+    /// conversion fermée. `done` : vue jusqu'au bout, même si le générique a été passé.
+    private func finish(done: Bool = false) {
+        let started = engine.currentItem != nil && positionMs > 0 && resumeAt == nil
+        let ms = done && copy.durationMs > 0 ? copy.durationMs : positionMs
+        if done && !marked {
+            marked = true
+            let (core, copies) = (core, request.entry.copies)
+            Task { try? await core.videoSetWatched(copies: copies, watched: true) }
+        } else {
+            markIfDone()
+        }
         let marked = marked && playbackDone(positionMs: ms, durationMs: copy.durationMs)
         engine.pause()
         unobserve()
         engine.replaceCurrentItem(with: nil)
         let (core, copy, entry, session, onSaved) = (core, copy, request.entry, session, onSaved)
+        self.session = nil
         Task {
             if started {
                 try? await core.videoReport(copy: copy, state: .stopped, positionMs: ms)
@@ -232,21 +330,170 @@ final class VideoSession: NSObject, VideoRemote, AVPlayerViewControllerDelegate 
             }
             if let session { await core.videoStop(sourceId: copy.sourceId, session: session) }
         }
+    }
+
+    /// Fermeture, fin ou erreur.
+    func stop() {
+        guard !stopped else { return }
+        finish()
+        stopped = true
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
         music.videoEnded()
         onEnd(self, nil)
     }
 
+    // MARK: - Commandes : pistes, qualité, épisodes, repères
+
+    private func setUpControls() {
+        controls.isPlaying = { [weak self] in self?.engine.timeControlStatus != .paused }
+        controls.onTouch = { [weak self] in self?.chained = 0 }
+        controls.onPrevious = { [weak self] in self?.step(-1) }
+        controls.onNext = { [weak self] in self?.step(1) }
+        controls.onNextNow = { [weak self] in self?.step(1) }
+        controls.onCancelNext = { [weak self] in
+            self?.nextCancelled = true
+            self?.controls.countdown(nil, title: "")
+        }
+        controls.onSkip = { [weak self] in
+            guard let self, let m = self.marker else { return }
+            self.skip(m)
+        }
+        controls.onAudio = { [weak self] t in
+            guard let self else { return }
+            self.core.videoRemember(item: self.copy, audio: t.language, subtitles: nil)
+            self.reopen { self.audio = t.id }
+        }
+        controls.onSubtitle = { [weak self] t in
+            guard let self else { return }
+            self.core.videoRemember(item: self.copy, audio: nil, subtitles: t.map { $0.forced ? "forced" : $0.language } ?? "off")
+            self.reopen { self.subtitleTrack = t?.id ?? 0 }
+        }
+        controls.onQuality = { [weak self] q in self?.reopen { self?.chosenKbps = q } }
+    }
+
+    /// Rouvre le flux au même endroit avec d'autres pistes ou un autre plafond.
+    private func reopen(_ change: () -> Void) {
+        let at = resumeAt ?? positionMs
+        change()
+        closeStream()
+        open(version, audio: audio, subtitle: subtitleTrack, at: at)
+    }
+
+    private func updateControls() {
+        var s = VideoControlsState()
+        s.audio = version.audio
+        s.subtitles = version.subtitles
+        s.audioID = audio ?? (version.audio.first { $0.selected } ?? version.audio.first)?.id
+        s.subtitleID = subtitleTrack ?? version.subtitles.first { $0.selected }?.id ?? 0
+        s.kbps = kbps
+        s.canCap = copy.sourceId.hasPrefix("plex:")
+        s.hasPrevious = neighbour(-1) != nil
+        s.hasNext = neighbour(1) != nil
+        controls.update(s)
+    }
+
+    private func neighbour(_ step: Int) -> VideoEntry? {
+        let mine = Set(request.entry.copies.map(\.uid))
+        guard let i = episodes.firstIndex(where: { $0.copies.contains { mine.contains($0.uid) } }), episodes.indices.contains(i + step) else { return nil }
+        return episodes[i + step]
+    }
+
+    /// Passe à l'épisode voisin, dans la même fenêtre. `done` : l'épisode en cours est terminé.
+    private func step(_ by: Int, done: Bool = false, automatic: Bool = false) {
+        guard !changing, !stopped, let next = neighbour(by) else { return }
+        changing = true
+        chained = automatic ? chained + 1 : 0
+        controls.countdown(nil, title: "")
+        controls.offerSkip(nil)
+        opening += 1
+        finish(done: done)
+        Task {
+            defer { changing = false }
+            do {
+                let versions = try await core.videoVersions(copies: next.copies)
+                guard !stopped else { return }
+                guard let first = versions.first else { throw CoreError.Failure(message: "Aucune version lisible de l'épisode sur les serveurs joignables.") }
+                let t = core.videoTracks(version: first)
+                // Suivant : du début, sauf épisode déjà commencé.
+                request = VideoRequest(entry: next, version: first, audio: t.audio, subtitle: t.subtitle, startMs: next.watched ? 0 : next.resumeMs, versions: versions)
+                (marked, nextCancelled, failed, skipped, poster) = (false, false, [], [], nil)
+                loadPoster()
+                open(first, audio: t.audio, subtitle: t.subtitle, at: request.startMs)
+            } catch {
+                guard !stopped else { return }
+                controller?.dismiss(animated: true)
+                stop()
+                onEnd(self, describe(error))
+            }
+        }
+    }
+
+    /// Fin du fichier : épisode suivant (réglage, 3 de suite au plus), sinon fermeture.
+    private func ended() {
+        if chained > 0, justOpened, lengthMs > 60_000 {
+            remoteSeek(to: 0)
+            engine.play()
+            return
+        }
+        if !nextCancelled, autoNextAllowed(enabled: VideoOptions.autoNext, chained: chained), neighbour(1) != nil {
+            step(1, done: true, automatic: true)
+        } else {
+            controller?.dismiss(animated: true)
+            stop()
+        }
+    }
+
+    private var lengthMs: UInt64 {
+        let d = engine.currentItem?.duration.seconds ?? .nan
+        return d.isFinite && d > 0 ? UInt64(d * 1000) : copy.durationMs
+    }
+
+    /// Repère à l'endroit lu.
+    private var marker: VideoMarker? {
+        version.markers.first { positionMs >= $0.startMs && positionMs + 1000 < $0.endMs }
+    }
+
+    /// Saute un passage ; le générique de fin d'un épisode mène au suivant.
+    private func skip(_ m: VideoMarker) {
+        controls.offerSkip(nil)
+        if m.kind == .credits, m.endMs + 10_000 >= lengthMs, neighbour(1) != nil {
+            step(1, done: true)
+        } else {
+            remoteSeek(to: Double(min(m.endMs, max(lengthMs, 1000) - 500)) / 1000)
+        }
+    }
+
+    /// Deux fois par seconde : « Passer… » et compte à rebours des 10 dernières secondes.
+    private func followMarkers() {
+        let m = marker
+        if let m, VideoOptions.autoSkip, engine.timeControlStatus == .playing, !skipped.contains(m.startMs) {
+            skipped.insert(m.startMs)
+            if m.kind == .intro || autoNextAllowed(enabled: VideoOptions.autoNext, chained: chained) || neighbour(1) == nil {
+                skip(m)
+                return
+            }
+        }
+        let left = Double(lengthMs) / 1000 - position
+        if lengthMs > 60_000, left <= 10, left > 0, !nextCancelled, let next = neighbour(1),
+           autoNextAllowed(enabled: VideoOptions.autoNext, chained: chained) {
+            controls.countdown(Int(left.rounded(.up)), title: "S\(next.item.season) É\(next.item.episode) · \(next.item.title)")
+        } else {
+            controls.countdown(nil, title: "")
+        }
+        controls.offerSkip(m?.kind)
+    }
+
     private func fail(_ message: String) {
         guard !stopped else { return }
-        // Une autre copie prend le relais, à la même position (pistes par défaut de cette copie :
-        // les numéros de pistes ne valent que pour un fichier).
+        // Une autre copie prend le relais, à la même position (pistes choisies de nouveau : leurs
+        // numéros ne valent que pour un fichier).
         let at = resumeAt ?? positionMs
         failed.insert(copy.uid)
         if let next = request.versions.first(where: { !failed.contains($0.copy.uid) }) {
             closeStream()
-            open(next, audio: nil, subtitle: nil, at: at)
+            let t = core.videoTracks(version: next)
+            open(next, audio: t.audio, subtitle: t.subtitle, at: at)
             return
         }
         controller?.dismiss(animated: true)
@@ -308,9 +555,9 @@ final class VideoSession: NSObject, VideoRemote, AVPlayerViewControllerDelegate 
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
-    func remotePlay() { engine.play() }
-    func remotePause() { engine.pause() }
-    func remoteToggle() { engine.timeControlStatus == .paused ? engine.play() : engine.pause() }
+    func remotePlay() { chained = 0; engine.play() }
+    func remotePause() { chained = 0; engine.pause() }
+    func remoteToggle() { chained = 0; engine.timeControlStatus == .paused ? engine.play() : engine.pause() }
     func remoteSeek(to seconds: Double) {
         engine.seek(to: CMTime(seconds: seconds, preferredTimescale: 1000)) { [weak self] _ in
             Task { @MainActor in self?.updateNowPlaying() }

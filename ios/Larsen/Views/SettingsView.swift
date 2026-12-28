@@ -9,6 +9,7 @@ enum SettingsPage: Hashable {
 }
 
 struct SettingsView: View {
+    @Environment(VideoCatalog.self) private var catalog
     @Environment(AppModel.self) private var model
     @Environment(Downloads.self) private var downloads
     @Environment(Player.self) private var player
@@ -173,6 +174,8 @@ struct SettingsView: View {
                 } footer: {
                     Text("« Originale » lit le fichier tel quel (FLAC, ALAC…) ; les formats que l'iPhone ne lit pas sont convertis par le serveur. « Auto » garde les écarts de volume d'un album lu dans l'ordre et égalise les titres sinon. Aucun fondu entre deux titres d'un même album. « Précharger » télécharge à l'avance les prochains titres de la file : ils se lisent même sans réseau.").auraNote()
                 }
+
+                if catalog.hasVideo { VideoSettingsSection() }
 
                 Section {
                     Toggle("Compléter avec LRCLIB", isOn: Binding(

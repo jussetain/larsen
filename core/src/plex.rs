@@ -848,8 +848,19 @@ pub fn part_select_path(part_id: i64, audio: Option<i64>, subtitle: Option<i64>)
     p
 }
 
+/// Définition la plus grande utile à un débit (kbit/s).
+pub fn video_size(kbps: u32) -> &'static str {
+    match kbps {
+        0..=999 => "640x360",
+        1000..=2999 => "854x480",
+        3000..=5999 => "1280x720",
+        6000..=24999 => "1920x1080",
+        _ => "3840x2160",
+    }
+}
+
 /// Flux HLS d'un film ou d'un épisode (fichier `media_index`), à partir de `offset_ms`.
-pub fn video_stream(c: &Conn, cid: &str, id: &str, media_index: u32, offset_ms: u64, session: &str) -> Result<StreamInfo, String> {
+pub fn video_stream(c: &Conn, cid: &str, id: &str, media_index: u32, offset_ms: u64, max_kbps: u32, session: &str) -> Result<StreamInfo, String> {
     if id.is_empty() || !id.chars().all(|x| x.is_ascii_digit()) {
         return Err("Vidéo Plex invalide.".into());
     }
@@ -866,7 +877,12 @@ pub fn video_stream(c: &Conn, cid: &str, id: &str, media_index: u32, offset_ms: 
         .append_pair("videoQuality", "100")
         .append_pair("subtitles", "burn")
         .append_pair("offset", &(offset_ms / 1000).to_string())
-        .append_pair("X-Plex-Client-Profile-Extra", VIDEO_PROFILE_EXTRA)
+        .append_pair("X-Plex-Client-Profile-Extra", VIDEO_PROFILE_EXTRA);
+    // Plafond choisi : Plex ne réencode que si le fichier le dépasse. Sans plafond : l'original.
+    if max_kbps > 0 {
+        u.query_pairs_mut().append_pair("maxVideoBitrate", &max_kbps.to_string()).append_pair("videoResolution", video_size(max_kbps));
+    }
+    u.query_pairs_mut()
         .append_pair("session", session)
         .append_pair("X-Plex-Session-Identifier", session)
         .append_pair("X-Plex-Client-Identifier", cid)
@@ -923,6 +939,7 @@ pub fn parse_versions(v: &Value, copy: &VideoItem, server_name: &str) -> Vec<Vid
                 height: u32_of(media, "height"),
                 audio: of(2),
                 subtitles: of(3),
+                markers: markers(m),
             })
         })
         .collect()
@@ -987,9 +1004,76 @@ pub fn video_item(v: &Value, src: &str, owned: bool) -> Option<VideoItem> {
         episode,
         leaf_count,
         viewed_leaf_count,
+        genres: tag_names(v, "Genre"),
         owned,
         id,
     })
+}
+
+/// Noms d'une liste d'étiquettes (Genre, Mood…), sans doublon.
+pub fn tag_names(v: &Value, key: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for t in arr(v, key).iter().filter_map(|g| opt(g, "tag")) {
+        if !out.contains(&t) {
+            out.push(t);
+        }
+    }
+    out
+}
+
+/// Intro et générique (includeMarkers=1).
+fn markers(v: &Value) -> Vec<VideoMarker> {
+    arr(v, "Marker")
+        .iter()
+        .filter_map(|m| {
+            let kind = match m["type"].as_str()? {
+                "intro" => MarkerKind::Intro,
+                "credits" => MarkerKind::Credits,
+                _ => return None,
+            };
+            let (a, b) = (n(m, "startTimeOffset").max(0) as u64, n(m, "endTimeOffset").max(0) as u64);
+            (b > a).then_some(VideoMarker { kind, start_ms: a, end_ms: b })
+        })
+        .collect()
+}
+
+fn people(v: &Value, key: &str, src: &str) -> Vec<VideoPerson> {
+    arr(v, key).iter().filter_map(|p| Some(VideoPerson { name: opt(p, "tag")?, role: s(p, "role"), photo: art(src, opt(p, "thumb")) })).collect()
+}
+
+/// Notes affichables : Plex dit d'où vient chacune dans le nom de son image.
+fn ratings(v: &Value) -> Vec<VideoRating> {
+    let one = |value: &str, image: &str, fallback: &str| {
+        let x = crate::util::f(v, value);
+        if x <= 0.0 {
+            return None;
+        }
+        let img = s(v, image);
+        let (source, percent) = match img.split("://").next().unwrap_or("") {
+            "rottentomatoes" => (format!("Rotten Tomatoes, {}", fallback.to_lowercase()), true),
+            "imdb" => ("IMDb".into(), false),
+            "themoviedb" => ("TMDB".into(), false),
+            _ => (fallback.to_string(), false),
+        };
+        let value = if percent { format!("{} %", (x * 10.0).round()) } else { format!("{x:.1}").replace('.', ",") };
+        Some(VideoRating { source, value })
+    };
+    [one("rating", "ratingImage", "Critiques"), one("audienceRating", "audienceRatingImage", "Public")].into_iter().flatten().collect()
+}
+
+/// Fiche d'une copie ; l'œuvre relue et les titres associés sont ajoutés par video_info.rs.
+pub fn details_of(v: &Value, src: &str, entry: VideoEntry) -> VideoDetails {
+    VideoDetails {
+        entry,
+        tagline: s(v, "tagline"),
+        content_rating: s(v, "contentRating"),
+        studio: s(v, "studio"),
+        genres: tag_names(v, "Genre"),
+        directors: people(v, "Director", src),
+        cast: people(v, "Role", src),
+        ratings: ratings(v),
+        related: Vec::new(),
+    }
 }
 
 /// Liste d'éléments vidéo d'une réponse.

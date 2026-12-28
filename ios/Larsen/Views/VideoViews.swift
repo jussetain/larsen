@@ -1,5 +1,5 @@
-// Films et séries : onglets en grille d'affiches, rangées de l'Accueil, fiche (film, série,
-// saison, épisode) et feuille « Version » (copie, audio, sous-titres). Toutes les copies d'une
+// Films et séries : onglets en grille d'affiches (tris, filtres), rangées de l'Accueil et feuille
+// « Version » (copie, audio, sous-titres). La fiche est dans VideoDetailView.swift. Toutes les copies d'une
 // œuvre (serveurs à soi et des amis) sont réunies par le cœur.
 
 import SwiftUI
@@ -11,13 +11,24 @@ struct VideoGridView: View {
     @Environment(AppModel.self) private var model
     let kind: VideoKind
     @State private var filter = ""
+    @AppStorage("larsen.video.sort") private var sort = VideoSort.recent
+    @AppStorage("larsen.video.unseen") private var unseenOnly = false
+    @State private var genre: String?
 
     private var title: String { kind == .movie ? "Films" : "Séries" }
     private var all: [VideoEntry] { kind == .movie ? catalog.movies : catalog.shows }
     private var shown: [VideoEntry] {
         let q = filter.trimmingCharacters(in: .whitespaces)
-        return q.isEmpty ? all : VideoCatalog.matching(q, in: all)
+        let kept = all.filter { e in
+            (!unseenOnly || !e.watched) && (genre == nil || e.copies.contains { $0.genres.contains(genre!) })
+        }
+        // Une recherche se classe par pertinence, pas selon le tri.
+        return q.isEmpty ? sort.apply(kept) : VideoCatalog.matching(q, in: kept)
     }
+    private var genres: [String] {
+        Array(Set(all.flatMap { $0.copies.flatMap(\.genres) })).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+    private var filtered: Bool { unseenOnly || genre != nil }
 
     var body: some View {
         ScrollView {
@@ -63,13 +74,75 @@ struct VideoGridView: View {
                     actionTitle: "Réessayer"
                 ) { await catalog.load(force: true) }
             } else if shown.isEmpty {
-                AuraEmptyView("Aucun résultat", systemImage: "magnifyingglass", message: "Rien ne correspond à « \(filter) ».")
+                AuraEmptyView(
+                    "Aucun résultat",
+                    systemImage: "magnifyingglass",
+                    message: filter.isEmpty ? "Rien ne correspond à ces filtres." : "Rien ne correspond à « \(filter) ».",
+                    actionTitle: "Retirer les filtres",
+                    action: filtered ? { unseenOnly = false; genre = nil } : nil
+                )
             }
         }
         .searchable(text: $filter, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Filtrer les \(title.lowercased())")
         .navigationTitle(title)
+        .toolbar {
+            if !all.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) { arrangeMenu }
+            }
+        }
         .refreshable { await catalog.load(force: true) }
         .task(id: model.revision) { await catalog.load() }
+    }
+
+    private var arrangeMenu: some View {
+        Menu {
+            Picker("Trier par", selection: $sort) {
+                ForEach(VideoSort.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
+            Section {
+                Toggle("Non vus", systemImage: "eye.slash", isOn: $unseenOnly)
+                if !genres.isEmpty {
+                    Picker(selection: $genre) {
+                        Text("Tous les genres").tag(String?.none)
+                        ForEach(genres, id: \.self) { Text($0).tag(String?.some($0)) }
+                    } label: {
+                        Label(genre ?? "Genre", systemImage: "theatermasks")
+                    }
+                    .pickerStyle(.menu)
+                }
+            }
+            if let page = model.core.gregoarrPage().flatMap(URL.init) {
+                Link(destination: page) { Label("Demander sur gregoarr", systemImage: "plus.circle") }
+            }
+        } label: {
+            Image(systemName: filtered ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+        }
+        .accessibilityLabel("Trier et filtrer")
+    }
+}
+
+/// Tris des films et des séries.
+enum VideoSort: String, CaseIterable {
+    case recent, title, year
+
+    var label: String {
+        switch self {
+        case .recent: "Ajouts récents"
+        case .title: "Titre"
+        case .year: "Année"
+        }
+    }
+
+    /// `list` arrive triée par titre (cœur) : cet ordre départage les égalités.
+    func apply(_ list: [VideoEntry]) -> [VideoEntry] {
+        func by(_ key: (VideoEntry) -> Int64) -> [VideoEntry] {
+            list.enumerated().map { ($0.offset, key($0.element), $0.element) }.sorted { ($1.1, $0.0) < ($0.1, $1.0) }.map(\.2)
+        }
+        switch self {
+        case .title: return list
+        case .recent: return by { $0.copies.map(\.addedAt).max() ?? 0 }
+        case .year: return by { Int64($0.item.year) }
+        }
     }
 }
 
@@ -116,7 +189,7 @@ struct PosterCard: View {
     }
 }
 
-private struct ProgressBar: View {
+struct ProgressBar: View {
     let entry: VideoEntry
 
     var body: some View {
@@ -206,291 +279,6 @@ struct WatchedMenu: View {
     }
 }
 
-// MARK: - Fiche
-
-struct VideoDetailView: View {
-    @Environment(AppModel.self) private var model
-    @Environment(VideoPlayback.self) private var video
-    @Environment(VideoCatalog.self) private var catalog
-    @Environment(\.openURL) private var openURL
-    @State var entry: VideoEntry
-    @State private var children: [VideoEntry] = []
-    @State private var loadingChildren = false
-    @State private var versions: [VideoVersion] = []
-    /// Feuille « Version » ouverte, avec les versions chargées. Portées par l'élément présenté : avec
-    /// `isPresented`, la feuille pouvait être construite avec la liste d'avant le chargement (vide).
-    @State private var choice: VersionChoice?
-    @State private var loadingVersions = false
-    @State private var starting = false
-
-    private var v: VideoItem { entry.item }
-    private var playable: Bool { v.kind == .movie || v.kind == .episode }
-
-    private var facts: String {
-        var parts: [String] = []
-        if v.kind == .episode { parts.append("\(v.showTitle) · Saison \(v.season), épisode \(v.episode)") }
-        if v.year > 0 && v.kind != .episode { parts.append(String(v.year)) }
-        if v.durationMs > 0 && playable { parts.append(formatDuration(v.durationMs)) }
-        if v.kind == .show || v.kind == .season {
-            let n = entry.copies.map(\.leafCount).max() ?? 0
-            if n > 0 { parts.append("\(n) épisode\(n > 1 ? "s" : "")") }
-        }
-        return parts.joined(separator: " · ")
-    }
-
-    private var servers: String {
-        let names = Set(entry.copies.map { c in model.core.videoLibraries().first { $0.sourceId == c.sourceId }?.serverName ?? "Plex" })
-        return names.sorted().joined(separator: ", ")
-    }
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                header
-                if !v.summary.isEmpty {
-                    Text(v.summary)
-                        .font(.aura(.body))
-                        .foregroundStyle(Color.auraText.opacity(0.85))
-                        .frame(maxWidth: 720, alignment: .leading) // lignes lisibles sur grand écran
-                        .padding(.horizontal)
-                }
-                Label("Sur \(servers)", systemImage: entry.copies.count > 1 ? "square.stack.3d.up" : "server.rack")
-                    .font(.aura(.footnote, .semibold))
-                    .foregroundStyle(Color.auraFaint)
-                    .padding(.horizontal)
-                if v.kind == .show || v.kind == .season { childrenList }
-            }
-            .padding(.bottom, 32)
-        }
-        .modifier(AuraBackdrop(key: v.backdrop))
-        .auraScreen()
-        .navigationTitle(v.kind == .season ? v.title : "")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    WatchedMenu(entry: entry) {
-                        entry.watched = $0
-                        entry.resumeMs = 0
-                    }
-                    if v.kind == .movie || v.kind == .show {
-                        Button {
-                            trailer()
-                        } label: {
-                            Label("Bande-annonce", systemImage: "play.rectangle")
-                        }
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                }
-                .accessibilityLabel("Plus")
-            }
-        }
-        .sheet(item: $choice) { c in
-            VersionSheet(entry: entry, versions: c.versions) { req in
-                choice = nil
-                video.play(req)
-            }
-            .presentationDetents([.medium, .large])
-        }
-        // Lecture finie (ici ou depuis un épisode) : la fiche reprend l'état des serveurs.
-        .onChange(of: catalog.updated[entry.item.uid]) { _, fresh in
-            if let fresh { entry = fresh }
-        }
-        .onChange(of: catalog.updated.count) {
-            if v.kind == .show || v.kind == .season { Task { await loadChildren() } }
-        }
-        .task(id: entry.item.uid) {
-            if v.kind == .show || v.kind == .season { await loadChildren() }
-        }
-    }
-
-    private var header: some View {
-        VideoHeader(entry: entry, facts: facts) {
-            if playable { actions }
-        }
-        .padding(.horizontal)
-        .padding(.top, 8)
-    }
-
-    private var actions: some View {
-        AuraButtonRow {
-            Button {
-                Task { await play(startMs: entry.resumeMs) }
-            } label: {
-                if starting {
-                    ProgressView()
-                } else if entry.resumeMs > 0 {
-                    Label("Reprendre à \(formatDuration(entry.resumeMs))", systemImage: "play.fill")
-                } else {
-                    Label("Lire", systemImage: "play.fill")
-                }
-            }
-            .buttonStyle(AuraPrimaryButtonStyle())
-            .disabled(starting)
-            if entry.resumeMs > 0 {
-                Button {
-                    Task { await play(startMs: 0) }
-                } label: {
-                    Image(systemName: "arrow.counterclockwise")
-                }
-                .buttonStyle(AuraSecondaryButtonStyle())
-                .accessibilityLabel("Depuis le début")
-            }
-            Button {
-                Task {
-                    loadingVersions = true
-                    defer { loadingVersions = false }
-                    await loadVersions()
-                    if !versions.isEmpty { choice = VersionChoice(versions: versions) }
-                }
-            } label: {
-                Label("Version", systemImage: "slider.horizontal.3")
-            }
-            .buttonStyle(AuraSecondaryButtonStyle())
-            .disabled(loadingVersions)
-        }
-    }
-
-    @ViewBuilder private var childrenList: some View {
-        if loadingChildren && children.isEmpty {
-            AuraSkeleton(shape: v.kind == .show ? .posters : .rows, count: 3).padding(.horizontal)
-        } else if v.kind == .show {
-            PosterShelf(title: "Saisons", entries: children)
-        } else {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Épisodes")
-                    .auraTitle()
-                    .padding(.horizontal)
-                    .accessibilityAddTraits(.isHeader)
-                ForEach(children, id: \.item.uid) { e in
-                    NavigationLink(value: e) { EpisodeRow(entry: e) }
-                        .buttonStyle(AuraPressStyle())
-                        .contextMenu { WatchedMenu(entry: e) }
-                }
-            }
-        }
-    }
-
-    private func loadChildren() async {
-        loadingChildren = true
-        defer { loadingChildren = false }
-        do {
-            children = try await model.core.videoChildren(copies: entry.copies)
-        } catch {
-            model.toast(describe(error))
-        }
-    }
-
-    private func loadVersions() async {
-        guard versions.isEmpty else { return }
-        do {
-            versions = try await model.core.videoVersions(copies: entry.copies)
-            if versions.isEmpty { model.toast("Aucune version lisible sur les serveurs joignables.") }
-        } catch {
-            model.toast(describe(error))
-        }
-    }
-
-    /// Lecture avec la version conseillée (meilleur serveur) et les pistes enregistrées sur Plex.
-    private func play(startMs: UInt64) async {
-        starting = true
-        defer { starting = false }
-        await loadVersions()
-        guard let first = versions.first else { return }
-        video.play(VideoRequest(entry: entry, version: first, audio: nil, subtitle: nil, startMs: startMs, versions: versions))
-    }
-
-    /// Bande-annonce : recherche dans le navigateur (Plex ne la sert pas aux applications tierces).
-    private func trailer() {
-        var c = URLComponents(string: "https://www.youtube.com/results")!
-        c.queryItems = [URLQueryItem(name: "search_query", value: "\(v.title) \(v.year > 0 ? String(v.year) : "") bande-annonce")]
-        if let url = c.url { openURL(url) }
-    }
-}
-
-/// En-tête d'une fiche vidéo : affiche, titre, faits, boutons. Les boutons passent sous l'affiche en
-/// étroit, à côté d'elle quand la place le permet.
-private struct VideoHeader<Actions: View>: View {
-    @Environment(\.auraSpace) private var space
-    let entry: VideoEntry
-    let facts: String
-    @ViewBuilder var actions: Actions
-
-    var body: some View {
-        let v = entry.item
-        VStack(alignment: .leading, spacing: 24) {
-            HStack(alignment: .bottom, spacing: space.isWide ? 24 : 16) {
-                ArtworkView(key: v.poster, size: 600, cornerRadius: AuraRadius.art, placeholder: v.kind == .movie ? "film" : "tv", aspect: 2 / 3)
-                    .frame(width: posterWidth)
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(v.title)
-                        .font(.aura(space.isWide ? .largeTitle : .title2, .heavy))
-                        .foregroundStyle(Color.auraText)
-                        .lineLimit(3)
-                        .minimumScaleFactor(0.8)
-                        .accessibilityAddTraits(.isHeader)
-                    if !facts.isEmpty {
-                        Text(facts)
-                            .font(.aura(.subheadline, .semibold))
-                            .foregroundStyle(Color.auraMuted)
-                    }
-                    if entry.watched {
-                        Label("Vu", systemImage: "checkmark.circle.fill")
-                            .font(.aura(.footnote, .bold))
-                            .foregroundStyle(Color.auraMuted)
-                    }
-                    if space.isWide {
-                        actions
-                            .frame(maxWidth: 460)
-                            .padding(.top, 8)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            if !space.isWide { actions }
-        }
-    }
-
-    /// Part de la largeur, sans prendre toute la hauteur d'un écran bas (plié à l'horizontale).
-    private var posterWidth: CGFloat {
-        guard space.size.width > 0 else { return 120 }
-        return min(200, max(96, space.size.width * 0.3), max(96, space.size.height * 0.4))
-    }
-}
-
-private struct EpisodeRow: View {
-    let entry: VideoEntry
-
-    var body: some View {
-        let v = entry.item
-        HStack(spacing: 12) {
-            ArtworkView(key: v.backdrop ?? v.poster, size: 400, cornerRadius: AuraRadius.art, placeholder: "tv", aspect: 16 / 9)
-                .frame(width: 120)
-                .overlay(alignment: .bottom) { ProgressBar(entry: entry).padding(4) }
-            VStack(alignment: .leading, spacing: 4) {
-                Text("\(v.episode). \(v.title)")
-                    .font(.aura(.subheadline, .bold))
-                    .foregroundStyle(Color.auraText)
-                    .lineLimit(2)
-                Text(v.durationMs > 0 ? formatDuration(v.durationMs) : "")
-                    .font(.aura(.footnote, .semibold))
-                    .foregroundStyle(Color.auraMuted)
-            }
-            Spacer(minLength: 0)
-            if entry.watched {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(Color.auraMuted)
-                    .accessibilityLabel("Vu")
-            }
-        }
-        .padding(.horizontal)
-        .padding(.vertical, 8)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
-    }
-}
-
 // MARK: - « Version »
 
 /// Versions proposées par la feuille.
@@ -502,11 +290,14 @@ struct VersionChoice: Identifiable {
 struct VersionSheet: View {
     let entry: VideoEntry
     let versions: [VideoVersion]
+    /// Pistes voulues par les réglages, version par version.
+    var preferred: [VideoTracks] = []
     let play: (VideoRequest) -> Void
     @State private var index = 0
     @State private var audio: Int64?
     @State private var subtitle: Int64 = -1
 
+    private var wanted: VideoTracks { preferred.indices.contains(index) ? preferred[index] : VideoTracks(audio: nil, subtitle: nil) }
     /// Version choisie ; rien si la liste est vide.
     private var version: VideoVersion? { versions.indices.contains(index) ? versions[index] : versions.first }
 
@@ -525,7 +316,7 @@ struct VersionSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Lire") {
                         guard let version else { return }
-                        play(VideoRequest(entry: entry, version: version, audio: audio, subtitle: subtitle >= 0 ? subtitle : nil, startMs: entry.resumeMs, versions: versions))
+                        play(VideoRequest(entry: entry, version: version, audio: audio ?? wanted.audio, subtitle: subtitle >= 0 ? subtitle : wanted.subtitle, startMs: entry.resumeMs, versions: versions))
                     }
                     .bold()
                     .disabled(version == nil)
@@ -557,7 +348,7 @@ struct VersionSheet: View {
             }
             if !version.audio.isEmpty {
                 Section {
-                    Picker("Audio", selection: Binding(get: { audio ?? (version.audio.first { $0.selected } ?? version.audio.first)?.id ?? 0 }, set: { audio = $0 })) {
+                    Picker("Audio", selection: Binding(get: { audio ?? wanted.audio ?? (version.audio.first { $0.selected } ?? version.audio.first)?.id ?? 0 }, set: { audio = $0 })) {
                         ForEach(version.audio, id: \.id) { a in Text(a.label).tag(a.id) }
                     }
                     .pickerStyle(.inline)
@@ -567,7 +358,7 @@ struct VersionSheet: View {
                 }
             }
             Section {
-                Picker("Sous-titres", selection: Binding(get: { subtitle >= 0 ? subtitle : (version.subtitles.first { $0.selected }?.id ?? 0) }, set: { subtitle = $0 })) {
+                Picker("Sous-titres", selection: Binding(get: { subtitle >= 0 ? subtitle : (wanted.subtitle ?? version.subtitles.first { $0.selected }?.id ?? 0) }, set: { subtitle = $0 })) {
                     Text("Aucun").tag(Int64(0))
                     ForEach(version.subtitles, id: \.id) { s in
                         Text(s.forced ? "\(s.label) (forcés)" : s.label).tag(s.id)

@@ -25,6 +25,7 @@ struct RootView: View {
             }
         }
         .animation(.spring(duration: 0.35), value: model.toastText)
+        .modifier(LinkHandler())
         .task { await player.restoreQueue() }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
@@ -46,32 +47,32 @@ enum AppTab: Hashable {
 }
 
 struct MainTabs: View {
-    @State private var tab: AppTab = .home
-    @State private var showPlayer = false
+    @Environment(Navigator.self) private var navigator
     @Namespace private var namespace
 
     var body: some View {
-        TabView(selection: $tab) {
+        @Bindable var navigator = navigator
+        TabView(selection: $navigator.tab) {
             Tab("Accueil", systemImage: "house.fill", value: AppTab.home) {
-                NavigationStack { HomeView().larsenDestinations() }
+                NavigationStack(path: navigator.path(.home)) { HomeView().larsenDestinations() }
             }
             Tab("Films", systemImage: "film.fill", value: AppTab.movies) {
-                NavigationStack { VideoGridView(kind: .movie).larsenDestinations() }
+                NavigationStack(path: navigator.path(.movies)) { VideoGridView(kind: .movie).larsenDestinations() }
             }
             Tab("Séries", systemImage: "tv.fill", value: AppTab.shows) {
-                NavigationStack { VideoGridView(kind: .show).larsenDestinations() }
+                NavigationStack(path: navigator.path(.shows)) { VideoGridView(kind: .show).larsenDestinations() }
             }
             Tab("Musique", systemImage: "music.note", value: AppTab.library) {
-                NavigationStack { LibraryView().larsenDestinations() }
+                NavigationStack(path: navigator.path(.library)) { LibraryView().larsenDestinations() }
             }
             Tab("Chercher", systemImage: "magnifyingglass", value: AppTab.search, role: .search) {
-                NavigationStack { SearchView().larsenDestinations() }
+                NavigationStack(path: navigator.path(.search)) { SearchView().larsenDestinations() }
             }
         }
-        .modifier(MiniPlayerHost(namespace: namespace) { showPlayer = true })
+        .modifier(MiniPlayerHost(namespace: namespace) { navigator.showPlayer = true })
         // Lecteur ouvert : c'est lui qui présente ces feuilles (sinon elles le refermeraient).
-        .modifier(GlobalSheets(active: !showPlayer))
-        .sheet(isPresented: $showPlayer) {
+        .modifier(GlobalSheets(active: !navigator.showPlayer))
+        .sheet(isPresented: $navigator.showPlayer) {
             NowPlayingView()
                 // iPad : grande feuille (sinon simple fenêtre de formulaire au milieu de l'écran).
                 .presentationSizing(.page)

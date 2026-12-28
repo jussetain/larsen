@@ -15,6 +15,7 @@ struct LarsenApp: App {
     @State private var video: VideoPlayback
     @State private var catalog: VideoCatalog
     @State private var logo = LogoModel()
+    @State private var navigator = Navigator()
 
     init() {
         let model = AppModel()
@@ -40,6 +41,7 @@ struct LarsenApp: App {
                 .environment(video)
                 .environment(catalog)
                 .environment(logo)
+                .environment(navigator)
                 .task { downloads.resume() }
                 .onAppear { logo.refresh() }
                 .font(.aura(.body))
