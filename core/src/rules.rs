@@ -1,89 +1,57 @@
-//! Règles de lecture communes à l'iPhone et à l'ordinateur, sans réseau : quelle copie choisir,
-//! quand une écoute ou une vidéo compte, quel réglage de volume appliquer. Chaque règle vit ici
-//! une seule fois, avec ses cas de test ; l'app ne fait que les appeler.
+//! Règles communes exposées à l'app : elles vivent dans `larsen_index::rules` (partagé avec
+//! l'ordinateur) ; ici, seulement la conversion des objets de l'app.
 
-use crate::matching::Query;
 use crate::model::{Track, VolumeMode};
-use larsen_index::dedupe::album_key;
+use larsen_index::matching::Query;
+use larsen_index::rules::{self, Leveling, Song};
 
-/// Préférence d'une copie selon son serveur (plus petit = meilleur) : à soi, puis connexion
-/// locale, ajoutée à la main, distante, relais. À égalité, la latence départage (`Inner::rank`).
-pub fn server_rank(owned: bool, kind: &str) -> u8 {
-    let link = match kind {
-        "local" => 0,
-        "manual" => 1,
-        "remote" => 2,
-        "relay" => 3,
-        _ => 2,
-    };
-    if owned { link } else { 10 + link }
-}
+pub use larsen_index::rules::{server_rank, smooth_latency, subsonic_rank};
 
-/// Latence retenue après une nouvelle mesure : on descend tout de suite, on remonte lentement
-/// (une grosse réponse prend du temps sans que le serveur soit lent).
-pub fn smooth_latency(old: Option<u32>, new: u32) -> u32 {
-    match old {
-        Some(o) if new > o => ((o as u64 * 7 + new as u64) / 8) as u32,
-        _ => new,
-    }
+fn song(t: &Track) -> Song<'_> {
+    Song { source: &t.source_id, album_id: t.album_id.as_deref(), artist: &t.artist, album: &t.album, disc: t.disc_number, number: t.track_number }
 }
 
 /// Vidéo vue, ou écoute comptée par le serveur : à 90 % de la durée.
 #[uniffi::export]
 pub fn playback_done(position_ms: u64, duration_ms: u64) -> bool {
-    duration_ms > 0 && position_ms as u128 * 10 >= duration_ms as u128 * 9
+    rules::playback_done(position_ms, duration_ms)
 }
 
 /// Épisode suivant enchaîné tout seul ? Jamais plus de 3 de suite sans action de la personne.
 #[uniffi::export]
 pub fn auto_next_allowed(enabled: bool, chained: u32) -> bool {
-    enabled && chained < 3
+    rules::auto_next_allowed(enabled, chained)
 }
 
-/// Écoute à envoyer à Last.fm : titre de plus de 30 s, écouté à moitié ou pendant 4 minutes.
+/// Écoute à envoyer à Last.fm.
 #[uniffi::export]
 pub fn lastfm_due(listened_secs: f64, duration_secs: f64) -> bool {
-    duration_secs > 30.0 && listened_secs >= (duration_secs / 2.0).min(240.0)
+    rules::lastfm_due(listened_secs, duration_secs)
 }
 
 /// Deux titres du même album (même s'ils ne se suivent pas dans l'album).
 #[uniffi::export]
 pub fn same_album(a: Track, b: Track) -> bool {
-    match (&a.album_id, &b.album_id) {
-        (Some(x), Some(y)) if a.source_id == b.source_id => x == y,
-        // Copies prises sur deux serveurs : par le texte.
-        _ => !a.album.is_empty() && album_key(&a.artist, &a.album) == album_key(&b.artist, &b.album),
-    }
-}
-
-/// `b` suit `a` dans l'ordre de l'album.
-fn follows(a: &Track, b: &Track) -> bool {
-    let next = (b.disc_number == a.disc_number && b.track_number == a.track_number + 1) || (b.disc_number == a.disc_number + 1 && b.track_number == 1);
-    a.track_number > 0 && next && same_album(a.clone(), b.clone())
+    rules::same_album(song(&a), song(&b))
 }
 
 /// Durée du fondu entre deux titres : celle du réglage, aucune dans un même album.
 #[uniffi::export]
 pub fn fade_between(setting_secs: f64, a: Track, b: Track) -> f64 {
-    if same_album(a, b) { 0.0 } else { setting_secs.max(0.0) }
+    rules::fade_between(setting_secs, song(&a), song(&b))
 }
 
-/// Facteur de volume d'un titre (ReplayGain), entre 0 et 1 : on atténue ce qui est trop fort, on
-/// n'amplifie jamais. Auto : gain de l'album quand il est lu dans l'ordre (le titre d'avant ou
-/// d'après dans la file est son voisin d'album), sinon gain du titre.
+/// Facteur de volume d'un titre, d'après ses voisins dans la file.
 #[uniffi::export]
 pub fn volume_factor(mode: VolumeMode, track: Track, previous: Option<Track>, next: Option<Track>) -> f32 {
-    let album = match mode {
-        VolumeMode::Off => return 1.0,
-        VolumeMode::Track => false,
-        VolumeMode::Album => true,
-        VolumeMode::Auto => previous.is_some_and(|p| follows(&p, &track)) || next.is_some_and(|n| follows(&track, &n)),
+    let mode = match mode {
+        VolumeMode::Off => Leveling::Off,
+        VolumeMode::Track => Leveling::Track,
+        VolumeMode::Album => Leveling::Album,
+        VolumeMode::Auto => Leveling::Auto,
     };
-    let gain = if album { track.album_gain_db.or(track.gain_db) } else { track.gain_db.or(track.album_gain_db) };
-    match gain {
-        Some(g) if g.is_finite() && g < 0.0 => 10f32.powf(g / 20.0),
-        _ => 1.0,
-    }
+    let ordered = rules::album_in_order(previous.as_ref().map(song), song(&track), next.as_ref().map(song));
+    rules::volume_factor(mode, ordered, track.gain_db.map(f64::from), track.album_gain_db.map(f64::from))
 }
 
 /// Recherche parmi des œuvres déjà chargées (films, séries) : même règle que la musique, sur le
@@ -115,28 +83,6 @@ pub(crate) mod tests {
             rating: 0, liked: false, part_key: None, codec: String::new(), bitrate: 0, guid: None, mbid: None, gain_db: Some(-6.0),
             album_gain_db: Some(-12.0), playlist_item_id: None,
         }
-    }
-
-    #[test]
-    fn preference_des_copies() {
-        let order = [(true, "local"), (true, "manual"), (true, "remote"), (true, "relay"), (false, "local"), (false, "manual"), (false, "remote"), (false, "relay")];
-        let ranks: Vec<u8> = order.iter().map(|(o, k)| server_rank(*o, k)).collect();
-        assert!(ranks.windows(2).all(|w| w[0] < w[1]), "à soi d'abord, puis local, manuel, distant, relais");
-        assert_eq!(smooth_latency(None, 80), 80);
-        assert_eq!(smooth_latency(Some(80), 20), 20);
-        assert_eq!(smooth_latency(Some(80), 880), 180, "une réponse lente ne déclasse pas d'un coup");
-    }
-
-    #[test]
-    fn seuils() {
-        assert!(!playback_done(89_999, 100_000));
-        assert!(playback_done(90_000, 100_000));
-        assert!(!playback_done(10, 0), "durée inconnue");
-        assert!(auto_next_allowed(true, 2) && !auto_next_allowed(true, 3) && !auto_next_allowed(false, 0));
-        assert!(!lastfm_due(30.0, 30.0), "30 s ou moins : jamais");
-        assert!(!lastfm_due(99.0, 200.0));
-        assert!(lastfm_due(100.0, 200.0));
-        assert!(lastfm_due(240.0, 3600.0), "4 minutes suffisent");
     }
 
     #[test]

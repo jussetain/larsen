@@ -8,7 +8,7 @@
 //! sont gardés en mémoire : `track_alternates` propose une autre copie quand un serveur ne
 //! répond pas.
 
-use crate::matching::Query;
+use larsen_index::matching::Query;
 use crate::model::*;
 use crate::util;
 use larsen_index::dedupe;
@@ -266,7 +266,7 @@ impl Inner {
             let r = (rules::server_rank(s.owned, &s.kind), ms(&id));
             (id, r)
         });
-        let ss = c.subsonic.iter().map(|s| (s.id.clone(), (rules::server_rank(true, if util::is_local_url(&s.url) { "local" } else { "manual" }), ms(&s.id))));
+        let ss = c.subsonic.iter().map(|s| (s.id.clone(), (rules::subsonic_rank(util::is_local_url(&s.url)), ms(&s.id))));
         plex.chain(ss).collect()
     }
 

@@ -4,6 +4,7 @@
 
 use crate::model::Track;
 use crate::{is_plex, now, plex, store, Inner, Res};
+use larsen_index::rules::{replay, Replay};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
@@ -48,11 +49,6 @@ pub fn push(list: &mut Vec<Pending>, p: Pending) {
     list.drain(..over);
 }
 
-/// État vidéo encore utile ? Pas si le serveur a vu une lecture plus récente.
-pub fn relevant(server_last_viewed: i64, at: u64) -> bool {
-    server_last_viewed <= at as i64
-}
-
 impl Inner {
     fn pending_path(&self) -> std::path::PathBuf {
         self.dir.join("pending.json")
@@ -91,7 +87,7 @@ impl Inner {
             _ => {
                 let v = self.plex_get(&p.source_id, &format!("/library/metadata/{}", p.id)).await?;
                 let last = plex::video_items(&v, &p.source_id, true).first().map_or(0, |x| x.last_viewed_at);
-                if !relevant(last, p.at) {
+                if replay(p.at as i64, true, Some(last)) == Replay::Skip {
                     return Ok(());
                 }
             }
@@ -157,9 +153,4 @@ mod tests {
         assert_eq!(l.iter().filter(|x| x.id == "7").count(), 2);
     }
 
-    #[test]
-    fn lecture_plus_recente_ailleurs() {
-        assert!(relevant(0, 100) && relevant(100, 100));
-        assert!(!relevant(101, 100));
-    }
 }

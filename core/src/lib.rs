@@ -29,7 +29,6 @@ mod lastfm;
 mod link;
 mod listens;
 mod lyrics;
-mod matching;
 pub mod model;
 mod multi;
 mod offline;
@@ -597,7 +596,7 @@ impl LarsenCore {
             if q.is_empty() {
                 return Ok(SearchResults::default());
             }
-            i.search(&library_id, &q, Some(&matching::Query::new(&q))).await
+            i.search(&library_id, &q, Some(&larsen_index::matching::Query::new(&q))).await
         })
         .await
     }

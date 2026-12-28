@@ -16,6 +16,8 @@ use serde_json::{json, Value};
 pub use rusqlite;
 
 pub mod dedupe;
+pub mod matching;
+pub mod rules;
 pub use dedupe::norm;
 
 /// Clé de tri : la normalisation du dédoublonnage (`norm`), après avoir replié les lettres

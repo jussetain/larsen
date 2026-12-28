@@ -5,7 +5,7 @@
 //! Chaque serveur est interrogé avec SON jeton d'accès (`accessToken` de plex.tv) : le jeton du
 //! compte plex.tv ne part jamais vers un serveur, et le jeton d'un serveur ne part que vers lui.
 
-use crate::matching::{pick, Query};
+use larsen_index::matching::{pick, Query};
 use crate::model::*;
 use crate::util::{arr, enc, f, fopt, n, norm, opt, pos, s, truthy, u32_of};
 use futures::future::join_all;

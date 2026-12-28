@@ -8,7 +8,7 @@
 //! OpenSubsonic (`apiKey`, extension apiKeyAuthentication). Repli `p=enc:…` (hexadécimal)
 //! seulement si le serveur refuse le jeton (erreur 41, comptes LDAP).
 
-use crate::matching::{pick, Query};
+use larsen_index::matching::{pick, Query};
 use crate::model::*;
 use crate::util::{arr, fopt, n, opt, pos, s, truthy, u32_of};
 use reqwest::Client;
