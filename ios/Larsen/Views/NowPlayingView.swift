@@ -9,13 +9,21 @@ struct NowPlayingView: View {
     @Environment(Player.self) private var player
     @Environment(AppModel.self) private var model
     @State private var pane: Pane = .artwork
+    @State private var space = AuraSpace()
+    /// Écran bas (plié, à l'horizontale) : commandes resserrées.
+    private var isShort: Bool { space.size.height > 0 && space.size.height < 420 }
 
     enum Pane { case artwork, lyrics, queue }
 
     var body: some View {
         ZStack {
             AuraBackground(palette: player.palette, intensity: 1.7)
-            VStack(spacing: 18) {
+            // Une colonne, ou deux (pochette, paroles ou file à gauche ; commandes à droite) quand
+            // l'écran est large. AnyLayout : plier ou déplier garde le volet et son défilement.
+            let layout = space.isWide
+                ? AnyLayout(HStackLayout(spacing: 28))
+                : AnyLayout(VStackLayout(spacing: 18))
+            layout {
                 Group {
                     switch pane {
                     case .artwork: artworkPane
@@ -25,16 +33,21 @@ struct NowPlayingView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .animation(.spring(duration: 0.4), value: pane)
-                if let t = player.current {
-                    info(t)
+                VStack(spacing: isShort ? 8 : 18) {
+                    if let t = player.current {
+                        info(t)
+                    }
+                    PlaybackProgress()
+                    controls
+                    bottomBar
                 }
-                PlaybackProgress()
-                controls
-                bottomBar
+                .frame(maxWidth: space.isWide ? min(460, max(290, space.size.width * 0.48)) : .infinity)
             }
             .padding(.horizontal, 24)
-            .padding(.top, 28)
+            .padding(.top, isShort ? 14 : 28)
             .padding(.bottom, 8)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { space = AuraSpace(size: $0) }
         }
         .preferredColorScheme(.dark)
         .modifier(GlobalSheets())
@@ -72,7 +85,6 @@ struct NowPlayingView: View {
                     Image(systemName: state.liked ? "heart.fill" : "heart")
                         .font(.title2)
                         .foregroundStyle(state.liked ? player.palette.accent : Color.white.opacity(0.85))
-                        .shadow(color: state.liked ? player.palette.accent.opacity(0.6) : .clear, radius: 8)
                         .contentTransition(.symbolEffect(.replace))
                         .frame(width: 44, height: 44)
                 }

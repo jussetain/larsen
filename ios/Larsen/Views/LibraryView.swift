@@ -92,7 +92,6 @@ struct LibraryTile: View {
             Image(systemName: symbol)
                 .font(.title2.weight(.semibold))
                 .foregroundStyle(player.palette.accent)
-                .shadow(color: player.palette.accent.opacity(0.5), radius: 8)
                 .frame(height: 30, alignment: .leading) // même hauteur pour toutes les icônes : grille alignée
                 .accessibilityHidden(true)
             Text(title)

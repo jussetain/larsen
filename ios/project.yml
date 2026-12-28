@@ -44,4 +44,19 @@ targets:
         SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
         # Le cœur Rust n'est compilé que pour arm64 (iPhone et simulateur des Mac Apple Silicon).
         EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
-    scheme: {}
+    scheme:
+      testTargets:
+        - LarsenTests
+  # Tests de l'app, à lancer sur un simulateur (jamais embarqués dans l'archive).
+  LarsenTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+    dependencies:
+      - target: Larsen
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.jussetain.larsen.tests
+        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64

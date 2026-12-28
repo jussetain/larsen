@@ -392,6 +392,7 @@ private struct AuraScreen: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .modifier(AuraSpaceReader())
             .scrollContentBackground(.hidden)
             .background {
                 ZStack {
@@ -468,11 +469,12 @@ struct AuraPrimaryButtonStyle: ButtonStyle {
             .font(.aura(.body, .heavy))
             // Texte sombre sur l'accent lumineux (sombre), blanc sur l'accent profond (clair).
             .foregroundStyle(Color.dynamic(dark: UIColor(red: 10 / 255, green: 10 / 255, blue: 12 / 255, alpha: 1), light: .white))
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
             .frame(maxWidth: .infinity, minHeight: 50)
-            .padding(.horizontal, 20)
+            .padding(.horizontal, 14)
             .contentShape(Capsule())
             .auraGlass(Capsule(), tint: palette.accent)
-            .shadow(color: palette.soft, radius: 18, y: 10)
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
             .opacity(isEnabled ? 1 : 0.5)
             .animation(.spring(response: 0.35, dampingFraction: 0.55), value: configuration.isPressed)
@@ -487,8 +489,10 @@ struct AuraSecondaryButtonStyle: ButtonStyle {
         configuration.label
             .font(.aura(.body, .bold))
             .foregroundStyle(Color.auraText)
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
             .frame(maxWidth: .infinity, minHeight: 50)
-            .padding(.horizontal, 20)
+            .padding(.horizontal, 14)
             .contentShape(Capsule())
             .auraGlass(Capsule())
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
@@ -497,7 +501,7 @@ struct AuraSecondaryButtonStyle: ButtonStyle {
     }
 }
 
-/// Gros bouton lecture : rond de verre laiteux, halo d'accent.
+/// Gros bouton lecture : rond de verre laiteux, sans halo.
 struct AuraPlayButtonStyle: ButtonStyle {
     var palette: AuraPalette
     var diameter: CGFloat = 60
@@ -509,7 +513,6 @@ struct AuraPlayButtonStyle: ButtonStyle {
             .frame(width: diameter, height: diameter)
             .contentShape(Circle())
             .auraGlass(Circle(), tint: .white)
-            .shadow(color: palette.accent.opacity(0.55), radius: 18, y: 8)
             .scaleEffect(configuration.isPressed ? 0.9 : 1)
             .animation(.spring(response: 0.4, dampingFraction: 0.5), value: configuration.isPressed)
     }

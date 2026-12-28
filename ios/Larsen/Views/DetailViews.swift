@@ -85,11 +85,13 @@ struct AlbumView: View {
     private var header: some View {
         let state = model.state(album)
         let accent = (tint ?? player.palette).accent
-        return VStack(spacing: 18) {
+        return AuraHeaderLayout {
             ArtworkView(key: album.artwork, size: 800, cornerRadius: 16, placeholder: "square.stack")
                 .frame(maxWidth: 270)
                 .auraCoverShadow(tint ?? player.palette, strong: true)
                 .padding(.top, 6)
+        } info: {
+            VStack(spacing: 18) {
             VStack(spacing: 6) {
                 Text(album.year > 0 ? "Album · \(String(album.year))" : "Album")
                     .auraKicker(accent)
@@ -106,7 +108,7 @@ struct AlbumView: View {
                 .buttonStyle(.borderless)
                 .disabled(artist == nil)
             }
-            HStack(spacing: 12) {
+            AuraButtonRow {
                 Button {
                     player.play(tracks)
                 } label: {
@@ -136,6 +138,7 @@ struct AlbumView: View {
                 }
                 .buttonStyle(AuraPressStyle(scale: 0.8))
                 .accessibilityLabel(state.liked ? "Je n'aime plus l'album" : "J'aime l'album")
+            }
             }
         }
         .frame(maxWidth: .infinity)
@@ -172,10 +175,12 @@ struct PlaylistView: View {
     var body: some View {
         List {
             Section {
-                VStack(spacing: 14) {
+                AuraHeaderLayout(spacing: 14) {
                     ArtworkView(key: playlist.artwork, size: 800, cornerRadius: 16, placeholder: "music.note.list")
                         .frame(maxWidth: 260)
                         .auraCoverShadow(tint ?? player.palette, strong: true)
+                } info: {
+                    VStack(spacing: 14) {
                     VStack(spacing: 6) {
                         Text("Playlist · \(playlist.trackCount) titres\(playlist.durationMs > 0 ? " · " + formatLong(ms: playlist.durationMs) : "")\(playlist.smart ? " · intelligente" : "")")
                             .auraKicker((tint ?? player.palette).accent)
@@ -190,7 +195,7 @@ struct PlaylistView: View {
                                 .multilineTextAlignment(.center)
                         }
                     }
-                    HStack(spacing: 12) {
+                    AuraButtonRow {
                         Button {
                             player.play(tracks)
                         } label: {
@@ -205,6 +210,7 @@ struct PlaylistView: View {
                         .buttonStyle(AuraSecondaryButtonStyle())
                     }
                     .disabled(tracks.isEmpty)
+                    }
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
@@ -355,10 +361,12 @@ struct ArtistView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                VStack(spacing: 14) {
+                AuraHeaderLayout(spacing: 14) {
                     ArtworkView(key: artworkKey, size: 600, cornerRadius: 110, placeholder: "music.mic")
                         .frame(width: 210, height: 210)
                         .auraCoverShadow(tint ?? player.palette, strong: true)
+                } info: {
+                    VStack(spacing: 14) {
                     VStack(spacing: 6) {
                         Text(albums.isEmpty ? "Artiste" : "Artiste · \(albums.count) album\(albums.count > 1 ? "s" : "")")
                             .auraKicker((tint ?? player.palette).accent)
@@ -366,7 +374,7 @@ struct ArtistView: View {
                             .auraTitle(.largeTitle)
                             .multilineTextAlignment(.center)
                     }
-                    HStack(spacing: 12) {
+                    AuraButtonRow {
                         Button {
                             player.play(top)
                         } label: {
@@ -387,6 +395,7 @@ struct ArtistView: View {
                         Label("Radio de l'artiste", systemImage: "dot.radiowaves.left.and.right")
                     }
                     .buttonStyle(AuraSecondaryButtonStyle())
+                    }
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal)

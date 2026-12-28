@@ -94,7 +94,7 @@ struct DailyCard: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(AuraPressStyle(scale: 0.98))
-            HStack(spacing: 12) {
+            AuraButtonRow {
                 Button {
                     player.play(daily.playable)
                 } label: {
@@ -136,7 +136,7 @@ struct DailyView: View {
                                 .foregroundStyle(Color.auraMuted)
                                 .multilineTextAlignment(.center)
                         }
-                        HStack(spacing: 12) {
+                        AuraButtonRow {
                             Button {
                                 player.play(daily.playable)
                             } label: {

@@ -207,7 +207,10 @@ struct VideoDetailView: View {
     @State private var children: [VideoEntry] = []
     @State private var loadingChildren = false
     @State private var versions: [VideoVersion] = []
-    @State private var showVersion = false
+    /// Feuille « Version » ouverte, avec les versions chargées. Portées par l'élément présenté : avec
+    /// `isPresented`, la feuille pouvait être construite avec la liste d'avant le chargement (vide).
+    @State private var choice: VersionChoice?
+    @State private var loadingVersions = false
     @State private var starting = false
 
     private var v: VideoItem { entry.item }
@@ -234,11 +237,11 @@ struct VideoDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 header
-                if playable { actions }
                 if !v.summary.isEmpty {
                     Text(v.summary)
                         .font(.aura(.body))
                         .foregroundStyle(Color.auraText.opacity(0.85))
+                        .frame(maxWidth: 720, alignment: .leading) // lignes lisibles sur grand écran
                         .padding(.horizontal)
                 }
                 Label("Sur \(servers)", systemImage: entry.copies.count > 1 ? "square.stack.3d.up" : "server.rack")
@@ -249,6 +252,7 @@ struct VideoDetailView: View {
             }
             .padding(.bottom, 32)
         }
+        .modifier(AuraBackdrop(key: v.backdrop))
         .auraScreen()
         .navigationTitle(v.kind == .season ? v.title : "")
         .navigationBarTitleDisplayMode(.inline)
@@ -272,9 +276,9 @@ struct VideoDetailView: View {
                 .accessibilityLabel("Plus")
             }
         }
-        .sheet(isPresented: $showVersion) {
-            VersionSheet(entry: entry, versions: versions) { req in
-                showVersion = false
+        .sheet(item: $choice) { c in
+            VersionSheet(entry: entry, versions: c.versions) { req in
+                choice = nil
                 video.play(req)
             }
             .presentationDetents([.medium, .large])
@@ -285,43 +289,15 @@ struct VideoDetailView: View {
     }
 
     private var header: some View {
-        HStack(alignment: .bottom, spacing: 16) {
-            ArtworkView(key: v.poster, size: 600, cornerRadius: 12, placeholder: v.kind == .movie ? "film" : "tv", aspect: 2 / 3)
-                .frame(width: 120)
-                .auraCardShadow()
-            VStack(alignment: .leading, spacing: 6) {
-                Text(v.title)
-                    .font(.aura(.title2, .heavy))
-                    .foregroundStyle(Color.auraText)
-                    .lineLimit(3)
-                    .accessibilityAddTraits(.isHeader)
-                if !facts.isEmpty {
-                    Text(facts)
-                        .font(.aura(.subheadline, .semibold))
-                        .foregroundStyle(Color.auraMuted)
-                }
-                if entry.watched {
-                    Label("Vu", systemImage: "checkmark.circle.fill")
-                        .font(.aura(.footnote, .bold))
-                        .foregroundStyle(Color.auraMuted)
-                }
-            }
+        VideoHeader(entry: entry, facts: facts) {
+            if playable { actions }
         }
         .padding(.horizontal)
         .padding(.top, 8)
-        .background(alignment: .top) {
-            if let b = v.backdrop {
-                ArtworkView(key: b, size: 1000, cornerRadius: 0, placeholder: "film", aspect: 16 / 9)
-                    .opacity(0.35)
-                    .mask(LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom))
-                    .offset(y: -80)
-                    .allowsHitTesting(false)
-            }
-        }
     }
 
     private var actions: some View {
-        HStack(spacing: 12) {
+        AuraButtonRow {
             Button {
                 Task { await play(startMs: entry.resumeMs) }
             } label: {
@@ -346,15 +322,17 @@ struct VideoDetailView: View {
             }
             Button {
                 Task {
+                    loadingVersions = true
+                    defer { loadingVersions = false }
                     await loadVersions()
-                    if !versions.isEmpty { showVersion = true }
+                    if !versions.isEmpty { choice = VersionChoice(versions: versions) }
                 }
             } label: {
                 Label("Version", systemImage: "slider.horizontal.3")
             }
             .buttonStyle(AuraSecondaryButtonStyle())
+            .disabled(loadingVersions)
         }
-        .padding(.horizontal)
     }
 
     @ViewBuilder private var childrenList: some View {
@@ -415,6 +393,57 @@ struct VideoDetailView: View {
     }
 }
 
+/// En-tête d'une fiche vidéo : affiche, titre, faits, boutons. Les boutons passent sous l'affiche en
+/// étroit, à côté d'elle quand la place le permet.
+private struct VideoHeader<Actions: View>: View {
+    @Environment(\.auraSpace) private var space
+    let entry: VideoEntry
+    let facts: String
+    @ViewBuilder var actions: Actions
+
+    var body: some View {
+        let v = entry.item
+        VStack(alignment: .leading, spacing: 20) {
+            HStack(alignment: .bottom, spacing: space.isWide ? 24 : 16) {
+                ArtworkView(key: v.poster, size: 600, cornerRadius: 12, placeholder: v.kind == .movie ? "film" : "tv", aspect: 2 / 3)
+                    .frame(width: posterWidth)
+                    .auraCardShadow()
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(v.title)
+                        .font(.aura(space.isWide ? .largeTitle : .title2, .heavy))
+                        .foregroundStyle(Color.auraText)
+                        .lineLimit(3)
+                        .minimumScaleFactor(0.8)
+                        .accessibilityAddTraits(.isHeader)
+                    if !facts.isEmpty {
+                        Text(facts)
+                            .font(.aura(.subheadline, .semibold))
+                            .foregroundStyle(Color.auraMuted)
+                    }
+                    if entry.watched {
+                        Label("Vu", systemImage: "checkmark.circle.fill")
+                            .font(.aura(.footnote, .bold))
+                            .foregroundStyle(Color.auraMuted)
+                    }
+                    if space.isWide {
+                        actions
+                            .frame(maxWidth: 460)
+                            .padding(.top, 10)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if !space.isWide { actions }
+        }
+    }
+
+    /// Part de la largeur, sans prendre toute la hauteur d'un écran bas (plié à l'horizontale).
+    private var posterWidth: CGFloat {
+        guard space.size.width > 0 else { return 120 }
+        return min(200, max(96, space.size.width * 0.3), max(96, space.size.height * 0.4))
+    }
+}
+
 private struct EpisodeRow: View {
     let entry: VideoEntry
 
@@ -449,6 +478,12 @@ private struct EpisodeRow: View {
 
 // MARK: - « Version »
 
+/// Versions proposées par la feuille.
+struct VersionChoice: Identifiable {
+    let id = UUID()
+    let versions: [VideoVersion]
+}
+
 struct VersionSheet: View {
     let entry: VideoEntry
     let versions: [VideoVersion]
@@ -457,42 +492,16 @@ struct VersionSheet: View {
     @State private var audio: Int64?
     @State private var subtitle: Int64 = -1
 
-    private var version: VideoVersion { versions[min(index, versions.count - 1)] }
+    /// Version choisie ; rien si la liste est vide.
+    private var version: VideoVersion? { versions.indices.contains(index) ? versions[index] : versions.first }
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section("Copie") {
-                    Picker("Copie", selection: $index) {
-                        ForEach(Array(versions.enumerated()), id: \.offset) { i, v in
-                            VStack(alignment: .leading) {
-                                Text(v.label.isEmpty ? "Fichier \(v.mediaIndex + 1)" : v.label)
-                                Text(v.serverName).font(.footnote).foregroundStyle(.secondary)
-                            }
-                            .tag(i)
-                        }
-                    }
-                    .pickerStyle(.inline)
-                    .labelsHidden()
-                }
-                if !version.audio.isEmpty {
-                    Section("Audio") {
-                        Picker("Audio", selection: Binding(get: { audio ?? version.audio.first { $0.selected }?.id ?? version.audio[0].id }, set: { audio = $0 })) {
-                            ForEach(version.audio, id: \.id) { a in Text(a.label).tag(a.id) }
-                        }
-                        .pickerStyle(.inline)
-                        .labelsHidden()
-                    }
-                }
-                Section("Sous-titres") {
-                    Picker("Sous-titres", selection: Binding(get: { subtitle >= 0 ? subtitle : (version.subtitles.first { $0.selected }?.id ?? 0) }, set: { subtitle = $0 })) {
-                        Text("Aucun").tag(Int64(0))
-                        ForEach(version.subtitles, id: \.id) { s in
-                            Text(s.forced ? "\(s.label) (forcés)" : s.label).tag(s.id)
-                        }
-                    }
-                    .pickerStyle(.inline)
-                    .labelsHidden()
+            Group {
+                if let version {
+                    form(version)
+                } else {
+                    ContentUnavailableView("Aucune version", systemImage: "film", description: Text("Aucune version lisible sur les serveurs joignables."))
                 }
             }
             .navigationTitle("Version")
@@ -500,14 +509,53 @@ struct VersionSheet: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Lire") {
+                        guard let version else { return }
                         play(VideoRequest(entry: entry, version: version, audio: audio, subtitle: subtitle >= 0 ? subtitle : nil, startMs: entry.resumeMs))
                     }
                     .bold()
+                    .disabled(version == nil)
                 }
             }
             .onChange(of: index) {
                 audio = nil
                 subtitle = -1
+            }
+        }
+    }
+
+    private func form(_ version: VideoVersion) -> some View {
+        Form {
+            Section("Copie") {
+                Picker("Copie", selection: $index) {
+                    ForEach(Array(versions.enumerated()), id: \.offset) { i, v in
+                        VStack(alignment: .leading) {
+                            Text(v.label.isEmpty ? "Fichier \(v.mediaIndex + 1)" : v.label)
+                            Text(v.serverName).font(.footnote).foregroundStyle(.secondary)
+                        }
+                        .tag(i)
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            }
+            if !version.audio.isEmpty {
+                Section("Audio") {
+                    Picker("Audio", selection: Binding(get: { audio ?? (version.audio.first { $0.selected } ?? version.audio.first)?.id ?? 0 }, set: { audio = $0 })) {
+                        ForEach(version.audio, id: \.id) { a in Text(a.label).tag(a.id) }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                }
+            }
+            Section("Sous-titres") {
+                Picker("Sous-titres", selection: Binding(get: { subtitle >= 0 ? subtitle : (version.subtitles.first { $0.selected }?.id ?? 0) }, set: { subtitle = $0 })) {
+                    Text("Aucun").tag(Int64(0))
+                    ForEach(version.subtitles, id: \.id) { s in
+                        Text(s.forced ? "\(s.label) (forcés)" : s.label).tag(s.id)
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
             }
         }
     }

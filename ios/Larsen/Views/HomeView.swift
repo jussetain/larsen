@@ -22,7 +22,7 @@ struct HomeView: View {
                         Text("\(greeting) · \(lib.title)")
                             .auraKicker(player.palette.accent)
                             .lineLimit(1)
-                        HStack(spacing: 12) {
+                        AuraButtonRow {
                             Button {
                                 Task { await player.shuffleLibrary(lib) }
                             } label: {

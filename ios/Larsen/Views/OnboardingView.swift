@@ -14,48 +14,56 @@ struct OnboardingView: View {
     @State private var appeared = false
 
     var body: some View {
-        VStack(spacing: 24) {
-            Spacer()
-            LarsenMark(size: 84)
-                .scaleEffect(appeared ? 1 : 0.6)
-                .rotationEffect(.degrees(appeared ? 0 : -25))
-                .animation(.spring(response: 0.7, dampingFraction: 0.55), value: appeared)
-            VStack(spacing: 10) {
-                Text("Larsen")
-                    .auraTitle(.largeTitle)
-                Text("Musique et films, chez vous.")
-                    .font(.aura(.title3, .semibold))
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(Color.auraMuted)
+        // Défile si l'écran est trop bas (plié, à l'horizontale) ; sinon occupe toute la hauteur.
+        GeometryReader { geo in
+            ScrollView {
+                VStack(spacing: 24) {
+                    Spacer()
+                    LarsenMark(size: 84)
+                        .scaleEffect(appeared ? 1 : 0.6)
+                        .rotationEffect(.degrees(appeared ? 0 : -25))
+                        .animation(.spring(response: 0.7, dampingFraction: 0.55), value: appeared)
+                    VStack(spacing: 10) {
+                        Text("Larsen")
+                            .auraTitle(.largeTitle)
+                        Text("Musique et films, chez vous.")
+                            .font(.aura(.title3, .semibold))
+                            .multilineTextAlignment(.center)
+                            .foregroundStyle(Color.auraMuted)
+                    }
+                    Spacer()
+                    VStack(spacing: 12) {
+                        Button {
+                            sheet = .plex
+                        } label: {
+                            Label("Se connecter à Plex", systemImage: "play.square.stack")
+                        }
+                        .buttonStyle(AuraPrimaryButtonStyle(palette: .rest))
+                        Button {
+                            sheet = .subsonic
+                        } label: {
+                            Label("Ajouter un serveur Subsonic", systemImage: "server.rack")
+                        }
+                        .buttonStyle(AuraSecondaryButtonStyle())
+                        Button {
+                            sheet = .gregoarr
+                        } label: {
+                            Label("Se connecter avec gregoarr", systemImage: "person.badge.key")
+                        }
+                        .buttonStyle(AuraSecondaryButtonStyle())
+                        Text("Plex et Subsonic sont facultatifs : vous pouvez en ajouter un, l'autre ou les deux.")
+                            .font(.aura(.footnote, .semibold))
+                            .foregroundStyle(Color.auraFaint)
+                            .padding(.top, 4)
+                            .multilineTextAlignment(.center)
+                    }
+                }
+                .padding(24)
+                .frame(maxWidth: 520, minHeight: geo.size.height)
+                .frame(maxWidth: .infinity)
             }
-            Spacer()
-            VStack(spacing: 12) {
-                Button {
-                    sheet = .plex
-                } label: {
-                    Label("Se connecter à Plex", systemImage: "play.square.stack")
-                }
-                .buttonStyle(AuraPrimaryButtonStyle(palette: .rest))
-                Button {
-                    sheet = .subsonic
-                } label: {
-                    Label("Ajouter un serveur Subsonic", systemImage: "server.rack")
-                }
-                .buttonStyle(AuraSecondaryButtonStyle())
-                Button {
-                    sheet = .gregoarr
-                } label: {
-                    Label("Se connecter avec gregoarr", systemImage: "person.badge.key")
-                }
-                .buttonStyle(AuraSecondaryButtonStyle())
-                Text("Plex et Subsonic sont facultatifs : vous pouvez en ajouter un, l'autre ou les deux.")
-                    .font(.aura(.footnote, .semibold))
-                    .foregroundStyle(Color.auraFaint)
-                    .padding(.top, 4)
-                    .multilineTextAlignment(.center)
-            }
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .padding(24)
         .background(AuraBackground(palette: .rest, intensity: 1.4))
         .onAppear { appeared = true }
         .sheet(item: $sheet) { s in

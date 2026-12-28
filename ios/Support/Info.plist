@@ -63,9 +63,14 @@
 	</dict>
 	<key>UILaunchScreen</key>
 	<dict/>
+	<!-- iPhone classique : portrait seulement, décidé à l'exécution (LarsenAppDelegate). L'iPhone Duo
+	     tourne, plié comme déplié. -->
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
 	<key>UISupportedInterfaceOrientations~ipad</key>
 	<array>

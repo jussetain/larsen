@@ -8,6 +8,7 @@ import SwiftUI
 
 @main
 struct LarsenApp: App {
+    @UIApplicationDelegateAdaptor(LarsenAppDelegate.self) private var appDelegate
     @State private var model: AppModel
     @State private var player: Player
     @State private var downloads: Downloads
