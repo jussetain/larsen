@@ -37,6 +37,8 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # Logos au choix (Réglages › Logo), produits par tools/logo/ios.swift.
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: Logo-mire-plein Logo-mire-fils Logo-mire-trois Logo-actuelle-plein Logo-actuelle-fils Logo-actuelle-trois Logo-salle-plein Logo-salle-fils Logo-salle-trois Logo-lagon-plein Logo-lagon-fils Logo-lagon-trois Logo-framboise-plein Logo-framboise-fils Logo-framboise-trois Logo-vumetre-plein Logo-vumetre-fils Logo-vumetre-trois Logo-cobalt-plein Logo-cobalt-fils Logo-cobalt-trois
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         CODE_SIGN_STYLE: Automatic
         SUPPORTS_MACCATALYST: NO

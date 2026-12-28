@@ -12,6 +12,10 @@ struct HomeView: View {
     @State private var loading = false
     @State private var errorText: String?
     @State private var showSettings = false
+    /// Page ouverte dans les réglages : gardée ici, car iOS reconstruit la feuille quand on tourne,
+    /// plie ou déplie.
+    @State private var settingsPath: [SettingsPage] = []
+    @Environment(LogoModel.self) private var logo
 
     var body: some View {
         ScrollView {
@@ -114,8 +118,11 @@ struct HomeView: View {
             }
             ToolbarItem(placement: .topBarTrailing) { LibraryPicker() }
         }
-        .sheet(isPresented: $showSettings) {
-            NavigationStack {
+        .onChange(of: settingsPath.isEmpty) { _, left in
+            if left { logo.draft = nil }
+        }
+        .sheet(isPresented: $showSettings, onDismiss: { settingsPath = [] }) {
+            NavigationStack(path: $settingsPath) {
                 SettingsView()
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {

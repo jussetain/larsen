@@ -1,7 +1,7 @@
 // Direction « Aura », reprise du bureau (ui/style.css) : immersif (la pochette en cours éclaire
 // toute l'app), sombre et sobre (une seule police, Manrope, pas de cadres), avec une touche
 // ludique (ressorts, halos, égaliseur). Ici : palette tirée de la pochette, fond animé,
-// typographie et composants signature (boutons, logo, égaliseur, pochettes).
+// typographie et composants signature (boutons, égaliseur, pochettes).
 
 import SwiftUI
 import UIKit
@@ -530,48 +530,6 @@ struct AuraPressStyle: ButtonStyle {
 }
 
 // MARK: - Signes
-
-/// Logo Larsen : carré arrondi en dégradé conique de la palette, percé en son centre.
-struct LarsenMark: View {
-    var palette: AuraPalette = .rest
-    var size: CGFloat = 64
-
-    private static func hex(_ v: UInt32, _ a: Double = 1) -> Color {
-        Color(red: Double(v >> 16 & 0xff) / 255, green: Double(v >> 8 & 0xff) / 255, blue: Double(v & 0xff) / 255, opacity: a)
-    }
-
-    /// Le logo : la boule « Aura » (mêmes dégradés que l'icône de l'app, ui/logo.svg).
-    var body: some View {
-        let r = size / 2
-        ZStack {
-            Circle().fill(RadialGradient(stops: [
-                .init(color: Self.hex(0xffe0a0), location: 0),
-                .init(color: Self.hex(0xf2994a), location: 0.35),
-                .init(color: Self.hex(0xe0573a), location: 0.55),
-                .init(color: Self.hex(0x8a3df0), location: 0.78),
-                .init(color: Self.hex(0x4a1fa8), location: 1),
-            ], center: UnitPoint(x: 0.325, y: 0.3), startRadius: 0, endRadius: r * 1.75))
-            // ombre propre en bas à droite : le volume
-            Circle().fill(RadialGradient(stops: [
-                .init(color: Self.hex(0x0a0612, 0), location: 0.55),
-                .init(color: Self.hex(0x0a0612, 0.9), location: 1),
-            ], center: UnitPoint(x: 0.35, y: 0.325), startRadius: 0, endRadius: r * 1.45))
-            // reflet
-            Circle().fill(RadialGradient(colors: [.white.opacity(0.7), .white.opacity(0)],
-                                         center: UnitPoint(x: 0.31, y: 0.275), startRadius: 0, endRadius: r * 0.55))
-            // liseré violet côté bas-droite
-            Circle().fill(RadialGradient(stops: [
-                .init(color: Self.hex(0xb07cff, 0), location: 0.8),
-                .init(color: Self.hex(0xb07cff, 0.75), location: 1),
-            ], center: .center, startRadius: 0, endRadius: r))
-            .mask(LinearGradient(stops: [.init(color: .clear, location: 0.45), .init(color: .black, location: 1)],
-                                 startPoint: UnitPoint(x: 0.2, y: 0.2), endPoint: UnitPoint(x: 0.9, y: 0.9)))
-        }
-        .frame(width: size, height: size)
-        .shadow(color: Self.hex(0xe0573a, 0.55), radius: size * 0.22, y: size * 0.04)
-        .accessibilityHidden(true)
-    }
-}
 
 /// Égaliseur animé du titre en cours (trois barres d'accent), figé en pause.
 struct EqualizerBars: View {

@@ -14,6 +14,7 @@ struct LarsenApp: App {
     @State private var downloads: Downloads
     @State private var video: VideoPlayback
     @State private var catalog: VideoCatalog
+    @State private var logo = LogoModel()
 
     init() {
         let model = AppModel()
@@ -37,7 +38,9 @@ struct LarsenApp: App {
                 .environment(downloads)
                 .environment(video)
                 .environment(catalog)
+                .environment(logo)
                 .task { downloads.resume() }
+                .onAppear { logo.refresh() }
                 .font(.aura(.body))
                 .tint(player.palette.accent)
                 .preferredColorScheme(AppearanceChoice(rawValue: appearance)?.scheme)

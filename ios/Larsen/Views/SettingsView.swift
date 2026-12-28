@@ -3,6 +3,11 @@
 
 import SwiftUI
 
+/// Pages ouvertes depuis les réglages.
+enum SettingsPage: Hashable {
+    case logo
+}
+
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(Downloads.self) private var downloads
@@ -126,6 +131,7 @@ struct SettingsView: View {
                     Picker("Thème", selection: $appearance) {
                         ForEach(AppearanceChoice.allCases) { Text($0.label).tag($0.rawValue) }
                     }
+                    NavigationLink("Logo", value: SettingsPage.logo)
                 } header: {
                     Text("Apparence")
                 } footer: {
@@ -185,6 +191,10 @@ struct SettingsView: View {
                 }
 
                 Section("À propos") {
+                    HStack(spacing: 14) {
+                        LarsenMark(size: 48)
+                        Text("Larsen").font(.aura(.headline, .bold))
+                    }
                     LabeledContent("Version", value: appVersion)
                     LabeledContent("Cœur", value: model.core.version())
                 }
@@ -193,6 +203,11 @@ struct SettingsView: View {
         }
         .auraScreen()
         .navigationTitle("Réglages")
+        .navigationDestination(for: SettingsPage.self) { page in
+            switch page {
+            case .logo: LogoSettingsView()
+            }
+        }
         .onAppear { model.refreshSources() }
         .sheet(item: $addSheet) { s in
             NavigationStack {
