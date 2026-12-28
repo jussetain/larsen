@@ -46,7 +46,7 @@ mod video;
 mod video_info;
 
 pub use error::CoreError;
-pub use offline::offline_fits;
+pub use offline::offline_space;
 pub use rules::*;
 pub use model::*;
 pub use store::SecretStore;
@@ -159,6 +159,8 @@ struct Inner {
     /// Positions et écoutes à envoyer au retour du réseau (pending.rs).
     pending: Mutex<Vec<pending::Pending>>,
     pending_flushing: AtomicBool,
+    /// Session de lecture gregoarr de chaque vidéo (uid), pour compter une lecture une seule fois.
+    gregoarr_sessions: Mutex<HashMap<String, String>>,
 }
 
 /// Cœur de Larsen, un seul par application.
@@ -208,6 +210,7 @@ impl LarsenCore {
             offline_progress: Mutex::new(HashMap::new()),
             pending: Mutex::new(waiting),
             pending_flushing: AtomicBool::new(false),
+            gregoarr_sessions: Mutex::default(),
         });
         if fresh {
             inner.save();

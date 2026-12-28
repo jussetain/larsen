@@ -226,7 +226,7 @@ enum VideoQuality {
         case 12000: "1080p, 12 Mbit/s"
         case 8000: "1080p, 8 Mbit/s"
         case 4000: "720p, 4 Mbit/s"
-        case 2000: "480p, 2 Mbit/s"
+        case 2000: "720p, 2 Mbit/s"
         default: "360p, 0,7 Mbit/s"
         }
     }

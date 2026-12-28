@@ -160,12 +160,16 @@ struct SearchView: View {
                     .foregroundStyle(Color.auraFaint)
                     .auraRow()
             }
-            if !typed.isEmpty, !searching, let page = model.core.gregoarrPage().flatMap(URL.init) {
-                Link(destination: page) {
-                    Label("Demander un film ou une série sur gregoarr", systemImage: "arrow.up.forward.square")
-                        .font(.aura(.callout, .semibold))
+            if !typed.isEmpty, !searching {
+                ForEach([VideoKind.movie, .show], id: \.self) { kind in
+                    if let page = model.core.gregoarrPage(query: typed, kind: kind).flatMap(URL.init) {
+                        Link(destination: page) {
+                            Label(kind == .movie ? "Demander un film sur gregoarr" : "Demander une série sur gregoarr", systemImage: "arrow.up.forward.square")
+                                .font(.aura(.callout, .semibold))
+                        }
+                        .auraRow()
+                    }
                 }
-                .auraRow()
             }
             if let remoteError, !query.trimmingCharacters(in: .whitespaces).isEmpty {
                 Text("Hors bibliothèque : \(remoteError)")

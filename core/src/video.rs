@@ -81,8 +81,8 @@ fn server_name(cfg: &Config, source_id: &str) -> String {
         .unwrap_or_else(|| "Plex".into())
 }
 
-/// Rang d'une copie vidéo : règle commune, puis Plex avant gregoarr (qui ne suit pas la position
-/// et n'a ni sous-titres incrustés ni conversion).
+/// Rang d'une copie vidéo : règle commune, puis Plex avant gregoarr (qui n'a ni sous-titres
+/// incrustés ni conversion).
 pub(crate) fn video_rank(ranks: &HashMap<String, Rank>, source: &str) -> (u8, bool, u8, u32) {
     let (r, ms) = rank_in(ranks, source);
     (r / 10, !crate::is_plex(source), r, ms)
@@ -350,7 +350,7 @@ impl LarsenCore {
                 let i = &i;
                 async move {
                     if !crate::is_plex(&c.source_id) {
-                        return Some(c.clone());
+                        return i.gregoarr_refresh(c).await.ok();
                     }
                     let path = format!("/library/metadata/{}?includeGuids=1", check_key(&c.id).ok()?);
                     let v = tokio::time::timeout(LIST_TIMEOUT, i.plex_get(&c.source_id, &path)).await.ok()?.ok()?;
@@ -383,7 +383,8 @@ impl LarsenCore {
             }
             let c = i.plex_live(&m).await?;
             let session = uuid::Uuid::new_v4().to_string();
-            Ok(plex::video_stream(&c, &i.cfg().client_id, &version.copy.id, version.media_index, offset_ms, max_kbps, &session)?)
+            let cap = larsen_index::rules::cap_for(max_kbps, version.bitrate.into());
+            Ok(plex::video_stream(&c, &i.cfg().client_id, &version.copy.id, version.media_index, offset_ms, cap, &session)?)
         })
         .await
     }
@@ -392,6 +393,10 @@ impl LarsenCore {
     pub async fn video_stop(&self, source_id: String, session: String) {
         let i = self.inner.clone();
         let _ = on_rt(async move {
+            if !crate::is_plex(&source_id) {
+                i.gregoarr_close(&source_id, &session).await;
+                return Ok(());
+            }
             let (Some(m), Some(path)) = (plex::machine_of(&source_id), plex::video_stop_path(&session)) else { return Ok(()) };
             let c = i.plex_conn(m)?;
             let cid = i.cfg().client_id;
@@ -405,13 +410,14 @@ impl LarsenCore {
     pub async fn video_report(&self, copy: VideoItem, state: PlaybackState, position_ms: u64) -> Res<()> {
         let i = self.inner.clone();
         on_rt(async move {
-            if !crate::is_plex(&copy.source_id) {
-                return Ok(());
-            }
-            let sent = i.plex_get(&copy.source_id, &plex::timeline_for(check_key(&copy.id)?, copy.duration_ms, state, position_ms)).await;
+            let sent = if crate::is_plex(&copy.source_id) {
+                i.plex_get(&copy.source_id, &plex::timeline_for(check_key(&copy.id)?, copy.duration_ms, state, position_ms)).await.map(drop)
+            } else {
+                i.gregoarr_progress(&copy, state, position_ms).await
+            };
             // À l'arrêt, la dernière position compte : gardée si le serveur est injoignable.
             if sent.is_err() && state == PlaybackState::Stopped && !rules::playback_done(position_ms, copy.duration_ms) {
-                i.keep_for_later(What::Position, &copy.source_id, &copy.id, position_ms);
+                i.keep_for_later(What::Position, &copy, position_ms);
             }
             Ok(())
         })
@@ -427,19 +433,20 @@ impl LarsenCore {
         let i = self.inner.clone();
         i.offline_mark(&copies, position_ms, None);
         on_rt(async move {
-            let others: Vec<(String, String)> = copies
-                .iter()
-                .filter(|c| !(c.source_id == played.source_id && c.id == played.id) && crate::is_plex(&c.source_id) && is_key(&c.id))
-                .map(|c| (c.source_id.clone(), c.id.clone()))
-                .collect();
-            let sent = join_all(others.iter().map(|(src, id)| {
-                let (i, path) = (&i, plex::progress_path(id, position_ms));
-                async move { i.plex_get(src, &path).await }
+            join_all(copies.iter().filter(|c| c.uid != played.uid && is_key(&c.id)).map(|c| {
+                let i = &i;
+                async move {
+                    let sent = if crate::is_plex(&c.source_id) {
+                        i.plex_get(&c.source_id, &plex::progress_path(&c.id, position_ms)).await.map(drop)
+                    } else {
+                        i.gregoarr_state(c, None, position_ms, crate::now(), true).await
+                    };
+                    if sent.is_err() {
+                        i.keep_for_later(What::Position, c, position_ms);
+                    }
+                }
             }))
             .await;
-            for ((src, id), _) in others.iter().zip(&sent).filter(|(_, r)| r.is_err()) {
-                i.keep_for_later(What::Position, src, id, position_ms);
-            }
             Ok(())
         })
         .await
@@ -451,12 +458,17 @@ impl LarsenCore {
         let i = self.inner.clone();
         i.offline_mark(&copies, 0, Some(watched));
         on_rt(async move {
-            let jobs = copies.iter().filter(|c| crate::is_plex(&c.source_id) && is_key(&c.id)).map(|c| {
-                let path = if watched { plex::scrobble_path(&c.id) } else { plex::unscrobble_path(&c.id) };
+            let jobs = copies.iter().filter(|c| !crate::is_plex(&c.source_id) || is_key(&c.id)).map(|c| {
                 let i = &i;
                 async move {
-                    if i.plex_get(&c.source_id, &path).await.is_err() {
-                        i.keep_for_later(if watched { What::Watched } else { What::Unwatched }, &c.source_id, &c.id, 0);
+                    let sent = if crate::is_plex(&c.source_id) {
+                        let path = if watched { plex::scrobble_path(&c.id) } else { plex::unscrobble_path(&c.id) };
+                        i.plex_get(&c.source_id, &path).await.map(drop)
+                    } else {
+                        i.gregoarr_state(c, Some(watched), 0, crate::now(), false).await
+                    };
+                    if sent.is_err() {
+                        i.keep_for_later(if watched { What::Watched } else { What::Unwatched }, c, 0);
                     }
                 }
             });

@@ -249,13 +249,15 @@ struct SettingsView: View {
             NavigationStack { AddGregoarrView(prefill: r.url) }
         }
         .confirmationDialog("Se déconnecter de tous les serveurs ?", isPresented: $confirmSignOut, titleVisibility: .visible) {
-            Button("Se déconnecter", role: .destructive) {
-                player.stopAndClear()
-                downloads.clear()
-                model.signOutAll()
+            if model.offline.entries.contains(where: { !$0.file.isEmpty }) {
+                Button("Se déconnecter et supprimer les fichiers hors ligne", role: .destructive) { signOut(deleteFiles: true) }
+                Button("Se déconnecter et garder les fichiers", role: .destructive) { signOut(deleteFiles: false) }
+            } else {
+                Button("Se déconnecter", role: .destructive) { signOut(deleteFiles: false) }
             }
         } message: {
-            Text("La lecture s'arrête, les identifiants sont effacés du trousseau et l'index local est supprimé. Rien n'est supprimé sur les serveurs.")
+            Text("La lecture s'arrête, les identifiants sont effacés du trousseau et l'index local est supprimé. Rien n'est supprimé sur les serveurs."
+                 + (model.offline.entries.contains { !$0.file.isEmpty } ? " Les fichiers gardés occupent \(formatBytes(model.offline.used)) ; vous les retrouverez après avoir ajouté une source." : ""))
         }
         .confirmationDialog(
             pendingRemoval?.kind == .plex ? "Déconnecter le compte Plex ?" : "Retirer cette source ?",
@@ -263,17 +265,34 @@ struct SettingsView: View {
             titleVisibility: .visible,
             presenting: pendingRemoval
         ) { s in
-            Button(s.kind == .plex ? "Déconnecter" : "Retirer", role: .destructive) {
-                model.removeSource(s)
-                pendingRemoval = nil
+            let verb = s.kind == .plex ? "Déconnecter" : "Retirer"
+            if model.offline.kept(from: s.id).isEmpty {
+                Button(verb, role: .destructive) { remove(s, deleteFiles: false) }
+            } else {
+                Button("\(verb) et supprimer ses fichiers hors ligne", role: .destructive) { remove(s, deleteFiles: true) }
+                Button("\(verb) et garder les fichiers", role: .destructive) { remove(s, deleteFiles: false) }
             }
         } message: { s in
-            Text(s.kind == .plex
+            let kept = model.offline.kept(from: s.id)
+            Text((kept.isEmpty ? "" : "Hors ligne, cette source a \(kept.count) élément\(kept.count > 1 ? "s" : "") sur l'iPhone (\(formatBytes(kept.reduce(0) { $0 + $1.bytes }))). ") + (s.kind == .plex
                  ? "Les jetons Plex seront effacés du trousseau. Vous pourrez vous reconnecter plus tard."
-                 : "« \(s.name) » et son mot de passe seront retirés de cet iPhone (rien n'est supprimé sur le serveur).")
+                 : "« \(s.name) » et son mot de passe seront retirés de cet iPhone (rien n'est supprimé sur le serveur)."))
         }
     }
 
+    private func remove(_ s: SourceInfo, deleteFiles: Bool) {
+        model.offline.leaving(s.id, deleteFiles: deleteFiles)
+        model.removeSource(s)
+        pendingRemoval = nil
+    }
+
+    private func signOut(deleteFiles: Bool) {
+        for s in model.sources { model.offline.leaving(s.id, deleteFiles: deleteFiles) }
+        if deleteFiles { model.offline.removeAll() }
+        player.stopAndClear()
+        downloads.clear()
+        model.signOutAll()
+    }
 }
 
 /// « 1.1 (21.3) ».

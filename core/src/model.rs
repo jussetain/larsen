@@ -563,8 +563,9 @@ pub struct VideoSource {
 /* ───────── Vidéo Plex (video.rs) ───────── */
 
 /// Nature d'un élément vidéo.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, uniffi::Enum)]
 pub enum VideoKind {
+    #[default]
     Movie,
     Show,
     Season,
@@ -585,7 +586,7 @@ pub struct VideoLibrary {
 }
 
 /// Un film, une série, une saison ou un épisode sur un serveur (une copie).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 pub struct VideoItem {
     pub uid: String,
     pub source_id: String,
@@ -716,9 +717,39 @@ pub struct OfflineEntry {
     pub bytes: u64,
     /// Dernier échec ; vide sinon.
     pub error: String,
+    /// Conversion demandée à la file de téléchargement du serveur Plex.
+    #[serde(default)]
+    pub queue: Option<OfflineQueue>,
+    /// Le serveur a échoué ou refusé : conversion suivie par l'app.
+    #[serde(default)]
+    pub by_app: bool,
 }
 
-/// Vidéo à télécharger : fichier d'origine (`stream`), ou conversion (None).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct OfflineQueue {
+    pub queue: i64,
+    pub item: i64,
+}
+
+/// Où en est la conversion par le serveur.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Enum)]
+pub enum OfflineConversion {
+    /// En attente ou en cours, de 0 à 1.
+    Running { progress: f64 },
+    Ready,
+    /// À reprendre par `offline_prepare`, qui choisira un autre moyen.
+    Failed,
+}
+
+/// Pourquoi la file de téléchargement s'arrête.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum OfflineFull {
+    Cap,
+    Disk,
+}
+
+/// Vidéo à télécharger : un fichier (`stream`), d'origine ou converti par le serveur ; sans lui,
+/// conversion suivie par l'app (`offline_convert`).
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct OfflineSource {
     pub stream: Option<StreamInfo>,

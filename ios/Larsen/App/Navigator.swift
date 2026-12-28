@@ -14,6 +14,9 @@ final class Navigator {
     var unknownServer: LinkRequest?
     private var paths: [AppTab: NavigationPath] = [:]
 
+    /// Rien n'a encore été ouvert.
+    var untouched: Bool { tab == .home && !showPlayer && paths.values.allSatisfy(\.isEmpty) }
+
     func path(_ t: AppTab) -> Binding<NavigationPath> {
         Binding(get: { self.paths[t] ?? NavigationPath() }, set: { self.paths[t] = $0 })
     }

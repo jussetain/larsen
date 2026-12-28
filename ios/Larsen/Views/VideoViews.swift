@@ -111,7 +111,7 @@ struct VideoGridView: View {
                     .pickerStyle(.menu)
                 }
             }
-            if let page = model.core.gregoarrPage().flatMap(URL.init) {
+            if let page = model.core.gregoarrPage(query: "", kind: kind).flatMap(URL.init) {
                 Link(destination: page) { Label("Demander sur gregoarr", systemImage: "plus.circle") }
             }
         } label: {

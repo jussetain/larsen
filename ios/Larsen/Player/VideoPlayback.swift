@@ -127,6 +127,7 @@ final class VideoSession: NSObject, VideoRemote, AVPlayerViewControllerDelegate 
     private var stopped = false
     private var poster: UIImage?
     private var lastReport = Date.distantPast
+    private var lastState: PlaybackState?
     /// Position voulue tant que le flux n'a pas démarré.
     private var resumeAt: UInt64?
     /// Numéro de l'ouverture en cours : la réponse d'une ouverture remplacée est ignorée.
@@ -268,6 +269,7 @@ final class VideoSession: NSObject, VideoRemote, AVPlayerViewControllerDelegate 
         guard !stopped, turn == opening else { return }
         resumeAt = nil
         startedAt = Date()
+        lastState = nil
         engine.play()
     }
 
@@ -319,14 +321,16 @@ final class VideoSession: NSObject, VideoRemote, AVPlayerViewControllerDelegate 
     private func stateChanged() {
         updateNowPlaying()
         switch engine.timeControlStatus {
-        case .playing: report(.playing)
-        case .paused: report(.paused)
+        // Glisser sur la barre fait passer par « en attente » à chaque pas : un seul envoi par état.
+        case .playing: if lastState != .playing { report(.playing) }
+        case .paused: if lastState != .paused { report(.paused) }
         default: break
         }
     }
 
     private func report(_ state: PlaybackState) {
         lastReport = Date()
+        lastState = state
         let (core, copy, ms) = (core, copy, positionMs)
         Task { try? await core.videoReport(copy: copy, state: state, positionMs: ms) }
     }

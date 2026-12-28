@@ -2,13 +2,20 @@
 //! est dans offline.json ; chaque élément a son dossier `offline/<empreinte>/`, sans titre ni jeton
 //! dans les noms.
 //!
-//! Un fichier qu'AVPlayer sait lire est pris tel quel (par l'app, en arrière-plan). Les autres
-//! vidéos sont converties en HLS par le serveur, image copiée si possible ; leurs segments sont
-//! téléchargés ici, et la liste de lecture réécrite avec des noms locaux.
+//! Trois moyens, dans cet ordre :
+//! 1. un fichier qu'AVPlayer sait lire est pris tel quel ;
+//! 2. sinon la file de téléchargement de Plex (`/downloadQueue`, PMS 1.41.9 et plus) le convertit
+//!    en un seul MP4, image copiée si possible ; comme le premier, il est téléchargé par iOS, app
+//!    fermée comprise ;
+//! 3. si le serveur n'a pas cette file ou la refuse : flux HLS dont les segments sont téléchargés
+//!    ici, app ouverte, et la liste de lecture réécrite avec des noms locaux.
 
 use crate::model::*;
 use crate::{is_plex, on_rt, plex, store, CoreError, Inner, LarsenCore, Res};
-use reqwest::Client;
+use crate::util::{arr, f, n, s};
+use larsen_index::rules::{cap_for, room, space_check, Full};
+use reqwest::{Client, Method};
+use serde_json::Value;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::Ordering;
@@ -24,24 +31,34 @@ fn key_of(uid: &str) -> String {
     format!("{:x}", md5::compute(uid))
 }
 
-/// Reste-t-il de la place sous le plafond ? `cap` 0 : aucun plafond ; `next` 0 : taille inconnue.
+/// Place pour `next` octets (0 : taille inconnue) ? Sinon, ce qui manque. `cap` 0 : aucun plafond.
 #[uniffi::export]
-pub fn offline_fits(used: u64, next: u64, cap: u64) -> bool {
-    cap == 0 || (used < cap && used.saturating_add(next) <= cap)
+pub fn offline_space(used: u64, next: u64, cap: u64, free: Option<u64>) -> Option<OfflineFull> {
+    space_check(next, room(used, cap), free).err().map(|e| match e {
+        Full::Cap => OfflineFull::Cap,
+        Full::Disk => OfflineFull::Disk,
+    })
+}
+
+/// État d'un élément de la file du serveur (GET /downloadQueue/{q}/items/{i}).
+fn conversion(v: &Value) -> OfflineConversion {
+    let Some(i) = arr(&v["MediaContainer"], "DownloadQueueItem").first() else { return OfflineConversion::Failed };
+    match s(i, "status").as_str() {
+        "available" => OfflineConversion::Ready,
+        "deciding" | "waiting" | "processing" => OfflineConversion::Running { progress: (f(&i["TranscodeSession"], "progress") / 100.0).clamp(0.0, 1.0) },
+        _ => OfflineConversion::Failed,
+    }
 }
 
 /// Le fichier d'origine convient-il hors ligne ? Lisible par AVPlayer, sous le plafond de débit, et
 /// sans sous-titres à incruster.
 pub fn original_ok(v: &VideoVersion, t: &VideoTracks, max_kbps: u32) -> bool {
-    v.native && !v.part_key.is_empty() && t.subtitle.unwrap_or(0) == 0 && (max_kbps == 0 || (v.bitrate > 0 && v.bitrate <= max_kbps))
+    v.native && !v.part_key.is_empty() && t.subtitle.unwrap_or(0) == 0 && cap_for(max_kbps, v.bitrate.into()).is_none()
 }
 
 /// Taille approchée du téléchargement, en octets (0 : inconnue).
 fn estimate(v: &VideoVersion, max_kbps: u32) -> u64 {
-    if max_kbps == 0 || (v.bitrate > 0 && v.bitrate <= max_kbps) {
-        return v.size;
-    }
-    v.copy.duration_ms / 8 * max_kbps as u64
+    cap_for(max_kbps, v.bitrate.into()).map_or(v.size, |(kbps, _)| v.copy.duration_ms / 8 * kbps as u64)
 }
 
 /// Liste de lecture d'un flux, réécrite avec des noms locaux.
@@ -234,6 +251,8 @@ fn add(list: &mut Vec<OfflineEntry>, track: Option<Track>, video: Option<VideoEn
         file: String::new(),
         bytes: 0,
         error: String::new(),
+        queue: None,
+        by_app: false,
     });
     true
 }
@@ -283,10 +302,82 @@ impl Inner {
         });
     }
 
+    /// Demande la conversion à la file du serveur, ou retrouve celle déjà demandée. None : le
+    /// serveur ne sait pas ou refuse (trop ancien, téléchargements non permis à ce compte).
+    async fn offline_queue(&self, e: &OfflineEntry, v: &VideoVersion, t: &VideoTracks, max_kbps: u32) -> Res<Option<StreamInfo>> {
+        let src = &v.copy.source_id;
+        let c = self.plex_live(plex::machine_of(src).ok_or("Source Plex invalide.")?).await?;
+        let cid = self.cfg().client_id;
+        let media = |q: OfflineQueue| Some(plex::queue_media(&c, &cid, q.queue, q.item));
+        let ask = |m: Method, path: String| {
+            let (c, cid) = (&c, &cid);
+            async move { plex::send(&self.http, cid, c, m, &path).await }
+        };
+        if let Some(q) = e.queue.filter(|_| e.version.as_ref().is_some_and(|o| o.copy.uid == v.copy.uid)) {
+            match ask(Method::GET, format!("/downloadQueue/{}/items/{}", q.queue, q.item)).await {
+                Ok(x) if conversion(&x) != OfflineConversion::Failed => return Ok(media(q)),
+                Err(f) if f.net => return Err(f.into()),
+                _ => {}
+            }
+        }
+        let burn = t.subtitle.unwrap_or(0) > 0;
+        if v.part_id > 0 && (t.audio.is_some() || t.subtitle.is_some()) {
+            self.plex_send(src, Method::PUT, &plex::part_select_path(v.part_id, t.audio, t.subtitle)).await?;
+        }
+        let r = async {
+            let made = ask(Method::POST, "/downloadQueue".into()).await?;
+            let queue = arr(&made["MediaContainer"], "DownloadQueue").first().map_or(0, |q| n(q, "id"));
+            if queue <= 0 {
+                return Ok(None);
+            }
+            let added = ask(Method::POST, plex::queue_add_path(queue, &v.copy.id, v.media_index, burn, cap_for(max_kbps, v.bitrate.into()))).await?;
+            let item = arr(&added["MediaContainer"], "AddedQueueItems").first().map_or(0, |i| n(i, "id"));
+            Ok((item > 0).then_some(OfflineQueue { queue, item }))
+        }
+        .await;
+        let queue = match r {
+            Ok(q) => q,
+            Err(plex::Fail { net: true, msg }) => return Err(CoreError::msg(msg)),
+            Err(_) => None,
+        };
+        self.offline_edit(|l| {
+            if let Some(x) = l.iter_mut().find(|x| x.key == e.key) {
+                (x.queue, x.by_app) = (queue, queue.is_none());
+            }
+        });
+        Ok(queue.and_then(media))
+    }
+
+    /// Rend sa place au serveur : fichier converti reçu, ou élément retiré.
+    fn offline_release(self: &std::sync::Arc<Self>, gone: Vec<OfflineEntry>) {
+        let jobs: Vec<(String, OfflineQueue)> = gone.into_iter().filter_map(|e| Some((e.version?.copy.source_id, e.queue?))).collect();
+        if jobs.is_empty() {
+            return;
+        }
+        let i = self.clone();
+        crate::runtime().spawn(async move {
+            for (src, q) in jobs {
+                let _ = i.plex_send(&src, Method::DELETE, &format!("/downloadQueue/{}/items/{}", q.queue, q.item)).await;
+            }
+        });
+    }
+
     fn offline_files_delete(&self, keys: &[String]) {
         for k in keys {
             let _ = std::fs::remove_dir_all(self.dir.join("offline").join(k));
         }
+    }
+}
+
+impl LarsenCore {
+    fn offline_drop(&self, which: impl Fn(&OfflineEntry) -> bool) {
+        let gone: Vec<OfflineEntry> = self.inner.offline_edit(|l| {
+            let (gone, keep) = std::mem::take(l).into_iter().partition(|e| which(e));
+            *l = keep;
+            gone
+        });
+        self.inner.offline_files_delete(&gone.iter().map(|e| e.key.clone()).collect::<Vec<_>>());
+        self.inner.offline_release(gone);
     }
 }
 
@@ -320,34 +411,79 @@ impl LarsenCore {
 
     /// Retire un élément et efface son fichier.
     pub fn offline_remove(&self, key: String) {
-        let known = self.inner.offline_edit(|l| {
-            let n = l.len();
-            l.retain(|e| e.key != key);
-            n != l.len()
-        });
-        if known {
-            self.inner.offline_files_delete(&[key]);
-        }
+        self.offline_drop(|e| e.key == key);
+    }
+
+    /// Éléments gardés dont toutes les copies viennent de cette source (« plex » : le compte).
+    pub fn offline_from(&self, source_id: String) -> Vec<String> {
+        let manual: Vec<String> = self.inner.cfg().plex_servers.iter().filter(|s| s.kind == "manual").map(|s| format!("plex:{}", s.machine_id)).collect();
+        let hit = |src: &String| *src == source_id || (source_id == "plex" && is_plex(src) && !manual.contains(src));
+        self.offline_entries()
+            .into_iter()
+            .filter(|e| e.track.iter().map(|t| &t.source_id).chain(e.video.iter().flat_map(|v| v.copies.iter().map(|c| &c.source_id))).all(hit))
+            .map(|e| e.key)
+            .collect()
     }
 
     /// Retire un groupe, et les fichiers que rien d'autre ne retient.
     pub fn offline_remove_group(&self, id: String) {
+        let before = self.offline_entries();
         let gone = self.inner.offline_edit(|l| drop_group(l, &id));
         self.inner.offline_files_delete(&gone);
+        self.inner.offline_release(before.into_iter().filter(|e| gone.contains(&e.key)).collect());
     }
 
     pub fn offline_remove_all(&self) {
-        self.inner.offline_edit(|l| l.clear());
+        self.offline_drop(|_| true);
         let _ = std::fs::remove_dir_all(self.inner.dir.join("offline"));
     }
 
     /// Fichier complet, posé par l'app dans le dossier de l'élément.
     pub fn offline_done(&self, key: String, file: String, bytes: u64) {
-        self.inner.offline_edit(|l| {
-            if let Some(e) = l.iter_mut().find(|e| e.key == key) {
-                (e.file, e.bytes, e.error) = (file, bytes, String::new());
-            }
+        let done = self.inner.offline_edit(|l| {
+            let e = l.iter_mut().find(|e| e.key == key)?;
+            let old = e.clone();
+            (e.file, e.bytes, e.error, e.queue) = (file, bytes, String::new(), None);
+            Some(old)
         });
+        self.inner.offline_release(done.into_iter().collect());
+    }
+
+    /// Fichier reçu qu'AVPlayer ne lit pas. Vrai s'il reste un autre moyen (conversion suivie par
+    /// l'app), que le prochain essai prendra.
+    pub fn offline_unreadable(&self, key: String) -> bool {
+        let old = self.inner.offline_edit(|l| {
+            let e = l.iter_mut().find(|e| e.key == key)?;
+            if e.by_app || !e.version.as_ref().is_some_and(|v| is_plex(&v.copy.source_id)) {
+                return None;
+            }
+            let old = e.clone();
+            (e.queue, e.by_app) = (None, true);
+            Some(old)
+        });
+        let other = old.is_some();
+        self.inner.offline_release(old.into_iter().collect());
+        other
+    }
+
+    /// Où en est la conversion demandée au serveur ; None s'il ne répond pas ou n'en fait pas.
+    pub async fn offline_conversion(&self, key: String) -> Option<OfflineConversion> {
+        let e = self.inner.offline_get(&key).ok()?;
+        let (q, src) = (e.queue?, e.version?.copy.source_id);
+        let i = self.inner.clone();
+        on_rt(async move {
+            let r = conversion(&i.plex_get(&src, &format!("/downloadQueue/{}/items/{}", q.queue, q.item)).await?);
+            if r == OfflineConversion::Failed {
+                i.offline_edit(|l| {
+                    if let Some(e) = l.iter_mut().find(|e| e.key == key) {
+                        (e.queue, e.by_app) = (None, true);
+                    }
+                });
+            }
+            Ok(r)
+        })
+        .await
+        .ok()
     }
 
     /// `error` vide : à réessayer.
@@ -363,6 +499,7 @@ impl LarsenCore {
     /// convertir. `max_kbps` 0 : qualité d'origine.
     pub async fn offline_prepare(&self, key: String, max_kbps: u32) -> Res<OfflineSource> {
         let e = self.inner.offline_get(&key)?;
+        let asked = e.clone();
         let video = e.video.ok_or("Ce n'est pas une vidéo.")?;
         let v = self.video_versions(video.copies).await?.into_iter().next().ok_or("Aucune version sur les serveurs joignables.")?;
         let t = self.video_tracks(v.clone());
@@ -370,15 +507,19 @@ impl LarsenCore {
         on_rt(async move {
             let stream = if !is_plex(&v.copy.source_id) {
                 let s = i.gregoarr_stream(&v.copy).await?;
-                let hls = s.url.split('?').next().unwrap_or("").ends_with(".m3u8");
-                (!hls).then_some(s)
-            } else if original_ok(&v, &t, max_kbps) {
+                if let Some(id) = &s.session {
+                    i.gregoarr_close(&v.copy.source_id, id).await; // `offline_convert` ouvrira la sienne
+                }
+                (!s.transcoded).then_some(s)
+            } else if !asked.by_app && original_ok(&v, &t, max_kbps) {
                 let m = plex::machine_of(&v.copy.source_id).ok_or("Source Plex invalide.")?;
                 Some(plex::original_file(&i.plex_live(m).await?, &i.cfg().client_id, &v.part_key)?)
-            } else {
+            } else if e.by_app {
                 None
+            } else {
+                i.offline_queue(&asked, &v, &t, max_kbps).await?
             };
-            let bytes = estimate(&v, if stream.is_some() { 0 } else { max_kbps });
+            let bytes = estimate(&v, max_kbps);
             i.offline_edit(|l| {
                 if let Some(e) = l.iter_mut().find(|e| e.key == key) {
                     (e.version, e.audio, e.subtitle) = (Some(v), t.audio, t.subtitle);
@@ -453,7 +594,7 @@ impl LarsenCore {
     pub async fn offline_refresh(&self) {
         for e in self.offline_entries() {
             let Some(v) = e.video else { continue };
-            if v.copies.iter().any(|c| self.inner.has_pending(&c.source_id, &c.id)) {
+            if v.copies.iter().any(|c| self.inner.has_pending(c)) {
                 continue;
             }
             let Ok(fresh) = self.video_refresh(v.copies).await else { continue };
@@ -474,9 +615,26 @@ mod tests {
 
     #[test]
     fn plafond() {
-        assert!(offline_fits(9, 100, 0));
-        assert!(offline_fits(50, 50, 100) && offline_fits(50, 0, 100));
-        assert!(!offline_fits(50, 51, 100) && !offline_fits(100, 0, 100));
+        assert_eq!(offline_space(9, 100, 0, None), None);
+        assert_eq!(offline_space(50, 50, 100, Some(1 << 40)), None);
+        assert_eq!((offline_space(50, 51, 100, None), offline_space(1, 1, 0, Some(9))), (Some(OfflineFull::Cap), Some(OfflineFull::Disk)));
+    }
+
+    #[test]
+    fn file_du_serveur() {
+        let v = |x: Value| conversion(&serde_json::json!({ "MediaContainer": { "DownloadQueueItem": [x] } }));
+        assert_eq!(v(serde_json::json!({ "status": "available" })), OfflineConversion::Ready);
+        assert_eq!(v(serde_json::json!({ "status": "waiting" })), OfflineConversion::Running { progress: 0.0 });
+        assert_eq!(v(serde_json::json!({ "status": "processing", "TranscodeSession": { "progress": 42.0 } })), OfflineConversion::Running { progress: 0.42 });
+        assert_eq!(v(serde_json::json!({ "status": "expired" })), OfflineConversion::Failed);
+        assert_eq!(conversion(&Value::Null), OfflineConversion::Failed);
+        let p = plex::queue_add_path(3, "12", 1, false, Some((8000, "1920x1080")));
+        assert!(p.starts_with("/downloadQueue/3/add?keys=%2Flibrary%2Fmetadata%2F12&mediaIndex=1&") && p.contains("protocol=http") && p.contains("subtitles=none") && p.contains("videoBitrate=8000&videoResolution=1920x1080") && p.contains("container%3Dmp4"));
+        assert!(!p.contains("Token"));
+        let c = plex::Conn { machine_id: "m".into(), uri: "http://a.example".into(), token: "jeton".into() };
+        let m = plex::queue_media(&c, "cid", 3, 7);
+        assert_eq!(m.url, "http://a.example/downloadQueue/3/item/7/media");
+        assert_eq!(m.headers["X-Plex-Token"], "jeton");
     }
 
     #[test]

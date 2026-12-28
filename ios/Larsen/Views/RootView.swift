@@ -53,6 +53,7 @@ enum AppTab: Hashable {
 
 struct MainTabs: View {
     @Environment(Navigator.self) private var navigator
+    @Environment(AppModel.self) private var model
     @Namespace private var namespace
 
     var body: some View {
@@ -74,6 +75,7 @@ struct MainTabs: View {
                 NavigationStack(path: navigator.path(.search)) { SearchView().larsenDestinations() }
             }
         }
+        .task { await openOffline() }
         .modifier(MiniPlayerHost(namespace: namespace) { navigator.showPlayer = true })
         // Lecteur ouvert : c'est lui qui présente ces feuilles (sinon elles le refermeraient).
         .modifier(GlobalSheets(active: !navigator.showPlayer))
@@ -84,6 +86,14 @@ struct MainTabs: View {
                 .presentationDragIndicator(.visible)
                 .navigationTransition(.zoom(sourceID: "mini-player", in: namespace))
         }
+    }
+
+    /// Lancée sans réseau, l'app s'ouvre sur ce qui est lisible : la liste « Hors ligne ».
+    private func openOffline() async {
+        let net = NetworkKind.shared
+        for _ in 0..<20 where !net.known { try? await Task.sleep(for: .milliseconds(100)) }
+        guard net.known, !net.online, model.offline.entries.contains(where: { !$0.file.isEmpty }), navigator.untouched else { return }
+        navigator.open(LibraryRoute.offline, in: .home)
     }
 }
 

@@ -194,7 +194,11 @@ private struct WaitingRow: View {
                     Text(entry.error).font(.aura(.footnote, .semibold)).foregroundStyle(Color.auraDanger).lineLimit(3)
                 } else if offline.current == entry.key {
                     ProgressView(value: offline.progress[entry.key] ?? 0).tint(Color.auraOngoing)
-                    if entry.version?.native == false { Text("Conversion par le serveur : gardez Larsen ouvert.").auraNote() }
+                    if offline.converting.contains(entry.key) {
+                        Text("Conversion par le serveur").auraNote()
+                    } else if entry.byApp {
+                        Text("Conversion par le serveur : gardez Larsen ouvert.").auraNote()
+                    }
                 } else {
                     Text("En attente").font(.aura(.footnote, .semibold)).foregroundStyle(Color.auraMuted)
                 }
@@ -301,7 +305,7 @@ struct OfflineSettingsSection: View {
         } header: {
             Text("Hors ligne").auraNote()
         } footer: {
-            Text("Titres et vidéos MP4 ou MOV sont copiés tels quels, même app fermée. Les autres vidéos (MKV…) sont converties par le serveur : gardez Larsen ouvert pendant ce temps ; l'audio et les sous-titres sont ceux de vos langues préférées. Positions et écoutes sont envoyées au retour du réseau.").auraNote()
+            Text("Titres et vidéos MP4 ou MOV sont copiés tels quels. Les autres vidéos (MKV…) sont d'abord converties par le serveur, même Larsen fermé ; un serveur Plex ancien, ou qui n'autorise pas les téléchargements, demande de garder Larsen ouvert. L'audio et les sous-titres sont ceux de vos langues préférées. Positions et écoutes sont envoyées au retour du réseau.").auraNote()
         }
     }
 }

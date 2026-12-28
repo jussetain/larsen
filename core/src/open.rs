@@ -202,7 +202,7 @@ mod tests {
     #[test]
     fn finds_the_source() {
         let list = [src("a", "https://autre.exemple.fr", "apikey"), src("b", "https://Gregoarr.exemple.fr:443/", ""), src("c", "https://gregoarr.exemple.fr/sous-dossier", "apikey"), src("lan", "http://192.168.1.10:8080", "apikey")];
-        let sids = [crate::gvideo::Server { source: "lan".into(), sid: "abc1".into(), playable: true }];
+        let sids = [crate::gvideo::Server { source: "lan".into(), sid: "abc1".into(), playable: true, ..Default::default() }];
         let r = parse(OK).unwrap();
         assert_eq!(find_source(&list, &sids, &r).as_deref(), Some("c"), "même origine, liée par clé d'abord");
         assert_eq!(find_source(&list[..1], &sids, &r), None);

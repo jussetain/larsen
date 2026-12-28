@@ -2,7 +2,7 @@
 //! écoutes sont gardés dans pending.json, puis envoyés au retour du réseau. Une position gardée ne
 //! remplace jamais une lecture plus récente faite ailleurs.
 
-use crate::model::Track;
+use crate::model::{Track, VideoItem, VideoKind};
 use crate::{is_plex, now, plex, store, Inner, Res};
 use larsen_index::rules::{replay, Replay};
 use serde::{Deserialize, Serialize};
@@ -30,6 +30,11 @@ pub struct Pending {
     pub what: What,
     pub source_id: String,
     pub id: String,
+    /// Vidéo : film et épisode ont chacun leurs numéros sur gregoarr.
+    #[serde(default)]
+    pub kind: Option<VideoKind>,
+    #[serde(default)]
+    pub season: u32,
     #[serde(default)]
     pub position_ms: u64,
     /// Heure de la lecture (secondes depuis 1970).
@@ -42,7 +47,7 @@ pub struct Pending {
 pub fn push(list: &mut Vec<Pending>, p: Pending) {
     let video = |w: What| matches!(w, What::Watched | What::Unwatched | What::Position);
     if video(p.what) {
-        list.retain(|x| !(video(x.what) && x.source_id == p.source_id && x.id == p.id));
+        list.retain(|x| !(video(x.what) && x.source_id == p.source_id && x.id == p.id && x.kind == p.kind));
     }
     list.push(p);
     let over = list.len().saturating_sub(MAX);
@@ -60,16 +65,16 @@ impl Inner {
         store::write_json(&self.pending_path(), &*l);
     }
 
-    pub(crate) fn keep_for_later(&self, what: What, source_id: &str, id: &str, position_ms: u64) {
-        self.pending_edit(|l| push(l, Pending { what, source_id: source_id.into(), id: id.into(), position_ms, at: now(), track: None }));
+    pub(crate) fn keep_for_later(&self, what: What, v: &VideoItem, position_ms: u64) {
+        self.pending_edit(|l| push(l, Pending { what, source_id: v.source_id.clone(), id: v.id.clone(), kind: Some(v.kind), season: v.season, position_ms, at: now(), track: None }));
     }
 
     pub(crate) fn keep_track_for_later(&self, what: What, t: &Track, at: u64) {
-        self.pending_edit(|l| push(l, Pending { what, source_id: t.source_id.clone(), id: t.id.clone(), position_ms: 0, at, track: Some(t.clone()) }));
+        self.pending_edit(|l| push(l, Pending { what, source_id: t.source_id.clone(), id: t.id.clone(), kind: None, season: 0, position_ms: 0, at, track: Some(t.clone()) }));
     }
 
-    pub(crate) fn has_pending(&self, source_id: &str, id: &str) -> bool {
-        self.pending.lock().unwrap().iter().any(|p| p.source_id == source_id && p.id == id)
+    pub(crate) fn has_pending(&self, v: &VideoItem) -> bool {
+        self.pending.lock().unwrap().iter().any(|p| p.source_id == v.source_id && p.id == v.id && p.kind == Some(v.kind))
     }
 
     async fn send_pending(&self, p: &Pending) -> Res<()> {
@@ -84,6 +89,16 @@ impl Inner {
                 return Ok(());
             }
             What::Scrobble => {}
+            _ if !is_plex(&p.source_id) => {
+                let Some(kind) = p.kind else { return Ok(()) };
+                let v = VideoItem { source_id: p.source_id.clone(), id: p.id.clone(), kind, season: p.season, ..Default::default() };
+                let watched = match p.what {
+                    What::Watched => Some(true),
+                    What::Unwatched => Some(false),
+                    _ => None,
+                };
+                return self.gregoarr_state(&v, watched, p.position_ms, p.at, p.what != What::Unwatched).await;
+            }
             _ => {
                 let v = self.plex_get(&p.source_id, &format!("/library/metadata/{}", p.id)).await?;
                 let last = plex::video_items(&v, &p.source_id, true).first().map_or(0, |x| x.last_viewed_at);
@@ -135,7 +150,7 @@ mod tests {
     use super::*;
 
     fn p(what: What, id: &str, ms: u64) -> Pending {
-        Pending { what, source_id: "plex:a".into(), id: id.into(), position_ms: ms, at: 100, track: None }
+        Pending { what, source_id: "plex:a".into(), id: id.into(), kind: None, season: 0, position_ms: ms, at: 100, track: None }
     }
 
     #[test]

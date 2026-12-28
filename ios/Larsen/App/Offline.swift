@@ -1,10 +1,12 @@
 // Hors ligne : titres, films et épisodes gardés sur l'iPhone. La liste, les noms de fichiers et les
 // règles sont dans le cœur (offline.rs) ; ici, la file de téléchargement.
 //
-// Un fichier lisible tel quel est confié à iOS (URLSession en arrière-plan) : il continue app
-// fermée. Une vidéo à convertir est reçue segment par segment par le cœur, tant que l'app est
-// ouverte ; interrompue, elle reprend où elle en était.
+// Un fichier est confié à iOS (URLSession en arrière-plan) : il continue app fermée. Une vidéo que
+// l'iPhone ne lit pas est convertie par Plex dans sa file de téléchargement ; tant qu'elle n'est pas
+// prête, le serveur répond 503 et iOS retente à l'heure qu'il indique. Serveur sans cette file :
+// le cœur reçoit la conversion segment par segment, app ouverte, et reprend où il en était.
 
+import AVFoundation
 import Foundation
 import Observation
 import UIKit
@@ -35,6 +37,8 @@ final class Offline {
     /// Avancement du téléchargement en cours (clé → 0…1).
     private(set) var progress: [String: Double] = [:]
     private(set) var hold: Hold?
+    /// Conversions attendues du serveur : `progress` est alors leur avancement.
+    private(set) var converting: Set<String> = []
     private(set) var current: String?
     var paused = UserDefaults.standard.bool(forKey: "larsen.offline.paused") {
         didSet { save(paused, "larsen.offline.paused") }
@@ -55,6 +59,8 @@ final class Offline {
     @ObservationIgnored private let dir: URL
     @ObservationIgnored private let transfer: BackgroundTransfer
     @ObservationIgnored private var worker: Task<Void, Never>?
+    /// Conversions refusées par le serveur pendant l'attente : à reprendre autrement.
+    @ObservationIgnored private var refused: Set<String> = []
     @ObservationIgnored private var byUID: [String: OfflineEntry] = [:]
 
     var used: UInt64 { entries.reduce(0) { $0 + $1.bytes } }
@@ -70,10 +76,21 @@ final class Offline {
         dir = url
         transfer = BackgroundTransfer(dir: url)
         reload()
-        transfer.onProgress = { [weak self] key, p in self?.progress[key] = p }
+        transfer.onProgress = { [weak self] key, n, total in
+            guard let self else { return }
+            // Taille réelle enfin connue (conversion) : la place est revérifiée.
+            if self.progress[key] == nil || self.converting.contains(key), !self.fits(total) {
+                self.transfer.cancel { $0 == key }
+                return
+            }
+            self.converting.remove(key)
+            self.progress[key] = Double(n) / Double(total)
+        }
         transfer.onDone = { [weak self] key, file, bytes in await self?.finish(key, file, bytes) }
         Task {
             await transfer.reconnect()
+            // Réveillée par la fin d'un transfert, l'app en reçoit d'abord le résultat.
+            try? await Task.sleep(for: .seconds(1))
             start()
         }
     }
@@ -183,16 +200,25 @@ final class Offline {
             while let e = entries.first(where: { $0.file.isEmpty && $0.error.isEmpty }) {
                 if let b = blocked { hold = b; break }
                 current = e.key
+                var again = false
                 do {
                     guard try await download(e) else { break }
                 } catch {
                     reload()
+                    again = refused.remove(e.key) != nil
+                    // Plus de place : l'élément attend.
+                    if hold == .cap || hold == .space {
+                        progress[e.key] = nil
+                        converting.remove(e.key)
+                        break
+                    }
                     // Coupure, pause ou suppression : l'élément attend, sans être en échec.
-                    if blocked == nil, entries.contains(where: { $0.key == e.key && $0.file.isEmpty }) {
+                    if !again, blocked == nil, entries.contains(where: { $0.key == e.key && $0.file.isEmpty }) {
                         core.offlineFailed(key: e.key, error: describe(error))
                     }
                 }
                 progress[e.key] = nil
+                converting.remove(e.key)
                 reload()
             }
             current = nil
@@ -203,17 +229,19 @@ final class Offline {
     /// Place disponible ? Sinon la file s'arrête, et dit pourquoi.
     private func fits(_ bytes: UInt64) -> Bool {
         let free = (try? dir.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage) ?? 0
-        if free > 0, UInt64(free) < bytes + 1_000_000_000 {
-            hold = .space
-        } else if !offlineFits(used: used, next: bytes, cap: UInt64(Double(cap) * Self.gigabyte)) {
-            hold = .cap
+        switch offlineSpace(used: used, next: bytes, cap: UInt64(Double(cap) * Self.gigabyte), free: free > 0 ? UInt64(free) : nil) {
+        case .cap: hold = .cap
+        case .disk: hold = .space
+        case nil: return true
         }
-        return hold == nil
+        return false
     }
 
     /// Faux : plus de place, la file s'arrête.
     private func download(_ e: OfflineEntry) async throws -> Bool {
         if transfer.isRunning(e.key) {
+            let watch = follow(e.key)
+            defer { watch.cancel() }
             try await transfer.wait(e.key)
             return true
         }
@@ -226,14 +254,43 @@ final class Offline {
         guard let v = e.video else { return true }
         let kbps = UInt32(clamping: videoKbps)
         let source = try await core.offlinePrepare(key: e.key, maxKbps: kbps)
+        reload()
         guard fits(source.bytes) else { return false }
+        guard entries.contains(where: { $0.key == e.key && $0.file.isEmpty }) else { return true }
         for a in [v.item.poster, v.item.backdrop].compactMap({ $0 }) { _ = await ArtworkLoader.shared.image(a, size: 600) }
         if let s = source.stream {
+            let watch = follow(e.key)
+            defer { watch.cancel() }
             try await transfer.fetch(e.key, s, cellular: !wifiOnly)
         } else {
             try await convert(e.key, kbps)
         }
         return true
+    }
+
+    /// App ouverte, le serveur est interrogé pendant qu'il convertit : avancement, et téléchargement
+    /// dès que c'est prêt plutôt qu'à l'heure confiée à iOS.
+    private func follow(_ key: String) -> Task<Void, Never> {
+        Task {
+            while !Task.isCancelled {
+                if transfer.isDelayed(key) {
+                    switch await core.offlineConversion(key: key) {
+                    case .running(let p)?:
+                        converting.insert(key)
+                        progress[key] = p
+                    case .ready?:
+                        if let s = try? await core.offlinePrepare(key: key, maxKbps: UInt32(clamping: videoKbps)).stream, !Task.isCancelled {
+                            transfer.restart(key, s, cellular: !wifiOnly)
+                        }
+                    case .failed?:
+                        refused.insert(key)
+                        transfer.cancel { $0 == key }
+                    case nil: break
+                    }
+                }
+                try? await Task.sleep(for: .seconds(4))
+            }
+        }
     }
 
     private func convert(_ key: String, _ kbps: UInt32) async throws {
@@ -284,8 +341,29 @@ final class Offline {
             file = "audio.caf"
             bytes = UInt64((try? dst.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
         }
+        if entries.first(where: { $0.key == key })?.video != nil,
+           await (try? AVURLAsset(url: folder.appendingPathComponent(file)).load(.isPlayable)) != true {
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent(file))
+            if !core.offlineUnreadable(key: key) { core.offlineFailed(key: key, error: "Le fichier reçu n'est pas lisible sur l'iPhone.") }
+            reload()
+            return
+        }
         core.offlineDone(key: key, file: file, bytes: bytes)
         reload()
+    }
+
+    /// Éléments prêts dont toutes les copies viennent de cette source.
+    func kept(from source: String) -> [OfflineEntry] {
+        let keys = Set(core.offlineFrom(sourceId: source))
+        return entries.filter { keys.contains($0.key) && !$0.file.isEmpty }
+    }
+
+    /// Source sur le point d'être retirée : ses téléchargements en attente partent, et ses fichiers
+    /// si la personne l'a choisi. À appeler avant le retrait.
+    func leaving(_ source: String, deleteFiles: Bool) {
+        let keys = Set(core.offlineFrom(sourceId: source))
+        for e in entries where keys.contains(e.key) && (deleteFiles || e.file.isEmpty) { core.offlineRemove(key: e.key) }
+        removed()
     }
 }
 
@@ -296,12 +374,14 @@ final class BackgroundTransfer: NSObject, URLSessionDownloadDelegate, @unchecked
     /// Rendu à iOS quand il a réveillé l'app pour la fin des transferts (AppDelegate).
     @MainActor static var wakeHandler: (() -> Void)?
 
-    @MainActor var onProgress: ((String, Double) -> Void)?
+    @MainActor var onProgress: ((String, UInt64, UInt64) -> Void)?
     @MainActor var onDone: ((String, String, UInt64) async -> Void)?
     private let dir: URL
     private var session: URLSession!
     @MainActor private var tasks: [String: URLSessionDownloadTask] = [:]
     @MainActor private var waiters: [String: CheckedContinuation<Void, Error>] = [:]
+    /// Tâches qu'iOS relancera plus tard : le serveur convertit encore.
+    @MainActor private var delayed: Set<String> = []
     /// Résultat du déplacement, posé par le délégué avant la fin de la tâche.
     private let lock = NSLock()
     private var moved: [Int: Result<(String, UInt64), Error>] = [:]
@@ -319,7 +399,9 @@ final class BackgroundTransfer: NSObject, URLSessionDownloadDelegate, @unchecked
     /// Transferts lancés avant la fermeture de l'app.
     @MainActor func reconnect() async {
         for case let t as URLSessionDownloadTask in await session.allTasks {
-            if let k = t.taskDescription, t.state == .running || t.state == .suspended { tasks[k] = t }
+            guard let k = t.taskDescription, t.state == .running || t.state == .suspended else { continue }
+            tasks[k] = t
+            if t.earliestBeginDate != nil, t.countOfBytesReceived == 0 { delayed.insert(k) }
         }
     }
 
@@ -330,16 +412,51 @@ final class BackgroundTransfer: NSObject, URLSessionDownloadDelegate, @unchecked
         try await withCheckedThrowingContinuation { waiters[key] = $0 }
     }
 
+    @MainActor func isDelayed(_ key: String) -> Bool { delayed.contains(key) }
+
     @MainActor func fetch(_ key: String, _ s: StreamInfo, cellular: Bool) async throws {
-        guard let url = URL(string: s.url) else { throw URLError(.badURL) }
+        guard let r = Self.request(s, cellular: cellular) else { throw URLError(.badURL) }
+        launch(key, r)
+        try await wait(key)
+    }
+
+    /// Remplace la tâche en attente ; `wait` suit la nouvelle.
+    @MainActor func restart(_ key: String, _ s: StreamInfo, cellular: Bool) {
+        guard let old = tasks[key], let r = Self.request(s, cellular: cellular) else { return }
+        launch(key, r)
+        old.cancel()
+    }
+
+    @MainActor private func launch(_ key: String, _ r: URLRequest, after delay: TimeInterval? = nil) {
+        let t = session.downloadTask(with: r)
+        t.taskDescription = key
+        t.earliestBeginDate = delay.map { Date(timeIntervalSinceNow: $0) }
+        tasks[key] = t
+        if delay == nil { delayed.remove(key) } else { delayed.insert(key) }
+        t.resume()
+    }
+
+    private static func request(_ s: StreamInfo, cellular: Bool) -> URLRequest? {
+        guard let url = URL(string: s.url) else { return nil }
         var r = URLRequest(url: url)
         for (k, v) in s.headers { r.setValue(v, forHTTPHeaderField: k) }
         r.allowsCellularAccess = cellular
-        let t = session.downloadTask(with: r)
-        t.taskDescription = key
-        tasks[key] = t
-        t.resume()
-        try await wait(key)
+        return r
+    }
+
+    /// « Pas encore prêt » : délai avant de redemander, borné (-1 ou absent : inconnu).
+    struct Later: Error, Equatable {
+        let seconds: TimeInterval
+        init(retryAfter: String?) {
+            let s = retryAfter.flatMap(TimeInterval.init) ?? -1
+            seconds = s < 0 ? 60 : min(max(s, 10), 600)
+        }
+    }
+
+    /// Taille annoncée du fichier entier, reprise après coupure comprise.
+    static func announced(_ r: HTTPURLResponse) -> Int64? {
+        if r.statusCode == 206 { return r.value(forHTTPHeaderField: "Content-Range")?.split(separator: "/").last.flatMap { Int64($0) } }
+        return r.expectedContentLength > 0 ? r.expectedContentLength : nil
     }
 
     @MainActor func cancel(_ which: (String) -> Bool) {
@@ -348,24 +465,33 @@ final class BackgroundTransfer: NSObject, URLSessionDownloadDelegate, @unchecked
 
     func urlSession(_: URLSession, downloadTask t: URLSessionDownloadTask, didWriteData _: Int64, totalBytesWritten n: Int64, totalBytesExpectedToWrite total: Int64) {
         guard total > 0, let k = t.taskDescription else { return }
-        Task { @MainActor in self.onProgress?(k, Double(n) / Double(total)) }
+        let id = t.taskIdentifier
+        guard (t.response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true else { return }
+        Task { @MainActor in
+            guard self.tasks[k]?.taskIdentifier == id else { return }
+            self.delayed.remove(k)
+            self.onProgress?(k, UInt64(n), UInt64(total))
+        }
     }
 
     func urlSession(_: URLSession, downloadTask t: URLSessionDownloadTask, didFinishDownloadingTo tmp: URL) {
         // Le fichier temporaire disparaît au retour de cette fonction.
         let r = Result { () throws -> (String, UInt64) in
             guard let k = t.taskDescription, let http = t.response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+            if http.statusCode == 503 { throw Later(retryAfter: http.value(forHTTPHeaderField: "Retry-After")) }
             guard (200..<300).contains(http.statusCode) else { throw CoreError.Failure(message: "Le serveur a répondu \(http.statusCode).") }
             let type = http.mimeType.flatMap { UTType(mimeType: $0) }
             if type?.conforms(to: .text) == true || type?.conforms(to: .json) == true { throw CoreError.Failure(message: "Réponse inattendue du serveur.") }
             let known = type.flatMap { $0.conforms(to: .audiovisualContent) ? $0.preferredFilenameExtension : nil }
             let ext = (t.originalRequest?.url?.pathExtension).flatMap { $0.isEmpty || $0 == "view" || $0.count > 5 ? nil : $0 }
+            let size = Int64(try tmp.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
+            guard size > 0, Self.announced(http).map({ $0 == size }) ?? true else { throw CoreError.Failure(message: "Fichier incomplet : réessayez.") }
             let folder = dir.appendingPathComponent(k)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let dest = folder.appendingPathComponent("media.\(known ?? ext ?? "mp4")")
             try? FileManager.default.removeItem(at: dest)
             try FileManager.default.moveItem(at: tmp, to: dest)
-            return (dest.lastPathComponent, UInt64(try dest.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0))
+            return (dest.lastPathComponent, UInt64(size))
         }
         lock.withLock { moved[t.taskIdentifier] = r }
     }
@@ -373,7 +499,15 @@ final class BackgroundTransfer: NSObject, URLSessionDownloadDelegate, @unchecked
     func urlSession(_: URLSession, task t: URLSessionTask, didCompleteWithError error: Error?) {
         let r = lock.withLock { moved.removeValue(forKey: t.taskIdentifier) }
         guard let k = t.taskDescription else { return }
+        let id = t.taskIdentifier
         Task { @MainActor in
+            // Tâche remplacée par `restart`.
+            if let now = tasks[k], now.taskIdentifier != id { return }
+            if case .failure(let e)? = r, let later = e as? Later, var request = t.originalRequest {
+                request.allowsCellularAccess = t.currentRequest?.allowsCellularAccess ?? request.allowsCellularAccess
+                launch(k, request, after: later.seconds)
+                return
+            }
             var failure = error
             switch r {
             case .success(let f)? where error == nil: await onDone?(k, f.0, f.1)
@@ -381,6 +515,7 @@ final class BackgroundTransfer: NSObject, URLSessionDownloadDelegate, @unchecked
             default: break
             }
             tasks[k] = nil
+            delayed.remove(k)
             let w = waiters.removeValue(forKey: k)
             if let failure { w?.resume(throwing: failure) } else { w?.resume() }
         }

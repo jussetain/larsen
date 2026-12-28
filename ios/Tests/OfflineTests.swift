@@ -19,6 +19,20 @@ final class OfflineTests: XCTestCase {
         String(decoding: LocalServer.answer("GET \(path) HTTP/1.1\r\nHost: x\(headers)", folder: folder.appendingPathComponent("a"), secret: "cle"), as: UTF8.self)
     }
 
+    func testPasEncorePret() {
+        XCTAssertEqual(["120", "-1", nil, "3", "9999"].map { BackgroundTransfer.Later(retryAfter: $0).seconds }, [120, 60, 60, 10, 600])
+    }
+
+    func testTailleAnnoncee() throws {
+        func size(_ code: Int, _ h: [String: String]) throws -> Int64? {
+            BackgroundTransfer.announced(try XCTUnwrap(HTTPURLResponse(url: URL(fileURLWithPath: "/x"), statusCode: code, httpVersion: nil, headerFields: h)))
+        }
+        XCTAssertEqual(try size(200, ["Content-Length": "500"]), 500)
+        XCTAssertEqual(try size(206, ["Content-Length": "100", "Content-Range": "bytes 400-499/500"]), 500)
+        XCTAssertNil(try size(200, [:]))
+        XCTAssertNil(try size(206, ["Content-Range": "bytes 400-499/*"]))
+    }
+
     func testServeurInterne() async throws {
         XCTAssertTrue(ask("/cle/s00000.ts").hasSuffix("\r\n\r\n0123456789"))
         XCTAssertTrue(ask("/cle/s00000.ts", "\r\nRange: bytes=2-4").hasSuffix("Content-Range: bytes 2-4/10\r\n\r\n234"))

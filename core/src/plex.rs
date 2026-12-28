@@ -853,19 +853,8 @@ pub fn part_select_path(part_id: i64, audio: Option<i64>, subtitle: Option<i64>)
     p
 }
 
-/// Définition la plus grande utile à un débit (kbit/s).
-pub fn video_size(kbps: u32) -> &'static str {
-    match kbps {
-        0..=999 => "640x360",
-        1000..=2999 => "854x480",
-        3000..=5999 => "1280x720",
-        6000..=24999 => "1920x1080",
-        _ => "3840x2160",
-    }
-}
-
 /// Flux HLS d'un film ou d'un épisode (fichier `media_index`), à partir de `offset_ms`.
-pub fn video_stream(c: &Conn, cid: &str, id: &str, media_index: u32, offset_ms: u64, max_kbps: u32, session: &str) -> Result<StreamInfo, String> {
+pub fn video_stream(c: &Conn, cid: &str, id: &str, media_index: u32, offset_ms: u64, cap: Option<(u32, &str)>, session: &str) -> Result<StreamInfo, String> {
     if id.is_empty() || !id.chars().all(|x| x.is_ascii_digit()) {
         return Err("Vidéo Plex invalide.".into());
     }
@@ -884,8 +873,8 @@ pub fn video_stream(c: &Conn, cid: &str, id: &str, media_index: u32, offset_ms: 
         .append_pair("offset", &(offset_ms / 1000).to_string())
         .append_pair("X-Plex-Client-Profile-Extra", VIDEO_PROFILE_EXTRA);
     // Plafond choisi : Plex ne réencode que si le fichier le dépasse. Sans plafond : l'original.
-    if max_kbps > 0 {
-        u.query_pairs_mut().append_pair("maxVideoBitrate", &max_kbps.to_string()).append_pair("videoResolution", video_size(max_kbps));
+    if let Some((kbps, size)) = cap {
+        u.query_pairs_mut().append_pair("maxVideoBitrate", &kbps.to_string()).append_pair("videoResolution", size);
     }
     u.query_pairs_mut()
         .append_pair("session", session)
@@ -912,6 +901,34 @@ fn native_video(media: &Value, part: &Value, streams: &[Value]) -> bool {
             2 => matches!(s(st, "codec").as_str(), "aac" | "ac3" | "eac3" | "mp3" | "alac"),
             _ => true,
         })
+}
+
+/// Cible de conversion pour un téléchargement : un seul fichier MP4, image copiée quand c'est possible.
+const DOWNLOAD_PROFILE_EXTRA: &str = "add-transcode-target(type=videoProfile&context=streaming&protocol=http&container=mp4&videoCodec=h264,hevc&audioCodec=aac,ac3,eac3&replace=true)";
+
+/// File de téléchargement du serveur (PMS 1.41.9 et plus ; https://developer.plex.tv/pms/) : il
+/// convertit de son côté, sans que l'app soit ouverte, puis sert le résultat comme un fichier.
+pub fn queue_add_path(queue: i64, id: &str, media_index: u32, burn: bool, cap: Option<(u32, &str)>) -> String {
+    let mut p = format!(
+        "/downloadQueue/{queue}/add?keys={}&mediaIndex={media_index}&partIndex=0&protocol=http&directPlay=0&directStream=1&directStreamAudio=1&subtitles={}",
+        enc(&format!("/library/metadata/{id}")),
+        if burn { "burn" } else { "none" }
+    );
+    if let Some((kbps, size)) = cap {
+        p.push_str(&format!("&videoBitrate={kbps}&videoResolution={size}"));
+    }
+    p + "&X-Plex-Client-Profile-Extra=" + &enc(DOWNLOAD_PROFILE_EXTRA)
+}
+
+/// Fichier converti d'un élément de la file ; 503 et `Retry-After` tant qu'il n'est pas prêt.
+pub fn queue_media(c: &Conn, cid: &str, queue: i64, item: i64) -> StreamInfo {
+    let headers = [("X-Plex-Token", c.token.as_str()), ("X-Plex-Client-Identifier", cid), ("X-Plex-Product", PRODUCT)];
+    StreamInfo {
+        url: format!("{}/downloadQueue/{queue}/item/{item}/media", c.uri),
+        headers: headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        transcoded: true,
+        session: None,
+    }
 }
 
 /// Fichier d'origine d'une vidéo, à télécharger ; le jeton n'est que dans les en-têtes.
