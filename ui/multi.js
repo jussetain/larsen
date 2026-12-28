@@ -255,8 +255,9 @@
     if (old || CFG.index_auto) idxSync(true);
   }
   // Albums / artistes fusionnés depuis l'index (dédoublonnés par GUID côté SQLite) → éléments façon Plex.
-  function fromIndex(kind, alts) {
-    const list = (alts || []).filter(Boolean).map((a) => {
+  const fromIndex = (kind, alts) => work(copiesOf(kind, alts));
+  function copiesOf(kind, alts) {
+    return (alts || []).filter(Boolean).map((a) => {
       const type = kind === 'albums' ? 'album' : kind === 'tracks' ? 'track' : 'artist';
       const m = { ...a, type, librarySectionID: String(a.lib).split('/').pop(), year: a.year || undefined };
       if (type === 'track') {
@@ -269,7 +270,39 @@
       if (a.srv !== S.home || isSubSrv(a.srv)) m._srv = a.srv;
       return m;
     });
-    return work(list);
+  }
+
+  /* ── Recherche dans l'index (règle commune de larsen-index : fautes de frappe tolérées) ──
+     Sans appel aux serveurs. `chan` nomme le champ de recherche : la frappe suivante abandonne la
+     recherche en cours. Rend des groupes de copies, ou null (index vide, recherche abandonnée). */
+  const LOCAL = new WeakMap();   // copie ou œuvre venue de l'index → { sc, near, i }
+  async function local(q, chan = 'barre', libs) {
+    const ls = libs || (merged ? idxLibs(false) : [{ srv: S.browse || S.home, key: S.section?.key }]);
+    const ids = ls.filter((l) => l.key != null).map((l) => libId(l.machine_id ?? l.srv, l.key));
+    const r = await invoke('index_search', { q, libs: ids, chan }).catch(() => null);
+    if (!r) return null;
+    const conv = (kind, l) => (l || []).map((g, i) => {
+      const c = copiesOf(kind, g.copies);
+      c.forEach((m) => LOCAL.set(m, { sc: g.score, near: !!g.approx, i }));
+      return c;
+    }).filter((c) => c.length);
+    return { artists: conv('artists', r.artists), albums: conv('albums', r.albums), tracks: conv('tracks', r.tracks) };
+  }
+  // Résultats de l'index, puis ceux des serveurs : dédoublonnés ; ceux de l'index restent devant,
+  // dans leur ordre, pour que rien ne bouge quand les serveurs répondent.
+  function join(loc, found) {
+    const out = { pending: found?.pending || 0 };
+    for (const [type, k] of [['artist', 'artists'], ['album', 'albums'], ['track', 'tracks']]) {
+      const m = merger(type);
+      (loc?.[k] || []).forEach((g) => g.forEach((c) => m.add(c, LOCAL.get(c).i)));
+      (found?.[k] || []).forEach((x, i) => (x._alts || [x]).forEach((c) => m.add(c, 1e6 + i)));
+      out[k] = m.list();
+      for (const w of out[k]) {
+        const mine = (w._alts || [w]).map((c) => LOCAL.get(c)).filter(Boolean).sort((a, b) => a.i - b.i)[0];
+        if (mine) LOCAL.set(w, mine);
+      }
+    }
+    return out;
   }
   async function indexPage(kind, sort, start, size) {
     const r = await invoke('index_query', { kind, sort, start, size, libs: idxLibs(false).map((l) => libId(l.machine_id, l.key)) });
@@ -552,7 +585,7 @@ h += '<p class="set-note set-faint">Larsen garde sur cet ordinateur les seules m
 
   window.OndeMulti = {
     active, enabled: () => CFG.enabled, reportFriends: () => CFG.report,
-    search, mix, dedupe, sectionFor, markOffline, load, settingsSection, switchTo, paint,
+    search, local, join, localScore: (m) => LOCAL.get(m), mix, dedupe, sectionFor, markOffline, load, settingsSection, switchTo, paint,
     merged: () => merged && idxReady(), indexPage, indexDate: () => IDX?.last_sync || 0,
     libCount: () => selectedLibs().length, selected: selectedLibs,
   };

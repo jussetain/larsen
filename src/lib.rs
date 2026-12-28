@@ -126,10 +126,11 @@ struct Session {
 
 /// Pertinence de résultats de recherche (règle commune, matching.rs) : pour chaque élément, ses
 /// champs (titre d'abord). Rend son score (0 = le meilleur) ou rien s'il ne répond pas à la saisie.
+/// Avec le score : vrai si l'élément ne répond qu'à une faute de frappe près.
 #[tauri::command]
-fn match_scores(q: String, items: Vec<Vec<String>>) -> Vec<Option<u32>> {
+fn match_scores(q: String, items: Vec<Vec<String>>) -> Vec<Option<(u32, bool)>> {
     let q = matching::Query::new(&q);
-    items.iter().map(|f| q.score(&f.iter().map(String::as_str).collect::<Vec<_>>())).collect()
+    items.iter().map(|f| q.score(&f.iter().map(String::as_str).collect::<Vec<_>>()).map(|s| (s, matching::approx(s)))).collect()
 }
 
 #[tauri::command]
@@ -424,6 +425,7 @@ pub fn run() {
             index::index_cancel,
             index::index_delete,
             index::index_query,
+            index::index_search,
             desktop::desktop_now_playing,
             desktop::desktop_playback,
             desktop::desktop_set_close_to_tray,

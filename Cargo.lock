@@ -2422,7 +2422,7 @@ dependencies = [
 
 [[package]]
 name = "larsen-index"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "md5",
  "rusqlite",

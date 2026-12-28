@@ -411,7 +411,12 @@ pub(super) async fn get(app: &App, v: &Video, srcs: &[PlexSrc], endpoint: &str, 
             }
             "search" => {
                 let q = param(params, "q").to_string();
-                let (movies, shows) = with_catalog(app, v, srcs, |c| (vlib::search(&c.movies, &q, 40), vlib::search(&c.shows, &q, 40))).await;
+                let mut found = with_catalog(app, v, srcs, |c| vlib::cap(vec![vlib::search(&c.movies, &q, 40), vlib::search(&c.shows, &q, 40)])).await;
+                let (shows, movies) = (found.pop().unwrap_or_default(), found.pop().unwrap_or_default());
+                // Catalogue seul (sans attendre le serveur) : la page l'affiche d'abord.
+                if param(params, "local") == "1" {
+                    return Ok(json!({ "movies": movies, "shows": shows, "episodes": [] }));
+                }
                 // Épisodes : ceux que gregoarr trouve (Plex : les séries suffisent ici).
                 let mut episodes = Value::Array(Vec::new());
                 if let Some((source, name, c)) = greg(app, v).await {

@@ -522,28 +522,49 @@
   /* ───────────────────────── Accueil et recherche : vidéo et musique ensemble ───────────────────────── */
   // Recherche : les films, séries et épisodes trouvés se placent en tête de la page de résultats
   // de la musique. `searchHtml` rend ce qui est déjà connu (library.js s'en sert à chaque rendu).
-  const FOUND = new Map(); // requête → HTML ('' : rien trouvé)
-  async function searchFetch(q) {
-    if (FOUND.has(q)) return FOUND.get(q);
-    let html = '';
+  // Films et séries viennent du catalogue déjà chargé (règle commune, fautes de frappe tolérées) :
+  // ils sont là dès le premier affichage. Les épisodes, que seul le serveur trouve, arrivent
+  // ensuite et se rangent en fin de page, pour ne rien déplacer.
+  const FOUND = new Map(); // requête → { top, tail } (HTML ; '' : rien trouvé)
+  const TAILS = new Map(); // requête → Promise de la fin (épisodes)
+  const entry = (q) => { if (!FOUND.has(q)) { if (FOUND.size > 30) { FOUND.clear(); TAILS.clear(); } FOUND.set(q, { top: '', tail: '' }); } return FOUND.get(q); };
+  async function searchLocal(q) {
+    const e = entry(q);
+    if (e.done) return e.top;
     try {
-      const r = await get('search', { q });
-      const ep = r.episodes || [];
-      html = shelf('Films', r.movies || [], posterCard) + shelf('Séries', r.shows || [], posterCard)
-        + (ep.length ? `<section class="shelf"><div class="shelf-head"><h2>Épisodes</h2></div><div class="v-eps">${ep.slice(0, 6).map((e) => episodeRow(e, { showTitle: true })).join('')}</div></section>` : '');
-      if (html) html = `<div class="v-sr">${html}</div>`;
+      const r = await get('search', { q, local: 1 });
+      const html = shelf('Films', r.movies || [], posterCard) + shelf('Séries', r.shows || [], posterCard);
+      e.top = html ? `<div class="v-sr">${html}</div>` : '';
+      e.done = true;
     } catch { /* serveur vidéo injoignable : la recherche reste celle de la musique */ }
-    if (FOUND.size > 30) FOUND.clear();
-    FOUND.set(q, html);
-    return html;
+    return e.top;
   }
-  const searchHtml = (q) => (on() && FOUND.get(q)) || '';
-  function placeSearch(root, q, html) {
-    const cur = H.stack[H.i];
-    if (!html || cur?.name !== 'search' || cur.arg !== q || $('.v-sr', root)) return;
-    const head = $('.page-head', root);
-    if (head) head.insertAdjacentHTML('afterend', html);
-    else ($('.view', root) || root).innerHTML = `<div class="page lib-page"><div class="page-head"><div><div class="kicker">Recherche</div><h1 class="page-title">« ${esc(q)} »</h1></div></div>${html}</div>`;
+  function searchEpisodes(q) {
+    if (!TAILS.has(q)) {
+      TAILS.set(q, (async () => {
+        const e = entry(q);
+        try {
+          const ep = (await get('search', { q })).episodes || [];
+          e.tail = ep.length ? `<div class="v-sr v-sr-tail"><section class="shelf"><div class="shelf-head"><h2>Épisodes</h2></div><div class="v-eps">${ep.slice(0, 6).map((x) => episodeRow(x, { showTitle: true })).join('')}</div></section></div>` : '';
+        } catch { /* sans épisodes */ }
+        return e.tail;
+      })());
+    }
+    return TAILS.get(q);
+  }
+  const searchHtml = (q) => (on() && FOUND.get(q)?.top) || '';
+  const searchTail = (q) => (on() && FOUND.get(q)?.tail) || '';
+  function placeSearch(root, q) {
+    const cur = H.stack[H.i], e = FOUND.get(q);
+    if (!e || cur?.name !== 'search' || cur.arg !== q) return;
+    const page = $('.page', root), head = $('.page-head', root);
+    if (!head) {
+      // Page « Aucun résultat » de la musique : remplacée s'il y a de la vidéo.
+      if (e.top || e.tail) ($('.view', root) || root).innerHTML = `<div class="page lib-page"><div class="page-head"><div><div class="kicker">Recherche</div><h1 class="page-title">« ${esc(q)} »</h1></div></div>${e.top}${e.tail}</div>`;
+      return;
+    }
+    if (e.top && !$('.v-sr:not(.v-sr-tail)', root)) head.insertAdjacentHTML('afterend', e.top);
+    if (e.tail && !$('.v-sr-tail', root)) page?.insertAdjacentHTML('beforeend', e.tail);
   }
   // Accueil : « Reprendre », films et séries récents, avant les étagères de musique.
   let homeHtml = '';
@@ -574,9 +595,13 @@
       return { html: out.html, after: (root) => { const r = out.after?.(root); homeVideo(root); return r; } };
     };
     VIEWS.search = async (q) => {
-      const found = q && on() ? searchFetch(q) : null;
+      const vid = q && on();
+      const top = vid ? searchLocal(q) : null, tail = vid ? searchEpisodes(q) : null;
+      // Le catalogue répond en quelques millisecondes : on l'attend (un court instant au plus)
+      // pour que films et séries soient en place dès le premier affichage.
+      if (top) await Promise.race([top, new Promise((res) => setTimeout(res, 300))]);
       const out = await baseSearch(q);
-      return { html: out.html, after: (root) => { const r = out.after?.(root); found?.then((html) => placeSearch(root, q, html)); return r; } };
+      return { html: out.html, after: (root) => { const r = out.after?.(root); top?.then(() => placeSearch(root, q)); tail?.then(() => placeSearch(root, q)); return r; } };
     };
   });
 
@@ -1327,7 +1352,7 @@
     if (k === 'off') setVideo({ off: b.getAttribute('aria-checked') === 'true' });
     else if (k === 'plex' || k === 'friends') {
       if (k === 'friends' && !ST?.plex?.canShare) return;
-      hasAnime = null; homeHtml = ''; FOUND.clear();
+      hasAnime = null; homeHtml = ''; FOUND.clear(); TAILS.clear();
       setVideo({ [k]: b.getAttribute('aria-checked') !== 'true' });
     }
     else if (k === 'passthrough') setVideo({ passthrough: b.getAttribute('aria-checked') !== 'true' });
@@ -1364,6 +1389,6 @@
 
   window.OndeVideo = {
     play, ready: () => first, refresh, active: on, hasServer, hasSettings, isView: (name) => VIEW_NAMES.has(name), onRender, sourceRow,
-    play, key, media, playing: () => !!SES, settingsSection, searchHtml,
+    play, key, media, playing: () => !!SES, settingsSection, searchHtml, searchTail,
   };
 })();

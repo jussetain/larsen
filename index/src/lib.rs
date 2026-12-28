@@ -18,6 +18,7 @@ pub use rusqlite;
 pub mod dedupe;
 pub mod matching;
 pub mod rules;
+pub mod search;
 pub use dedupe::norm;
 
 /// Clé de tri : la normalisation du dédoublonnage (`norm`), après avoir replié les lettres
@@ -167,6 +168,8 @@ CREATE TABLE IF NOT EXISTS albums(lib TEXT, rk TEXT, machine_id TEXT, guid TEXT,
 CREATE TABLE IF NOT EXISTS tracks(lib TEXT, rk TEXT, machine_id TEXT, guid TEXT, title TEXT, sort_key TEXT, parent_rk TEXT, parent_title TEXT,
   gp_rk TEXT, gp_title TEXT, duration INTEGER, idx INTEGER, thumb TEXT, part_key TEXT, codec TEXT, bitrate INTEGER,
   added_at INTEGER, updated_at INTEGER, dkey TEXT, gen INTEGER, mbid TEXT, tkey TEXT, PRIMARY KEY(lib, rk));
+CREATE TABLE IF NOT EXISTS episodes(lib TEXT, rk TEXT, machine_id TEXT, title TEXT, show TEXT, show_rk TEXT, season INTEGER, idx INTEGER,
+  year INTEGER, duration INTEGER, thumb TEXT, tmdb TEXT, imdb TEXT, tvdb TEXT, gen INTEGER, PRIMARY KEY(lib, rk));
 ";
 /// Index créés après la migration (colonnes ajoutées aux bases existantes).
 const SCHEMA_IDX: &str = "
@@ -208,6 +211,11 @@ pub fn count(c: &Connection, table: &str, lib: &str) -> rusqlite::Result<i64> {
     c.query_row(&format!("SELECT COUNT(*) FROM {table} WHERE lib=?1"), params![lib], |r| r.get(0))
 }
 
+/// Éléments écrits par la synchro `gen` (ou après).
+pub fn count_since(c: &Connection, table: &str, lib: &str, gen: i64) -> rusqlite::Result<i64> {
+    c.query_row(&format!("SELECT COUNT(*) FROM {table} WHERE lib=?1 AND gen>=?2"), params![lib, gen], |r| r.get(0))
+}
+
 /// Retire les éléments d'une synchro antérieure (supprimés côté serveur).
 pub fn drop_older(c: &Connection, table: &str, lib: &str, gen: i64) -> rusqlite::Result<usize> {
     c.execute(&format!("DELETE FROM {table} WHERE lib=?1 AND gen<?2"), params![lib, gen])
@@ -215,6 +223,18 @@ pub fn drop_older(c: &Connection, table: &str, lib: &str, gen: i64) -> rusqlite:
 
 pub fn mark_synced(c: &Connection, lib: &str, at: i64) -> rusqlite::Result<usize> {
     c.execute("UPDATE libraries SET synced_at=?2, error=NULL WHERE id=?1", params![lib, at])
+}
+
+/// Bibliothèques jamais lues, ou lues avant `before` (secondes depuis 1970).
+pub fn due(c: &Connection, libs: &[String], before: i64) -> rusqlite::Result<Vec<String>> {
+    let mut st = c.prepare("SELECT 1 FROM libraries WHERE id=?1 AND synced_at>=?2")?;
+    let mut out = Vec::new();
+    for l in libs {
+        if !st.exists(params![l, before])? {
+            out.push(l.clone());
+        }
+    }
+    Ok(out)
 }
 
 pub fn mark_error(c: &Connection, lib: &str, error: &str) -> rusqlite::Result<usize> {
@@ -247,7 +267,7 @@ pub fn last_sync(c: &Connection) -> Option<i64> {
 /// Retire de l'index les bibliothèques qui ne sont plus choisies.
 pub fn keep_only(c: &Connection, libs: &[String]) -> rusqlite::Result<()> {
     let keep = serde_json::to_string(libs).unwrap_or_else(|_| "[]".into());
-    for t in ["artists", "albums", "tracks", "libraries"] {
+    for t in ["artists", "albums", "tracks", "episodes", "libraries"] {
         let col = if t == "libraries" { "id" } else { "lib" };
         c.execute(&format!("DELETE FROM {t} WHERE {col} NOT IN (SELECT value FROM json_each(?1))"), params![keep])?;
     }
@@ -310,6 +330,40 @@ pub fn upsert_rows(c: &Connection, table: &str, lib: &str, mid: &str, gen: i64, 
     tx.commit()
 }
 
+/// Un épisode du catalogue léger de la recherche (identifiants et titres seulement).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Episode {
+    pub lib: String,
+    pub rk: String,
+    pub machine_id: String,
+    pub title: String,
+    pub show: String,
+    pub show_rk: String,
+    pub season: i64,
+    pub idx: i64,
+    pub year: i64,
+    pub duration: i64,
+    /// Affiche de la série.
+    pub thumb: String,
+    pub tmdb: Option<String>,
+    pub imdb: Option<String>,
+    pub tvdb: Option<String>,
+}
+
+pub fn upsert_episodes(c: &Connection, gen: i64, rows: &[Episode]) -> rusqlite::Result<()> {
+    let tx = c.unchecked_transaction()?;
+    {
+        let mut st = tx.prepare(
+            "INSERT OR REPLACE INTO episodes(lib, rk, machine_id, title, show, show_rk, season, idx, year, duration, thumb, tmdb, imdb, tvdb, gen)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+        )?;
+        for e in rows.iter().filter(|e| !e.rk.is_empty()) {
+            st.execute(params![e.lib, e.rk, e.machine_id, e.title, e.show, e.show_rk, e.season, e.idx, e.year, e.duration, e.thumb, e.tmdb, e.imdb, e.tvdb, gen])?;
+        }
+    }
+    tx.commit()
+}
+
 /// Clé d'une ligne seule : serveur et identifiant.
 fn solo_key(mid: &str, rk: &str) -> String {
     format!("{mid}\u{1f}{rk}")
@@ -364,6 +418,17 @@ pub enum Shape {
     Obj,
 }
 
+/// Une copie en JSON (expression SQL), dans la forme voulue.
+pub(crate) fn copy_sql(table: &str, shape: Shape) -> &'static str {
+    match (shape, table) {
+        (Shape::Obj, _) => "json_object('srv',machine_id,'lib',lib,'obj',json(obj))",
+        (_, "albums") => "json_object('srv',machine_id,'lib',lib,'ratingKey',rk,'guid',guid,'title',title,'titleSort',title_sort,'parentTitle',parent_title,'parentRatingKey',parent_rk,'year',year,'leafCount',leaf_count,'thumb',thumb,'addedAt',added_at)",
+        (_, "artists") => "json_object('srv',machine_id,'lib',lib,'ratingKey',rk,'guid',guid,'title',title,'titleSort',title_sort,'thumb',thumb,'addedAt',added_at)",
+        _ => "json_object('srv',machine_id,'lib',lib,'ratingKey',rk,'guid',guid,'title',title,'parentRatingKey',parent_rk,'parentTitle',parent_title,\
+            'grandparentRatingKey',gp_rk,'grandparentTitle',gp_title,'duration',duration,'index',idx,'parentThumb',thumb,'partKey',part_key,'codec',codec,'bitrate',bitrate,'addedAt',added_at)",
+    }
+}
+
 /// Page fusionnée (dédoublonnée) d'albums, d'artistes ou de titres des bibliothèques données :
 /// `{ total, items: [[copie, …], …], letters: [{ l, n }, …] }`. Tris (format du bureau) :
 /// albums « titleSort », « artist.titleSort,album.titleSort », « year:desc », « addedAt:desc » ;
@@ -381,11 +446,7 @@ pub fn query(c: &Connection, kind: &str, sort: &str, start: i64, size: i64, libs
         (_, "addedAt:desc") => "ad DESC, sk",
         _ => "sk",
     };
-    let alt = match (shape, albums) {
-        (Shape::Obj, _) => "json_object('srv',machine_id,'lib',lib,'obj',json(obj))",
-        (Shape::Plex, true) => "json_object('srv',machine_id,'lib',lib,'ratingKey',rk,'guid',guid,'title',title,'titleSort',title_sort,'parentTitle',parent_title,'parentRatingKey',parent_rk,'year',year,'leafCount',leaf_count,'thumb',thumb,'addedAt',added_at)",
-        (Shape::Plex, false) => "json_object('srv',machine_id,'lib',lib,'ratingKey',rk,'guid',guid,'title',title,'titleSort',title_sort,'thumb',thumb,'addedAt',added_at)",
-    };
+    let alt = copy_sql(table, shape);
     let extra = if albums { ", MIN(artist_sort) ask, MAX(year) yr" } else { "" };
     let w = format!("lib IN (SELECT value FROM json_each(?1)){}", if shape == Shape::Obj { " AND obj IS NOT NULL" } else { "" });
     let total: i64 = c.query_row(&format!("SELECT COUNT(DISTINCT dkey) FROM {table} WHERE {w}"), params![libs], |r| r.get(0))?;
@@ -419,11 +480,7 @@ fn query_tracks(c: &Connection, sort: &str, start: i64, size: i64, libs: &str, s
         "addedAt" => format!("ad {dir}, sk"),
         _ => format!("sk {dir}"),
     };
-    let alt = match shape {
-        Shape::Obj => "json_object('srv',machine_id,'lib',lib,'obj',json(obj))",
-        Shape::Plex => "json_object('srv',machine_id,'lib',lib,'ratingKey',rk,'guid',guid,'title',title,'parentRatingKey',parent_rk,'parentTitle',parent_title,\
-            'grandparentRatingKey',gp_rk,'grandparentTitle',gp_title,'duration',duration,'index',idx,'parentThumb',thumb,'partKey',part_key,'codec',codec,'bitrate',bitrate,'addedAt',added_at)",
-    };
+    let alt = copy_sql("tracks", shape);
     let w = format!("lib IN (SELECT value FROM json_each(?1)){}", if shape == Shape::Obj { " AND obj IS NOT NULL" } else { "" });
     let total: i64 = c.query_row(&format!("SELECT COUNT(DISTINCT dkey) FROM tracks WHERE {w}"), params![libs], |r| r.get(0))?;
     let sql = format!(

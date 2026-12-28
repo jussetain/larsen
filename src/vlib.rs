@@ -534,7 +534,7 @@ pub fn genres(items: &[Value]) -> Vec<String> {
 /// Recherche dans un catalogue déjà chargé, selon la règle commune (matching.rs) : chaque mot
 /// saisi doit répondre dans le titre ou le titre d'origine (faute de frappe tolérée), les
 /// meilleurs d'abord.
-pub fn search(items: &[Value], q: &str, limit: usize) -> Vec<Value> {
+pub fn search(items: &[Value], q: &str, limit: usize) -> Vec<(u32, Value)> {
     if norm(q).is_empty() {
         return Vec::new();
     }
@@ -542,10 +542,23 @@ pub fn search(items: &[Value], q: &str, limit: usize) -> Vec<Value> {
     let mut hits: Vec<(u32, usize, &Value)> = items
         .iter()
         .enumerate()
-        .filter_map(|(i, it)| q.score(&[it["title"].as_str().unwrap_or(""), it["originalTitle"].as_str().unwrap_or("")]).map(|s| (s, i, it)))
+        .filter_map(|(i, it)| q.score_year(&[it["title"].as_str().unwrap_or(""), it["originalTitle"].as_str().unwrap_or("")], it["year"].as_i64().unwrap_or(0)).map(|s| (s, i, it)))
         .collect();
     hits.sort_by_key(|(s, i, _)| (*s, *i));
-    hits.into_iter().take(limit).map(|(_, _, it)| it.clone()).collect()
+    hits.into_iter().take(limit).map(|(s, _, it)| (s, it.clone())).collect()
+}
+
+/// Plusieurs listes de résultats (films, séries) : s'il y a un résultat sans faute dans l'une
+/// d'elles, chacune ne garde que quelques résultats approchés (règle commune).
+pub fn cap(lists: Vec<Vec<(u32, Value)>>) -> Vec<Vec<Value>> {
+    let clean = lists.iter().flatten().any(|(s, _)| !larsen_index::matching::approx(*s));
+    lists
+        .into_iter()
+        .map(|mut l| {
+            larsen_index::search::cap(&mut l, clean, |x| x.0);
+            l.into_iter().map(|(_, it)| it).collect()
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -555,6 +568,21 @@ mod tests {
     fn it(kind: &str, src: &str, home: bool, conn: &str, title: &str, year: i64, tmdb: i64, imdb: &str) -> Value {
         json!({ "type": kind, "ref": format!("{src}~1"), "title": title, "year": year, "tmdbId": tmdb, "imdbId": imdb, "available": true,
             "src": { "kind": if src.starts_with('g') { "gregoarr" } else { "plex" }, "id": src, "home": home, "conn": conn } })
+    }
+
+    /// Mesure (à lancer à la main, en mode release) : recherche dans 10 000 films générés.
+    #[test]
+    #[ignore]
+    fn mesure_recherche_video() {
+        let mots = ["nuit", "ombre", "retour", "fleuve", "dernier", "royaume", "silence", "frontière", "étoile", "voyage", "hiver", "interstellar", "mémoire", "cendres", "horizon", "øresund"];
+        let films: Vec<Value> = (0..10_000usize)
+            .map(|i| it("movie", "g~maison", true, "manual", &format!("{} {} {}", mots[i % 16], mots[(i / 16) % 16], i % 97), 1950 + (i % 75) as i64, i as i64 + 1, ""))
+            .collect();
+        for q in ["intersellar", "oresund", "1917", "dernier voyage", "silance 12", "n"] {
+            let t = std::time::Instant::now();
+            let n = search(&films, q, 40).len();
+            println!("{q:>16} : {n:>2} résultats en {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+        }
     }
 
     #[test]
@@ -772,7 +800,23 @@ mod tests {
         assert_eq!(page(&list, 9, 2)["items"].as_array().map(Vec::len), Some(0));
         // « nuit » : le titre qui commence par la requête d'abord ; le titre original compte aussi.
         let hits = search(&list, "NUIT", 10);
-        assert_eq!(hits.iter().map(|x| x["title"].as_str().unwrap()).collect::<Vec<_>>(), ["Nuit blanche", "la nuit 77"]);
+        assert_eq!(hits.iter().map(|x| x.1["title"].as_str().unwrap()).collect::<Vec<_>>(), ["Nuit blanche", "la nuit 77"]);
+        // Fautes de frappe, lettres repliées (ø), année, nombre exact.
+        let films: Vec<Value> = [("Interstellar", 2014), ("Øresund", 2020), ("1917", 2019), ("1918", 2018), ("Dune", 1984), ("Dune", 2021), ("Internal Affairs", 1990)]
+            .iter()
+            .enumerate()
+            .map(|(i, (t, y))| it("movie", "g~maison", true, "manual", t, *y, 100 + i as i64, ""))
+            .collect();
+        let found = |q: &str| search(&films, q, 10).into_iter().map(|(_, x)| format!("{} {}", x["title"].as_str().unwrap(), x["year"])).collect::<Vec<_>>();
+        assert_eq!(found("intersellar"), ["Interstellar 2014"]);
+        assert_eq!(found("oresund"), ["Øresund 2020"]);
+        assert_eq!(found("1917"), ["1917 2019"]);
+        assert_eq!(found("dune 2021"), ["Dune 2021"]);
+        // Un résultat sans faute dans une liste : les approchés des autres listes sont plafonnés.
+        let many: Vec<(u32, Value)> = search(&films, "dune", 10);
+        let near: Vec<(u32, Value)> = (0..6).map(|i| (1000, json!({ "title": format!("Dun {i}") }))).collect();
+        let out = cap(vec![many, near]);
+        assert_eq!((out[0].len(), out[1].len()), (2, larsen_index::matching::MAX_APPROX));
         assert_eq!(search(&list, "northern", 10).len(), 1);
         assert_eq!(search(&list, "nuit 77", 10).len(), 1);
         assert!(search(&list, "  ", 10).is_empty());
