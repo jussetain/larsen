@@ -13,13 +13,19 @@ struct SearchView: View {
     @State private var remote = RemoteResults(albums: [], songs: [])
     @State private var remoteError: String?
     @State private var results = SearchResults(artists: [], albums: [], tracks: [])
-    @State private var searching = false
+    /// Dernière recherche menée à son terme : tant qu'elle diffère de la saisie, on ne sait pas encore.
+    @State private var searched = ""
+    @State private var showSettings = false
     @State private var errorText: String?
 
+    private var typed: String { query.trimmingCharacters(in: .whitespaces) }
+    private var searching: Bool { typed != searched }
     private var videos: [VideoEntry] { catalog.search(query) }
-    private var isEmpty: Bool {
-        videos.isEmpty && results.artists.isEmpty && results.albums.isEmpty && results.tracks.isEmpty && remote.albums.isEmpty && remote.songs.isEmpty
+    /// Rien dans la bibliothèque (il peut rester des propositions à télécharger).
+    private var notOwned: Bool {
+        videos.isEmpty && results.artists.isEmpty && results.albums.isEmpty && results.tracks.isEmpty
     }
+    private var isEmpty: Bool { notOwned && remote.albums.isEmpty && remote.songs.isEmpty }
     private var showDownloads: Bool {
         query.trimmingCharacters(in: .whitespaces).isEmpty && !downloads.requests.isEmpty
     }
@@ -80,6 +86,12 @@ struct SearchView: View {
                     SearchHeader(title: "Titres")
                 }
             }
+            if notOwned, !isEmpty, !searching {
+                Text("Rien dans votre bibliothèque pour « \(typed) ».")
+                    .font(.aura(.callout, .semibold))
+                    .foregroundStyle(Color.auraMuted)
+                    .auraRow()
+            }
             if !remote.songs.isEmpty {
                 Section {
                     ForEach(remote.songs, id: \.videoId) { s in
@@ -98,7 +110,7 @@ struct SearchView: View {
                     SearchHeader(title: "Albums à télécharger")
                 }
             }
-            if !downloads.enabled, !query.trimmingCharacters(in: .whitespaces).isEmpty, !searching {
+            if !downloads.enabled, !isEmpty, !typed.isEmpty, !searching {
                 Label("Pour chercher aussi hors de votre bibliothèque : Réglages › Service musical › Recherche et téléchargements.", systemImage: "arrow.down.circle")
                     .font(.aura(.caption, .semibold))
                     .foregroundStyle(Color.auraFaint)
@@ -127,14 +139,35 @@ struct SearchView: View {
             } else if isEmpty, let errorText {
                 ContentUnavailableView("Recherche impossible", systemImage: "wifi.exclamationmark", description: Text(errorText))
             } else if isEmpty {
-                ContentUnavailableView.search(text: q)
+                ContentUnavailableView {
+                    Label("Rien dans votre bibliothèque", systemImage: "magnifyingglass")
+                } description: {
+                    Text("Aucun artiste, album, titre, film ou série ne correspond à « \(q) ».")
+                    if !downloads.enabled {
+                        Text("Pour chercher aussi ailleurs, activez « Recherche et téléchargements » dans Réglages › Service musical.")
+                    }
+                } actions: {
+                    if !downloads.enabled {
+                        Button("Ouvrir les réglages") { showSettings = true }
+                    }
+                }
             }
         }
         .auraScreen()
+        .sheet(isPresented: $showSettings) {
+            NavigationStack {
+                SettingsView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("OK") { showSettings = false }
+                        }
+                    }
+            }
+        }
         .navigationTitle("Recherche")
         .searchable(text: $query, prompt: "Artistes, albums, titres")
         .autocorrectionDisabled()
-        .task(id: "\(model.selectedLibrary?.id ?? "")|\(query)") { await search() }
+        .task(id: "\(model.selectedLibrary?.id ?? "")|\(downloads.enabled)|\(query)") { await search() }
         .task { await catalog.load() }
         .onAppear { downloads.resume() }
     }
@@ -146,13 +179,12 @@ struct SearchView: View {
             remote = RemoteResults(albums: [], songs: [])
             errorText = nil
             remoteError = nil
+            searched = q
             return
         }
         // Petite pause : on ne cherche pas à chaque lettre tapée.
         try? await Task.sleep(for: .milliseconds(300))
         guard !Task.isCancelled else { return }
-        searching = true
-        defer { searching = false }
         do {
             // Bibliothèque commune : toutes les bibliothèques à la fois, doublons fusionnés.
             let r = if let ids = model.commonLibraryIDs {
@@ -169,6 +201,7 @@ struct SearchView: View {
             errorText = describe(error)
         }
         await searchRemote(q)
+        if !Task.isCancelled { searched = q }
     }
 
     /// Ce qui manque à la bibliothèque, chez le fournisseur. Après la recherche locale (dont les

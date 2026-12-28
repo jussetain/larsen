@@ -120,7 +120,7 @@ impl LarsenCore {
                 Lib::Subsonic { source } => match sort {
                     TrackSort::Title => {
                         let p = [("query", String::new()), ("artistCount", "0".into()), ("albumCount", "0".into()), ("songCount", limit.to_string()), ("songOffset", offset.to_string())];
-                        Ok(subsonic::search_results(&i.ss_call(&source, "search3", &p).await?, &source).tracks)
+                        Ok(subsonic::search_results(&i.ss_call(&source, "search3", &p).await?, &source, None).tracks)
                     }
                     TrackSort::Random => i.random(&library_id, limit).await,
                     _ => Ok(Vec::new()),

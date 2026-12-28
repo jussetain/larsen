@@ -7,6 +7,7 @@
 //! se contredisent. Les groupes de doublons de titres sont gardés en mémoire : `track_alternates`
 //! propose une autre copie quand un serveur ne répond pas.
 
+use crate::matching::Query;
 use crate::model::*;
 use crate::util::{self, norm};
 use crate::{on_rt, parse_library, plex, subsonic, Inner, LarsenCore, Lib, Res};
@@ -173,7 +174,8 @@ impl LarsenCore {
             if q.is_empty() {
                 return Ok(SearchResults::default());
             }
-            let jobs = library_ids.iter().map(|l| tokio::time::timeout(SEARCH_TIMEOUT, i.search(l, &q)));
+            let m = Query::new(&q);
+            let jobs = library_ids.iter().map(|l| tokio::time::timeout(SEARCH_TIMEOUT, i.search(l, &q, Some(&m))));
             let (mut ar, mut al, mut tr) = (Merger::default(), Merger::default(), Merger::default());
             for (o, r) in join_all(jobs).await.into_iter().enumerate() {
                 let Ok(Ok(r)) = r else { continue };
@@ -182,7 +184,13 @@ impl LarsenCore {
                 r.tracks.into_iter().enumerate().for_each(|(k, x)| tr.add(x, k, o));
             }
             i.remember(&tr);
-            Ok(SearchResults { artists: ar.list(), albums: al.list(), tracks: tr.list() })
+            // Classement commun : la meilleure réponse d'un serveur ne passe pas devant une meilleure
+            // d'un autre. Sans score ici (trouvé par son nom de tri) : à la fin.
+            Ok(SearchResults {
+                artists: m.sort(ar.list(), |x| m.score(&[&x.name])),
+                albums: m.sort(al.list(), |x| m.score(&[&x.title, &x.artist])),
+                tracks: m.sort(tr.list(), |x| m.score(&[&x.title, &x.artist, &x.album])),
+            })
         })
         .await
     }
@@ -245,15 +253,17 @@ impl Inner {
         self.alts.lock().unwrap().get(&t.uid).and_then(|g| g.iter().find(|x| x.source_id == source).cloned())
     }
 
-    pub(crate) async fn search(&self, library_id: &str, q: &str) -> Res<SearchResults> {
+    /// Recherche dans une bibliothèque. Avec `keep`, seulement ce qui répond à la recherche tapée,
+    /// les meilleurs d'abord ; sans, la réponse brute du serveur (rapprochements automatiques).
+    pub(crate) async fn search(&self, library_id: &str, q: &str, keep: Option<&Query>) -> Res<SearchResults> {
         match parse_library(library_id)? {
             Lib::Plex { source, section } => {
                 let path = format!("/hubs/search?query={}&limit=20&sectionId={section}&includeGuids=1", util::enc(q));
-                Ok(plex::search_results(&self.plex_get(&source, &path).await?, &source))
+                Ok(plex::search_results(&self.plex_get(&source, &path).await?, &source, keep))
             }
             Lib::Subsonic { source } => {
                 let p = [("query", q.to_string()), ("artistCount", "10".into()), ("albumCount", "20".into()), ("songCount", "30".into())];
-                Ok(subsonic::search_results(&self.ss_call(&source, "search3", &p).await?, &source))
+                Ok(subsonic::search_results(&self.ss_call(&source, "search3", &p).await?, &source, keep))
             }
         }
     }

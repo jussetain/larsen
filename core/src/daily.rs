@@ -172,7 +172,7 @@ impl Inner {
                 }
             }
         }
-        let jobs = libs.iter().map(|l| tokio::time::timeout(SEARCH_TIMEOUT, self.search(l, title)));
+        let jobs = libs.iter().map(|l| tokio::time::timeout(SEARCH_TIMEOUT, self.search(l, title, None)));
         // Premier trouvé dans l'ordre des bibliothèques (Plex, puis Subsonic).
         for r in futures::future::join_all(jobs).await {
             if let Ok(Ok(r)) = r {

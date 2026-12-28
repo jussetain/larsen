@@ -5,6 +5,7 @@
 //! Chaque serveur est interrogé avec SON jeton d'accès (`accessToken` de plex.tv) : le jeton du
 //! compte plex.tv ne part jamais vers un serveur, et le jeton d'un serveur ne part que vers lui.
 
+use crate::matching::{pick, Query};
 use crate::model::*;
 use crate::util::{arr, enc, f, fopt, n, norm, opt, pos, s, truthy, u32_of};
 use futures::future::join_all;
@@ -495,20 +496,17 @@ pub fn playlists_of(v: &Value, src: &str) -> Vec<Playlist> {
         .collect()
 }
 
-/// Résultats de /hubs/search, regroupés par type.
-pub fn search_results(v: &Value, src: &str) -> SearchResults {
-    let mut out = SearchResults::default();
-    for hub in arr(&v["MediaContainer"], "Hub") {
-        for m in arr(hub, "Metadata") {
-            match m["type"].as_str() {
-                Some("artist") => out.artists.push(artist(m, src)),
-                Some("album") => out.albums.push(album(m, src)),
-                Some("track") => out.tracks.push(track(m, src)),
-                _ => {}
-            }
-        }
+/// Résultats de /hubs/search, regroupés par type. Plex y met des mots voisins (« Pen » pour
+/// « Ben ») : `q` ne garde que ce qui répond à la recherche.
+pub fn search_results(v: &Value, src: &str, q: Option<&Query>) -> SearchResults {
+    let of = |kind: &str| -> Vec<&Value> {
+        arr(&v["MediaContainer"], "Hub").iter().flat_map(|h| arr(h, "Metadata")).filter(|m| m["type"].as_str() == Some(kind)).collect()
+    };
+    SearchResults {
+        artists: pick(q, &of("artist"), &["title", "titleSort"], |m| artist(m, src)),
+        albums: pick(q, &of("album"), &["title", "parentTitle", "titleSort"], |m| album(m, src)),
+        tracks: pick(q, &of("track"), &["title", "originalTitle", "grandparentTitle", "parentTitle", "titleSort"], |m| track(m, src)),
     }
-    out
 }
 
 /// Albums d'un artiste : ceux d'un autre artiste principal sont des « apparitions ».
@@ -998,6 +996,7 @@ pub fn video_items(v: &Value, src: &str, owned: bool) -> Vec<VideoItem> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     const SRC: &str = "plex:abc123";
 
@@ -1102,11 +1101,29 @@ mod tests {
         assert!(pls[1].smart);
         assert_eq!(pls[0].duration_ms, 3_600_000);
 
-        let r = search_results(&fixture("plex_search.json"), SRC);
+        let r = search_results(&fixture("plex_search.json"), SRC, None);
         assert_eq!(r.artists.len(), 1);
         assert_eq!(r.albums.len(), 1);
         assert_eq!(r.tracks.len(), 1);
         assert_eq!(r.artists[0].name, "Daft Punk");
+        // Trouvés par leur artiste.
+        let r = search_results(&fixture("plex_search.json"), SRC, Some(&Query::new("daft punk")));
+        assert_eq!((r.artists.len(), r.albums.len(), r.tracks.len()), (1, 1, 1));
+    }
+
+    /// « Ben plg », artiste absent de la bibliothèque : Plex renvoie quand même des voisins.
+    #[test]
+    fn search_without_match() {
+        let t = |title: &str, artist: &str| json!({ "type": "track", "title": title, "grandparentTitle": artist });
+        let v = json!({ "MediaContainer": { "Hub": [{ "type": "track", "Metadata": [
+            t("beinG dry blows my hiGh.", "Phony Ppl"),
+            t("Épisode 28 : Les Globzoule…", "Pen of Chaos"),
+            t("Song That Might Play When…", "Toby Fox"),
+            t("Épisode 24 : Le Plan de Zan…", "Pen of Chaos"),
+        ] }] } });
+        let r = search_results(&v, SRC, Some(&Query::new("Ben plg")));
+        assert_eq!(r.tracks.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), Vec::<&str>::new());
+        assert_eq!(search_results(&v, SRC, None).tracks.len(), 4);
     }
 
     #[test]

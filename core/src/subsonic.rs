@@ -8,6 +8,7 @@
 //! OpenSubsonic (`apiKey`, extension apiKeyAuthentication). Repli `p=enc:…` (hexadécimal)
 //! seulement si le serveur refuse le jeton (erreur 41, comptes LDAP).
 
+use crate::matching::{pick, Query};
 use crate::model::*;
 use crate::util::{arr, fopt, n, opt, pos, s, truthy, u32_of};
 use reqwest::Client;
@@ -417,12 +418,13 @@ pub fn artist_index(r: &Value) -> Vec<&Value> {
     arr(&r["artists"], "index").iter().flat_map(|i| arr(i, "artist").iter()).collect()
 }
 
-pub fn search_results(r: &Value, src: &str) -> SearchResults {
+pub fn search_results(r: &Value, src: &str, q: Option<&Query>) -> SearchResults {
     let s3 = &r["searchResult3"];
+    let of = |k: &str| -> Vec<&Value> { arr(s3, k).iter().collect() };
     SearchResults {
-        artists: arr(s3, "artist").iter().map(|a| artist(a, src)).collect(),
-        albums: arr(s3, "album").iter().map(|a| album(a, src)).collect(),
-        tracks: songs(arr(s3, "song"), src),
+        artists: pick(q, &of("artist"), &["name", "sortName"], |a| artist(a, src)),
+        albums: pick(q, &of("album"), &["name", "title", "artist", "displayArtist", "sortName"], |a| album(a, src)),
+        tracks: pick(q, &of("song"), &["title", "artist", "displayArtist", "albumArtist", "displayAlbumArtist", "album", "sortName"], |t| track(t, src)),
     }
 }
 
@@ -541,7 +543,7 @@ mod tests {
         assert_eq!(ar.len(), 3);
         assert_eq!(artist(ar[0], SRC).name, "Air");
         assert_eq!(artist(ar[0], SRC).album_count, 4);
-        let sr = search_results(&fixture("subsonic_search.json"), SRC);
+        let sr = search_results(&fixture("subsonic_search.json"), SRC, None);
         assert_eq!((sr.artists.len(), sr.albums.len(), sr.tracks.len()), (1, 1, 1));
         let pl = fixture("subsonic_playlists.json");
         let p = playlist(&arr(&pl["playlists"], "playlist")[0], SRC);
