@@ -186,14 +186,19 @@
     return shuffled(dedupe('track', got.flat())).slice(0, n);
   }
 
-  /* ── Index local (option explicite, désactivée par défaut ; src/index.rs) ──
+  /* ── Index local (src/index.rs) : tenu pour tout le monde, la recherche y puise ──
+     Il couvre les bibliothèques musicales de la source ouverte et, si la bibliothèque commune est
+     activée, celles qui y sont cochées. Il est mis à jour au démarrage (une fois par jour, ou à
+     chaque démarrage si le réglage le demande). Parcourir Albums / Artistes / Titres par l'index
+     reste une option (idxOn).
      Fichier SQLite de MÉTADONNÉES (titres, artistes, albums, identifiants, chemins de pochettes),
-     jamais d'audio. Rien n'est créé ni synchronisé tant que l'utilisateur ne l'a pas demandé. */
+     jamais d'audio. */
   let IDX = null;          // dernier index_status
   let merged = false;      // vue « Toutes les bibliothèques » (Albums / Artistes depuis l'index)
+  let quiet = false;       // synchronisation lancée toute seule au démarrage : sans message à la fin
+  const IDX_MAX_AGE = 24 * 3600;   // secondes : au-delà, l'index est mis à jour au démarrage
   const idxOn = () => CFG.enabled && CFG.index;
   async function idxStatus() {
-    if (!idxOn()) { IDX = null; return null; }
     try { IDX = await invoke('index_status'); } catch { IDX = null; }
     paint();
     return IDX;
@@ -205,7 +210,9 @@
     if (was && !payload.running) {
       idxStatus().then(() => { renderSections(); if (merged && ['albums', 'artists', 'tracks'].includes(H.stack[H.i]?.name)) render(); });
       const pr = payload.progress || [], bad = pr.filter((x) => x.phase === 'erreur').length;
-      if (!pr.some((x) => x.phase === 'annulé')) toast(bad ? `Index local mis à jour · ${plural(bad, 'serveur')} ignoré${bad > 1 ? 's' : ''} (hors ligne)` : 'Index local à jour');
+      // Mise à jour de fond (démarrage) : pas de message.
+      const say = !quiet; quiet = false;
+      if (say && !pr.some((x) => x.phase === 'annulé')) toast(bad ? `Index local mis à jour · ${plural(bad, 'serveur')} ignoré${bad > 1 ? 's' : ''} (hors ligne)` : 'Index local à jour');
     }
     paintIdx();
   });
@@ -217,8 +224,13 @@
     if (was && ['albums', 'artists', 'tracks'].includes(H.stack[H.i]?.name)) render();
   }
   const idxReady = () => idxOn() && !!IDX?.last_sync;
-  function idxLibs() {
+  // `all` : tout ce que l'index doit contenir (synchronisation). Sinon : ce que la vue réunie montre.
+  function idxLibs(all = true) {
     const out = selectedLibs().map((l) => ({ machine_id: l.srv, key: l.key, title: l.title, name: l.name }));
+    // Les autres bibliothèques musicales de la source ouverte : changer de bibliothèque ne vide pas l'index.
+    for (const s of all ? S.sections || [] : []) {
+      if (!out.some((l) => l.machine_id === S.home && l.key === String(s.key))) out.push({ machine_id: S.home, key: String(s.key), title: s.title, name: S.server?.name || '' });
+    }
     // Bibliothèques cochées d'un serveur hors ligne (liste inconnue) : envoyées quand même, la synchro
     // les signale « ignorées » et garde leurs anciennes données au lieu de les effacer.
     for (const id of CFG.libraries) {
@@ -228,10 +240,19 @@
     }
     return out;
   }
-  async function idxSync() {
-    if (!idxOn()) return;
-    try { await invoke('index_sync', { libs: idxLibs() }); if (IDX) IDX.running = true; paint(); }
-    catch (e) { toast(String(e)); }
+  async function idxSync(auto = false) {
+    const libs = idxLibs();
+    if (!libs.length) return;
+    quiet = auto;
+    try { await invoke('index_sync', { libs }); if (IDX) IDX.running = true; paint(); }
+    catch (e) { quiet = false; if (!auto) toast(String(e)); }
+  }
+  // Au démarrage : jamais synchronisé, plus vieux qu'un jour, ou réglage « à chaque démarrage ».
+  async function idxAuto() {
+    await idxStatus();
+    if (!IDX || IDX.running) return;
+    const old = !IDX.last_sync || Date.now() / 1000 - IDX.last_sync > IDX_MAX_AGE;
+    if (old || CFG.index_auto) idxSync(true);
   }
   // Albums / artistes fusionnés depuis l'index (dédoublonnés par GUID côté SQLite) → éléments façon Plex.
   function fromIndex(kind, alts) {
@@ -251,7 +272,7 @@
     return work(list);
   }
   async function indexPage(kind, sort, start, size) {
-    const r = await invoke('index_query', { kind, sort, start, size, libs: idxLibs().map((l) => libId(l.machine_id, l.key)) });
+    const r = await invoke('index_query', { kind, sort, start, size, libs: idxLibs(false).map((l) => libId(l.machine_id, l.key)) });
     return { total: r?.total || 0, items: (r?.items || []).map((a) => fromIndex(kind, a)).filter(Boolean), letters: r?.letters || [] };
   }
 
@@ -322,13 +343,8 @@
     homeSec = null;
     merged = false;
     const out = await baseStartApp.apply(this, a);
-    if (CFG.enabled) {
-      load(false).then(async () => {
-        await idxStatus();
-        // Mise à jour au démarrage : seulement si l'utilisateur l'a explicitement demandée.
-        if (idxOn() && CFG.index_auto && !IDX?.running) idxSync();
-      });
-    }
+    // L'index se met à jour en fond ; avec la bibliothèque commune, après la liste des serveurs.
+    if (CFG.enabled) load(false).then(idxAuto); else idxAuto();
     return out;
   };
   const baseRestore = window.restoreQueue;
@@ -376,7 +392,6 @@
   async function setEnabled(on) {
     await setCfg({ enabled: on });
     if (on) { paint(); await load(true); await idxStatus(); return; }
-    if (IDX?.running) invoke('index_cancel').catch(() => {});
     leaveMerged();
     if (S.browse && S.browse !== S.home) switchTo(S.home, homeSec?.key);
     purgeFar();
@@ -414,7 +429,7 @@
   function body() {
     let h = setRow('Réunir les bibliothèques', 'La recherche, le « Mix aléatoire », la radio de la bibliothèque et la file d’attente puisent dans toutes les bibliothèques cochées ci-dessous : les vôtres (Plex et sources Subsonic) et celles que des amis partagent avec vous. Désactivé : seulement la bibliothèque ouverte, comme avant.',
       sw('enabled', CFG.enabled, 'Réunir les bibliothèques'));
-    if (!CFG.enabled) return h + '<p class="set-note set-faint">Activez l’option pour réunir vos sources et voir les bibliothèques musicales partagées avec votre compte Plex. Tant qu’elle est coupée, Larsen ne contacte pas les serveurs de vos amis.</p>';
+    if (!CFG.enabled) return h + '<p class="set-note set-faint">Activez l’option pour réunir vos sources et voir les bibliothèques musicales partagées avec votre compte Plex. Tant qu’elle est coupée, Larsen ne contacte pas les serveurs de vos amis.</p>' + idxBlock();
     const noFriends = !S.hasAccount && !isSubSrv(S.home) ? '<p class="set-note set-faint">Les bibliothèques de vos amis demandent une connexion avec un compte Plex (pas de connexion manuelle) : c’est plex.tv qui liste les serveurs partagés avec vous.</p>' : '';
     h += `<h3 class="set-group">Bibliothèques</h3><div class="mc-bar"><span class="set-faint">${loading ? 'Recherche des serveurs…' : loadErr ? esc(loadErr) : `${plural(selectedLibs().length, 'bibliothèque')} réunie${selectedLibs().length > 1 ? 's' : ''}`}</span>
       <button class="btn-pill set-btn sm" data-mc="refresh"${loading ? ' disabled' : ''}>${I.refresh || ''}Actualiser</button></div>`;
@@ -447,10 +462,12 @@
   }
   function idxBlock() {
     let h = '<h3 class="set-group">Index local</h3>';
-    h += setRow('Garder un index local des bibliothèques', 'Enregistre sur cet ordinateur les seules métadonnées (titres, artistes, albums, identifiants, chemins des pochettes), jamais l’audio, pour parcourir toutes les bibliothèques cochées comme une seule, de A à Z.',
-      sw('idx', CFG.index, 'Garder un index local des bibliothèques'));
-    if (!CFG.index) return h;
-    h += setRow('Mettre à jour automatiquement au démarrage', 'Sinon, l’index n’est mis à jour que quand vous cliquez sur « Synchroniser maintenant ».', sw('idxAuto', CFG.index_auto, 'Mettre à jour automatiquement au démarrage'), ' sub');
+h += '<p class="set-note set-faint">Larsen garde sur cet ordinateur les seules métadonnées de vos bibliothèques (titres, artistes, albums, identifiants, chemins des pochettes), jamais l’audio. La recherche y puise, même pour un mot mal tapé.</p>';
+    if (CFG.enabled) {
+      h += setRow('Parcourir toutes les bibliothèques comme une seule', 'Albums, Artistes et Titres de A à Z réunissent toutes les bibliothèques cochées, à partir de l’index.',
+        sw('idx', CFG.index, 'Parcourir toutes les bibliothèques comme une seule'));
+    }
+    h += setRow('Mettre à jour à chaque démarrage', 'Sinon, l’index est mis à jour au démarrage une fois par jour, ou quand vous cliquez sur « Synchroniser maintenant ».', sw('idxAuto', CFG.index_auto, 'Mettre à jour à chaque démarrage'));
     h += `<div class="ix-box"><div id="ixState">${idxState()}</div>
       <div class="set-actions">${IDX?.running
         ? `<button class="btn-pill set-btn sm" data-mc="idx-cancel">${I.x}Annuler</button>`
@@ -469,7 +486,7 @@
   async function deleteIndex(ask = true) {
     if (ask) {
       const ok = await window.OndePlaylists?.dialog({ title: 'Supprimer l’index local ?', ok: 'Supprimer', danger: true,
-        text: 'Le fichier sera effacé de cet ordinateur. Vos bibliothèques Plex ne sont pas touchées ; vous pourrez reconstruire l’index plus tard.' });
+        text: 'Le fichier sera effacé de cet ordinateur. Vos bibliothèques ne sont pas touchées ; l’index sera reconstruit au prochain démarrage.' });
       if (!ok) return false;
     }
     try { await invoke('index_delete'); toast('Index local supprimé'); } catch (e) { toast(String(e)); return false; }
@@ -478,7 +495,7 @@
     return true;
   }
   function settingsSection() {
-    if (idxOn() && !IDX) setTimeout(idxStatus, 0);
+    if (!IDX) setTimeout(idxStatus, 0);
     if (CFG.enabled && !LIST.length && !loading && Date.now() - loadedAt > 5000) setTimeout(() => load(false), 0);
     return `<section class="set-sec" id="set-commune" aria-labelledby="h-commune"><h2 id="h-commune">Bibliothèque commune</h2><div id="mcBody">${body()}</div></section>`;
   }
@@ -496,18 +513,10 @@
     if (a === 'refresh') { const p = load(true); paint(); return p; }
     if (a === 'idx') {
       if (!CFG.index) { await setCfg({ index: true }); await idxStatus(); return paint(); }
-      // Coupé : l'index n'est plus utilisé ; on propose d'effacer le fichier.
-      if (IDX?.running) await invoke('index_cancel').catch(() => {});
+      // Coupé : Albums / Artistes / Titres reviennent à la bibliothèque ouverte. L'index reste (recherche).
       await setCfg({ index: false });
       leaveMerged();
-      paint();
-      if (IDX?.exists) {
-        const del = await window.OndePlaylists?.dialog({ title: 'Supprimer aussi le fichier de l’index ?', ok: 'Supprimer', danger: true,
-          text: 'L’index n’est plus utilisé. Vous pouvez effacer son fichier de cet ordinateur, ou le garder pour le réactiver plus tard.' });
-        if (del) await deleteIndex(false);
-      }
-      IDX = null; paint();
-      return;
+      return paint();
     }
     if (a === 'idxAuto') { await setCfg({ index_auto: !CFG.index_auto }); return paint(); }
     if (a === 'idx-sync') return idxSync();

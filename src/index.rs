@@ -415,10 +415,9 @@ pub fn index_status(h: AppHandle, app: State<App>, ix: State<Index>) -> Result<S
 
 /// Lance une synchronisation (retour immédiat ; progression par l'événement « onde://index »).
 #[tauri::command]
-pub fn index_sync(libs: Vec<LibReq>, h: AppHandle, app: State<App>, ix: State<Index>) -> Result<(), String> {
-    if !enabled(&app) {
-        return Err("L'index local est désactivé.".into());
-    }
+pub fn index_sync(libs: Vec<LibReq>, h: AppHandle, ix: State<Index>) -> Result<(), String> {
+    // L'index est tenu pour tout le monde : la recherche y puise. Parcourir les bibliothèques par
+    // l'index (index_query) reste, lui, un réglage.
     if ix.running.swap(true, Ordering::SeqCst) {
         return Err("Synchronisation déjà en cours.".into());
     }
