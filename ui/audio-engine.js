@@ -169,7 +169,8 @@
     pending.set(rk, p);
     return p;
   }
-  const sameAlbum = (a, b) => !!(a && b && a.parentRatingKey != null && String(a.parentRatingKey) === String(b.parentRatingKey) && (a._srv || '') === (b._srv || ''));
+  // Règles communes (ui/rules.js, les mêmes que index/src/rules.rs).
+  const { sameAlbum, albumInOrder } = window.OndeRules;
   function levelDb(info, album) {
     if (cfg.leveling === 'off') return 0;
     if (!info) return FALLBACK_DB;
@@ -224,7 +225,8 @@
     const t = d.track;
     if (!t) return;
     const { before, after } = d.around;
-    d.album = cfg.leveling === 'album' || (cfg.leveling === 'auto' && (sameAlbum(t, before) || sameAlbum(t, after)));
+    // Auto : gain de l'album seulement quand il est lu dans l'ordre (le voisin de file est le voisin d'album).
+    d.album = cfg.leveling === 'album' || (cfg.leveling === 'auto' && albumInOrder(before, t, after));
     const set = (info) => {
       if (d.track !== t) return;
       d.info = info;

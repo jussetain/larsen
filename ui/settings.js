@@ -203,7 +203,7 @@
       call('lastfm_track', { artist: m.artist, track: m.title, album: m.album, durationMs: m.durationMs, scrobble: false, timestamp: null }).catch(() => {});
     }
     const dur = (t.duration || 0) / 1000;
-    if (!LF.done && dur > 30 && LF.played >= Math.min(dur / 2, 240)) {
+    if (!LF.done && OndeRules.lastfmDue(LF.played, dur)) {
       LF.done = true;
       call('lastfm_track', { artist: m.artist, track: m.title, album: m.album, durationMs: m.durationMs, scrobble: true, timestamp: LF.started })
         .catch((e) => console.warn('Last.fm', e));

@@ -829,7 +829,7 @@ function updateProgress() {
     $$('.t-cur').forEach((e) => { e.textContent = fmt(c * 1000); });
     $$('.t-dur').forEach((e) => { e.textContent = fmt(d * 1000); });
     if (!audio.paused && Date.now() - P.lastReport > 10_000) report('playing');
-    if (d && c / d > 0.9) scrobble();
+    if (OndeRules.playbackDone(c, d)) scrobble();
     if (sec % 5 === 0) saveQueue();
   }
 }
