@@ -570,7 +570,9 @@ async fn reload(handle: &AppHandle, player: &MpvIpc, position_ms: u64) -> Result
         (l.session.kind.clone(), l.session.id, l.source.clone(), l.title.clone(), l.plex.clone())
     };
     if let Some(p) = plex {
-        let pre = mix::prepare(&app, &p.machine, p.rk, &kind).await?;
+        // Même qualité qu'au lancement : un rechargement ne repasse pas au fichier d'origine.
+        let mut pre = mix::prepare(&app, &p.machine, p.rk, &kind).await?;
+        mix::apply_quality(&app, &p.machine, &mut pre).await;
         return player.send(Command::Load { url: pre.url, title, start_ms: position_ms, subs: pre.subs }).await;
     }
     let c = client_of(&app, &v, &source).await?;
@@ -727,8 +729,11 @@ pub async fn video_play(args: PlayArgs, handle: AppHandle, app: State<'_, App>, 
     };
     // Règle commune : en cas d'échec, bascule sur une autre copie du même film (dans l'ordre de
     // préférence). Sans mpv, aucune copie ne se lirait : l'erreur est rendue telle quelle.
-    if err != MPV_MISSING && args.kind == "movie" {
-        for other in mix::other_copies(&v, first.as_deref().unwrap_or("")).await {
+    if err != MPV_MISSING {
+        let r = first.as_deref().unwrap_or("");
+        // Film : ses autres copies. Épisode : le même épisode (saison, numéro) dans les autres copies de la série.
+        let others = if args.kind == "movie" { mix::other_copies(&v, r).await } else { mix::episode_copies(&app, &v, r).await };
+        for other in others {
             let again = PlayArgs { kind: args.kind.clone(), id: json!(other), start_ms: args.start_ms, audio: None, sub: None };
             if let Ok(mut info) = play_one(&again, &handle, &app, &v).await {
                 info["fallback"] = json!(true);

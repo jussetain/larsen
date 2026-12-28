@@ -758,6 +758,108 @@ pub(super) async fn send_state(app: &App, v: &Video, kind: &str, r: &str, positi
     }
 }
 
+/// Références des autres copies d'un film ou d'une série du catalogue, dans l'ordre de préférence.
+fn alt_refs(c: &Catalog, r: &str) -> Vec<String> {
+    let Some(it) = c.movies.iter().chain(c.shows.iter()).find(|x| has_ref(x, r)) else { return Vec::new() };
+    it["alts"].as_array().into_iter().flatten().filter_map(|x| x["ref"].as_str()).filter(|x| *x != r).map(str::to_string).collect()
+}
+
+/// Autres copies d'un titre, catalogue chargé au besoin.
+async fn copies_of(app: &App, v: &Video, r: &str) -> Vec<String> {
+    let srcs = plex_sources(app, v, false).await;
+    with_catalog(app, v, &srcs, |c| alt_refs(c, r)).await
+}
+
+/// Où se trouve un épisode : (référence de sa série, saison, numéro).
+async fn episode_place(app: &App, v: &Video, r: &str) -> Option<(String, i64, i64)> {
+    let int = |x: &Value| x.as_i64().or_else(|| x.as_str().and_then(|s| s.parse().ok()));
+    match Ref::parse(r)? {
+        Ref::Plex { machine, rk } => {
+            let (_, md) = plex_md(app, &machine, rk).await.ok()?;
+            Some((pvideo::make_ref(&machine, int(&md["grandparentRatingKey"])?), int(&md["parentIndex"])?, int(&md["index"])?))
+        }
+        Ref::Greg { source, id } => {
+            let source = if source.is_empty() { active(app, &servers(app, v, false).await)? } else { source };
+            let ep = client_of(app, v, &source).await.ok()?.get_value(&format!("episodes/{id}"), &[]).await.ok()?;
+            Some((vlib::greg_ref(&source, int(&ep["show"]["id"])?), int(&ep["season"])?, int(&ep["episode"])?))
+        }
+    }
+}
+
+/// Le même épisode (saison, numéro) dans une autre copie de sa série : sa référence.
+async fn episode_in(app: &App, v: &Video, show: &str, season: i64, number: i64) -> Option<String> {
+    match Ref::parse(show)? {
+        Ref::Plex { machine, rk } => {
+            allowed(app, &machine).ok()?;
+            let leaves = multi::send_on(app, &machine, Method::GET, &format!("/library/metadata/{rk}/allLeaves")).await.ok()?;
+            pvideo::episode_key(pvideo::metadata(&leaves), season, number).map(|k| pvideo::make_ref(&machine, k))
+        }
+        Ref::Greg { source, id } if !source.is_empty() => {
+            let s = client_of(app, v, &source).await.ok()?.get_value(&format!("shows/{id}"), &[]).await.ok()?;
+            vlib::episode_id(&s, season, number).map(|e| vlib::greg_ref(&source, e))
+        }
+        _ => None,
+    }
+}
+
+/// Autres copies d'un épisode (même série selon la règle des doublons, puis même saison et même
+/// numéro), dans l'ordre de préférence : pour basculer quand une copie ne se lit pas.
+pub(super) async fn episode_copies(app: &App, v: &Video, r: &str) -> Vec<String> {
+    let Some((show, season, number)) = episode_place(app, v, r).await else { return Vec::new() };
+    let mut out = Vec::new();
+    for other in copies_of(app, v, &show).await {
+        if let Some(ep) = episode_in(app, v, &other, season, number).await {
+            out.push(ep);
+        }
+    }
+    out
+}
+
+/// Marque vue ou non vue la saison `season` d'une série Plex. Saison absente de cette copie : rien.
+async fn plex_season_mark(app: &App, machine: &str, show: i64, season: i64, watched: bool) -> Result<(), String> {
+    allowed(app, machine)?;
+    let kids = multi::send_on(app, machine, Method::GET, &format!("/library/metadata/{show}/children")).await?;
+    let key = pvideo::metadata(&kids).iter().find(|m| m["index"].as_i64() == Some(season)).and_then(|m| m["ratingKey"].as_str().and_then(|s| s.parse::<i64>().ok()).or_else(|| m["ratingKey"].as_i64()));
+    match key {
+        Some(rk) => multi::send_on(app, machine, Method::GET, &pvideo::watched_path(rk, watched)).await.map(|_| ()),
+        None => Ok(()),
+    }
+}
+
+/// Écrit « vu » ou « non vu » sur une copie, sans rien d'autre (ni catalogue, ni recopie).
+async fn mark_one(app: &App, v: &Video, kind: &str, r: &str, watched: bool) -> Result<(), String> {
+    match Ref::parse(r).ok_or("Titre vidéo invalide.")? {
+        Ref::Plex { machine, rk } => {
+            allowed(app, &machine)?;
+            multi::send_on(app, &machine, Method::GET, &pvideo::watched_path(rk, watched)).await.map(|_| ())
+        }
+        Ref::Greg { source, id } => {
+            if source.is_empty() || !has_feature(v, &source, "state") {
+                return Ok(());
+            }
+            let list = match kind {
+                "movie" => "movies",
+                "show" => "shows",
+                _ => "episodes",
+            };
+            client_of(app, v, &source).await?.put_state(list, id, &json!({ "watched": watched })).await.map(|_| ()).map_err(String::from)
+        }
+    }
+}
+
+/// « Vu » ou « non vu » marqué à la main : recopié sur toutes les autres copies du titre (Plex et
+/// gregoarr), comme après une lecture. Un refus est noté, il n'annule pas le marquage.
+async fn mark_copies(app: &App, v: &Video, kind: &str, r: &str, watched: bool) {
+    let copies = match kind {
+        "episode" => episode_copies(app, v, r).await,
+        _ => copies_of(app, v, r).await,
+    };
+    for other in copies {
+        crate::sendlog::check("copie", if watched { "vu, marqué à la main" } else { "non vu, marqué à la main" }, mark_one(app, v, kind, &other, watched).await);
+        patch_state(v, &other, 0, watched).await;
+    }
+}
+
 /// Marque une saison entière vue ou non vue en un seul appel, quand le serveur de la série le
 /// sait (gregoarr). Rend `false` pour une série Plex : la page marque alors chaque épisode.
 pub(super) async fn set_season_watched(app: &App, v: &Video, r: &str, season: i64, watched: bool) -> Result<bool, String> {
@@ -770,6 +872,12 @@ pub(super) async fn set_season_watched(app: &App, v: &Video, r: &str, season: i6
         return Err("Ce serveur ne sait pas encore enregistrer « vu ».".into());
     }
     client_of(app, v, &source).await?.mark("season", id, Some(season), watched).await.map_err(String::from)?;
+    // La même série sur des serveurs Plex : la saison de même numéro y est marquée aussi.
+    for other in copies_of(app, v, &vlib::greg_ref(&source, id)).await {
+        if let Some(Ref::Plex { machine, rk }) = Ref::parse(&other) {
+            crate::sendlog::check("plex", "saison marquée à la main", plex_season_mark(app, &machine, rk, season, watched).await);
+        }
+    }
     expire(v).await;
     Ok(true)
 }
@@ -787,6 +895,7 @@ pub(super) async fn set_watched(app: &App, v: &Video, kind: &str, r: &str, watch
             allowed(app, &machine)?;
             multi::send_on(app, &machine, Method::GET, &pvideo::watched_path(rk, watched)).await?;
             patch_state(v, r, 0, watched).await;
+            mark_copies(app, v, kind, r, watched).await;
             Ok(())
         }
         Ref::Greg { source, id } => {
@@ -799,6 +908,7 @@ pub(super) async fn set_watched(app: &App, v: &Video, kind: &str, r: &str, watch
             }
             client_of(app, v, &source).await?.put_state(list, id, &json!({ "watched": watched })).await.map_err(String::from)?;
             patch_state(v, &vlib::greg_ref(&source, id), 0, watched).await;
+            mark_copies(app, v, kind, &vlib::greg_ref(&source, id), watched).await;
             Ok(())
         }
     }
@@ -895,7 +1005,9 @@ mod tests {
             "/library/metadata/70" => r#"{"MediaContainer":{"Metadata":[{"ratingKey":"70","viewCount":1,"lastViewedAt":1798495200}]}}"#.to_string(),
             "/library/metadata/71" => r#"{"MediaContainer":{"Metadata":[{"ratingKey":"71","lastViewedAt":1798400000}]}}"#.to_string(),
             "/library/metadata/72" => r#"{"MediaContainer":{"Metadata":[{"ratingKey":"72"}]}}"#.to_string(),
-            "/:/timeline" | "/:/scrobble" => "{}".to_string(),
+            "/library/metadata/900/children" => r#"{"MediaContainer":{"Metadata":[{"ratingKey":"901","index":1},{"ratingKey":"902","index":2}]}}"#.to_string(),
+            "/library/metadata/923" => r#"{"MediaContainer":{"Metadata":[{"ratingKey":"923","type":"episode","grandparentRatingKey":"900","parentIndex":2,"index":3}]}}"#.to_string(),
+            "/:/timeline" | "/:/scrobble" | "/:/unscrobble" => "{}".to_string(),
             _ => return None,
         })
     }
@@ -932,6 +1044,33 @@ mod tests {
         // Film : la clé de la copie sert telle quelle.
         mirror_plex(&app, &[("home-1".to_string(), 72)], None, 42_000, false, 0).await;
         assert!(fake.asked("/:/timeline").iter().any(|p| p.contains("ratingKey=72") && p.contains("time=42000")));
+    }
+
+    #[test]
+    fn marquage_a_la_main_et_copies_d_un_episode() {
+        tauri::async_runtime::block_on(async {
+            let fake = Fake::start(route);
+            let app = app_with(&fake.uri);
+            let dir = std::env::temp_dir().join("larsen-mix-test");
+            let v = Video::new(dir.clone(), dir);
+            // Un épisode sait où il est : série, saison, numéro.
+            assert_eq!(episode_place(&app, &v, &pvideo::make_ref("home-1", 923)).await, Some((pvideo::make_ref("home-1", 900), 2, 3)));
+            // Le même épisode dans une autre copie de la série ; absent : pas de copie.
+            assert_eq!(episode_in(&app, &v, &pvideo::make_ref("home-1", 900), 2, 4).await, Some(pvideo::make_ref("home-1", 924)));
+            assert_eq!(episode_in(&app, &v, &pvideo::make_ref("home-1", 900), 9, 9).await, None);
+            // Vu et non vu vont à la copie nommée, et à elle seule.
+            mark_one(&app, &v, "episode", &pvideo::make_ref("home-1", 924), false).await.unwrap();
+            assert_eq!(fake.asked("/:/unscrobble"), vec!["/:/unscrobble?identifier=com.plexapp.plugins.library&key=924".to_string()]);
+            mark_one(&app, &v, "movie", &pvideo::make_ref("home-1", 72), true).await.unwrap();
+            assert!(fake.asked("/:/scrobble")[0].ends_with("key=72"));
+            // Serveur d'ami coupé (réglage par défaut) : refusé, rien n'est envoyé.
+            assert!(mark_one(&app, &v, "movie", &pvideo::make_ref("friend-1", 72), true).await.is_err());
+            // Saison entière sur une copie Plex : la saison de même numéro, pas la série.
+            plex_season_mark(&app, "home-1", 900, 2, true).await.unwrap();
+            assert!(fake.asked("/:/scrobble").iter().any(|p| p.ends_with("key=902")));
+            plex_season_mark(&app, "home-1", 900, 7, true).await.unwrap();
+            assert_eq!(fake.asked("/:/scrobble").len(), 2);
+        });
     }
 
     #[test]
