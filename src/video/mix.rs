@@ -358,6 +358,7 @@ pub(super) async fn get(app: &App, v: &Video, srcs: &[PlexSrc], endpoint: &str, 
             },
             "movies" | "shows" => {
                 let (sort, kind) = (param(params, "sort").to_string(), param(params, "kind").to_string());
+                let (genre, unwatched) = (param(params, "genre").to_string(), param(params, "unwatched") == "1");
                 let offset = param(params, "offset").parse().unwrap_or(0);
                 let limit = param(params, "limit").parse().unwrap_or(60);
                 let shows = endpoint == "shows";
@@ -366,6 +367,7 @@ pub(super) async fn get(app: &App, v: &Video, srcs: &[PlexSrc], endpoint: &str, 
                         .iter()
                         // « anime » : les animés ; « series » : le reste (Plex ne fait pas la différence).
                         .filter(|it| kind.is_empty() || !shows || (it["kind"].as_str() == Some("anime")) == (kind == "anime"))
+                        .filter(|it| vlib::keeps(it, &genre, unwatched))
                         .filter(|it| sort != "resume" || (it["state"]["positionMs"].as_i64().unwrap_or(0) > 0 && it["state"]["watched"].as_bool() != Some(true)))
                         .cloned()
                         .collect();
@@ -377,6 +379,11 @@ pub(super) async fn get(app: &App, v: &Video, srcs: &[PlexSrc], endpoint: &str, 
                     vlib::page(&list, offset, limit)
                 })
                 .await)
+            }
+            // Genres présents dans les films ou les séries (`kind` : « shows », sinon les films).
+            "genres" => {
+                let shows = param(params, "kind") == "shows";
+                Ok(with_catalog(app, v, srcs, |c| json!(vlib::genres(if shows { &c.shows } else { &c.movies }))).await)
             }
             "search" => {
                 let q = param(params, "q").to_string();
@@ -409,7 +416,16 @@ pub(super) async fn get(app: &App, v: &Video, srcs: &[PlexSrc], endpoint: &str, 
                 Ref::Greg { source, id } => Some((source, id)),
                 Ref::Plex { .. } => with_catalog(app, v, srcs, |c| greg_copy(c, r)).await,
             };
-            let Some((source, id)) = target.filter(|(s, _)| has_feature(v, s, "related")) else { return Ok(json!({})) };
+            let Some((source, id)) = target.filter(|(s, _)| has_feature(v, s, "related")) else {
+                // Titre présent seulement sur Plex : les titres du catalogue qui lui ressemblent (genres, année).
+                let shows = list == "shows";
+                let items = with_catalog(app, v, srcs, |c| {
+                    let all = if shows { &c.shows } else { &c.movies };
+                    all.iter().find(|x| has_ref(x, r)).map(|it| vlib::similar(all, it, 18)).unwrap_or_default()
+                })
+                .await;
+                return Ok(json!({ "similar": { "items": items } }));
+            };
             let c = client_of(app, v, &source).await?;
             let mut out = c.get_value(&format!("{list}/{id}/related"), &[]).await.map_err(String::from)?;
             decorate(&mut out, &source, "");

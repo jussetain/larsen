@@ -18,7 +18,7 @@
 (() => {
   if (window.LARSEN_MOBILE || document.documentElement.classList.contains('ios')) return;
 
-  const VIEW_NAMES = new Set(['movies', 'shows', 'movie', 'show', 'vsearch', 'person']);
+  const VIEW_NAMES = new Set(['movies', 'shows', 'movie', 'show', 'season', 'episode', 'vsearch', 'person']);
   const PAGE = 60;
   const SEARCH_PH = 'Rechercher un film, une série, un artiste, un titre';
   const musicPh = $('#search').placeholder;
@@ -127,7 +127,7 @@
     const left = leftText(it);
     const sub = (showTitle ? [it.show?.title, epCode(it)] : [dateFr(it.airDate), techLine(it.media)]).filter(Boolean).join(' · ');
     const subHtml = it.available ? `${esc(sub)}${left ? `${sub ? ' · ' : ''}<span class="v-mark">${esc(left)}</span>` : ''}` : 'Fichier indisponible';
-    return `<div class="v-ep${it.available ? '' : ' off'}"${it.available ? ` data-act="v-play" data-type="episode" data-id="${rid(it)}" title="${resumeMs(it) ? 'Reprendre' : 'Lire'}"` : ' title="Fichier indisponible"'}>
+    return `<div class="v-ep${it.available ? '' : ' off'}" data-ep="${rid(it)}"${it.available ? ` data-act="v-play" data-type="episode" data-id="${rid(it)}" title="${resumeMs(it) ? 'Reprendre' : 'Lire'}"` : ' title="Fichier indisponible"'}>
       <div class="v-thumb"><div class="v-still">${pic(it.still || it.backdrop)}<span class="ph">${I.tv}</span></div>${progBar(it)}</div>
       <div class="v-ep-main"><div class="v-ep-t">${!showTitle && it.episode != null ? `<span class="v-ep-n">${int(it.episode)}</span>` : ''}<span>${esc(title)}</span></div>
         <div class="v-ep-sub">${subHtml}</div>
@@ -159,14 +159,25 @@
   /* ───────────────────────── Vues ───────────────────────── */
   const SORTS = [['added', 'Ajouts récents'], ['title', 'Titre'], ['year', 'Année']];
   const sortOf = (k) => { const s = localStorage.getItem(`onde.video.sort.${k}`); return SORTS.some(([v]) => v === s) ? s : 'added'; };
+  // Filtres de la grille (catalogue commun seulement) : un genre, et « Non vus ».
+  const filterOf = (k) => ({ genre: localStorage.getItem(`onde.video.genre.${k}`) || '', unwatched: localStorage.getItem(`onde.video.unwatched.${k}`) === '1' });
+  const GENRES = new Map(); // « movies » | « shows » → genres présents
+  function filtersHtml(key) {
+    if (!ST?.mixed) return '';
+    const f = filterOf(key);
+    return `<button class="btn-pill v-filter${f.genre ? ' on' : ''}" data-act="v-genre" data-k="${esc(key)}">${esc(f.genre || 'Genre')}${I.chevronDown}</button>
+      <button class="btn-pill v-filter${f.unwatched ? ' on' : ''}" data-act="v-unwatched" data-k="${esc(key)}" aria-pressed="${f.unwatched}">Non vus</button>`;
+  }
   async function gridView({ title, key, endpoint, params = {}, head = '', empty }) {
     const sort = sortOf(key);
-    const q = { ...params, sort, limit: PAGE };
+    const f = ST?.mixed ? filterOf(key) : {};
+    const q = { ...params, sort, limit: PAGE, genre: f.genre || null, unwatched: f.unwatched ? 1 : null };
+    if (f.genre || f.unwatched) empty = 'Rien ne correspond à ces filtres';
     const r = await get(endpoint, { ...q, offset: 0 });
     const list = r.items || [], total = r.total ?? list.length;
     return {
       html: `<div class="page"><div class="page-head"><h1 class="page-title">${esc(title)}<span class="count">${int(total)}</span></h1>
-        <div class="v-tools">${head}${seg('v-sort', SORTS, sort, ` data-k="${esc(key)}"`)}</div></div>
+        <div class="v-tools">${head}${filtersHtml(key)}${seg('v-sort', SORTS, sort, ` data-k="${esc(key)}"`)}</div></div>
         ${list.length ? `<div class="grid v-grid">${list.map(posterCard).join('')}</div>${list.length < total ? '<div class="lib-sentinel"></div>' : ''}` : emptyState(empty, 'Le serveur vidéo n’a encore rien ici.')}</div>`,
       after: (root) => pager(root, { total, load: async (offset) => (await get(endpoint, { ...q, offset })).items || [] }),
     };
@@ -267,7 +278,8 @@
     const pick = seasons.length < 2 ? ''
       : seasons.length <= 5 ? seg('v-season', seasons.map((s) => [String(s.number), seasonName(s.number)]), String(cur?.number))
         : `<button class="btn-pill v-season-btn" data-act="v-season-menu">${esc(seasonName(cur.number))}${I.chevronDown}</button>`;
-    return `<div class="shelf-head v-season-head"><h2>Épisodes</h2><span class="v-season-n">${esc(count)}</span>${pick}</div>
+    const more = cur ? `<button class="icon-btn v-more" data-act="v-season-more" data-n="${int(cur.number)}" ${tip('Actions de la saison')}>${I.more}</button>` : '';
+    return `<div class="shelf-head v-season-head"><h2>Épisodes</h2><span class="v-season-n">${esc(count)}</span>${pick}${more}</div>
       <div class="v-eps">${episodesHtml(cur)}</div>`;
   }
   function setSeason(box, n) {
@@ -354,6 +366,34 @@
     try { await invoke('video_watched', { kind: type, r: String(id), watched }); homeHtml = ''; render(); }
     catch (e) { toast(String(e)); }
   }
+  // Une saison entière : chaque épisode dont l'état diffère, l'un après l'autre.
+  async function setSeasonSeen(season, watched) {
+    const todo = (season?.episodes || []).filter((e) => seen(e) !== watched);
+    try {
+      for (const e of todo) await invoke('video_watched', { kind: 'episode', r: String(rid(e)), watched });
+      toast(`${seasonName(season.number)} : ${watched ? 'vue' : 'non vue'}`);
+    } catch (e) { toast(String(e)); }
+    homeHtml = ''; render();
+  }
+  const canMark = (it) => isPlex(rid(it)) || feat('state');
+  const showOf = (el) => { const d = el.closest('.v-detail'); return d?.__show || (d?.__of?.type === 'show' ? d.__of : null); };
+  const sortedSeasons = (it) => [...(it.seasons || [])].sort((a, b) => (a.number === 0) - (b.number === 0) || a.number - b.number);
+  function episodeMenu(x, y, show, ep) {
+    openMenu(x, y, [
+      ep.available && { label: resumeMs(ep) ? 'Reprendre' : 'Lire', run: () => play({ type: 'episode', id: rid(ep), show: show?.title || '' }) },
+      canMark(ep) && { label: seen(ep) ? 'Marquer comme non vu' : 'Marquer comme vu', run: () => setSeen('episode', rid(ep), !seen(ep)) },
+      show && { label: 'Fiche de l’épisode', run: () => go('episode', `${rid(show)}::${rid(ep)}`) },
+    ].filter(Boolean));
+  }
+  document.addEventListener('contextmenu', (e) => {
+    const row = e.target.closest?.('.v-ep[data-ep]');
+    if (!row) return;
+    const d = row.closest('.v-detail'), show = showOf(row);
+    const ep = (d?.__seasons || []).flatMap((s) => s.episodes || []).find((x) => String(rid(x)) === row.dataset.ep);
+    if (!ep) return;
+    e.preventDefault(); e.stopPropagation();
+    episodeMenu(e.clientX, e.clientY, show, ep);
+  }, true);
   async function copyLink(type, id) {
     try { await navigator.clipboard.writeText(await invoke('video_link', { kind: type, id })); toast('Lien copié'); }
     catch (e) { toast(String(e)); }
@@ -440,6 +480,36 @@
           ${byline(it)}${acts}${overview(it)}</div></header>
       ${body}</div>`;
   }
+  // Fiche d'une saison : ses épisodes, « Lire » sur l'épisode à voir, vu / non vu pour toute la saison.
+  VIDEO_VIEWS.season = async (id) => {
+    const [sid, n] = String(id).split('::');
+    const it = await get(`shows/${idOf(sid)}`);
+    const seasons = sortedSeasons(it), s = seasons.find((x) => String(x.number) === n) || seasons[0];
+    if (!s) return { html: emptyState('Saison introuvable') };
+    const eps = s.episodes || [], w = eps.filter(seen).length, next = nextEpisode([s]);
+    const head = { ...it, title: seasonName(s.number), overview: s.overview || '', poster: s.poster || it.poster, state: { watched: eps.length > 0 && w === eps.length }, media: null, credits: null, genres: [] };
+    const sub = [plural(eps.length, 'épisode'), w ? `${w} vu${w > 1 ? 's' : ''}` : '', s.year || ''].filter(Boolean).map(String);
+    const mark = eps.length && canMark(eps[0]) ? `<div class="actions"><button class="btn-pill" data-act="v-season-seen" data-n="${int(s.number)}" data-w="${w === eps.length ? 0 : 1}">${w === eps.length ? 'Marquer la saison comme non vue' : 'Marquer la saison comme vue'}</button><button class="btn-pill" data-act="v-open-show" data-id="${rid(it)}">${esc(it.title)}</button></div>` : '';
+    return {
+      html: detail(head, it.title, sub, `${actions(next, next ? [epCode(next), next.title].filter(Boolean).join(' · ') : '')}${mark}`, `<div class="shelf-head v-season-head"><h2>Épisodes</h2></div><div class="v-eps">${episodesHtml(s)}</div>`),
+      after: (root) => { const d = root.querySelector('.v-detail'); d.__seasons = [s]; d.__show = it; d.__play = next; tint(it, root); fitSummary(root); },
+    };
+  };
+  // Fiche d'un épisode : résumé, détails du fichier, lecture, vu / non vu, épisode précédent et suivant.
+  VIDEO_VIEWS.episode = async (id) => {
+    const [sid, eid] = String(id).split('::');
+    const it = await get(`shows/${idOf(sid)}`);
+    const all = sortedSeasons(it).flatMap((s) => s.episodes || []), i = all.findIndex((e) => String(rid(e)) === eid), ep = all[i];
+    if (!ep) return { html: emptyState('Épisode introuvable') };
+    const head = { ...ep, type: 'episode', title: ep.title || `Épisode ${ep.episode ?? ''}`, poster: it.poster, backdrop: ep.still || ep.backdrop || it.backdrop, credits: ep.credits || null, genres: [] };
+    const sub = [epCode(ep), dateFr(ep.airDate), runtime(ep), ratingText(ep)].filter(Boolean);
+    const nav = (e, label) => (e ? `<button class="btn-pill" data-act="v-open-episode" data-id="${rid(it)}::${rid(e)}" title="${esc([epCode(e), e.title].filter(Boolean).join(' · '))}">${label}</button>` : '');
+    const mark = `<div class="actions">${canMark(ep) ? `<button class="btn-pill" data-act="v-ep-seen" data-id="${rid(ep)}" data-w="${seen(ep) ? 0 : 1}">${seen(ep) ? 'Marquer comme non vu' : 'Marquer comme vu'}</button>` : ''}${nav(all[i - 1], 'Épisode précédent')}${nav(all[i + 1], 'Épisode suivant')}<button class="btn-pill" data-act="v-open-season" data-id="${rid(it)}::${int(ep.season)}">${esc(seasonName(int(ep.season)))}</button></div>`;
+    return {
+      html: detail(head, `${it.title} · ${seasonName(int(ep.season))}`, sub, `${actions(ep)}${mark}`, details(ep)),
+      after: (root) => { const d = root.querySelector('.v-detail'); d.__show = it; d.__play = ep; tint(it, root); fitSummary(root); },
+    };
+  };
   Object.assign(VIEWS, VIDEO_VIEWS);
 
   /* ───────────────────────── Accueil et recherche : vidéo et musique ensemble ───────────────────────── */
@@ -513,6 +583,28 @@
       const cur = seasonOf(box.dataset.show, root.__seasons || []);
       openMenu(r.left, r.bottom + 6, (root.__seasons || []).map((s) => ({ label: seasonName(s.number), badge: plural(s.episodes?.length ?? int(s.episodeCount), 'épisode'), on: s === cur, run: () => setSeason(box, s.number) })));
     },
+    'v-season-more': (el) => {
+      const root = el.closest('.v-detail'), r = el.getBoundingClientRect(), show = showOf(el);
+      const s = (root?.__seasons || []).find((x) => x.number === +el.dataset.n);
+      if (!s) return;
+      const eps = s.episodes || [], all = eps.length > 0 && eps.every(seen);
+      openMenu(r.left, r.bottom + 6, [
+        eps.length && canMark(eps[0]) && { label: all ? 'Marquer la saison comme non vue' : 'Marquer la saison comme vue', run: () => setSeasonSeen(s, !all) },
+        show && { label: 'Fiche de la saison', run: () => go('season', `${rid(show)}::${int(s.number)}`) },
+      ].filter(Boolean));
+    },
+    'v-season-seen': (el) => { const s = (el.closest('.v-detail')?.__seasons || []).find((x) => x.number === +el.dataset.n); if (s) setSeasonSeen(s, el.dataset.w === '1'); },
+    'v-ep-seen': (el) => setSeen('episode', idOf(el.dataset.id), el.dataset.w === '1'),
+    'v-open-show': (el) => go('show', idOf(el.dataset.id)),
+    'v-open-season': (el) => go('season', el.dataset.id),
+    'v-open-episode': (el) => go('episode', el.dataset.id),
+    'v-unwatched': (el) => { const k = `onde.video.unwatched.${el.dataset.k}`; if (localStorage.getItem(k) === '1') localStorage.removeItem(k); else localStorage.setItem(k, '1'); H.stack[H.i].scroll = 0; render(); },
+    'v-genre': async (el) => {
+      const key = el.dataset.k, r = el.getBoundingClientRect(), cur = filterOf(key).genre;
+      if (!GENRES.has(key)) { try { GENRES.set(key, await get('genres', { kind: key })); } catch { GENRES.set(key, []); } }
+      const set = (g) => { if (g) localStorage.setItem(`onde.video.genre.${key}`, g); else localStorage.removeItem(`onde.video.genre.${key}`); H.stack[H.i].scroll = 0; render(); };
+      openMenu(r.left, r.bottom + 6, [{ label: 'Tous les genres', on: !cur, run: () => set('') }, '-', ...(GENRES.get(key) || []).map((g) => ({ label: g, on: g === cur, run: () => set(g) }))]);
+    },
     'v-summary': (el) => { const open = el.previousElementSibling.classList.toggle('open'); el.textContent = open ? 'Moins' : 'Plus'; },
     'v-more': (el) => {
       const r = el.getBoundingClientRect(), type = el.dataset.type, id = idOf(el.dataset.id), was = el.dataset.seen === '1';
@@ -534,7 +626,7 @@
     'v-web': (el) => { if (/^https:\/\//.test(el.dataset.url || '')) openWeb(el.dataset.url); },
     'v-play': (el) => {
       const id = idOf(el.dataset.id), p = PICK.get(String(id)) || {};
-      play({ type: el.dataset.type, id, startMs: el.dataset.start != null ? +el.dataset.start : null, audio: p.audio?.pick ?? null, sub: p.sub?.pick ?? null });
+      play({ type: el.dataset.type, id, startMs: el.dataset.start != null ? +el.dataset.start : null, audio: p.audio?.pick ?? null, sub: p.sub?.pick ?? null, show: showOf(el)?.title || '' });
     },
   });
 
@@ -551,6 +643,7 @@
   let starting = false, dragging = false, lastSmtc = 0;
 
   I.vDown = stroke('<path d="M6 9.5l6 6 6-6"/>');
+  I.vFloat = stroke('<rect x="3" y="5" width="18" height="14" rx="2.5"/><rect x="12" y="11.5" width="6.5" height="5" rx="1.2"/>');
   I.vShrink = stroke('<path d="M4 14h6v6M20 10h-6V4M14 10l6.5-6.5M10 14l-6.5 6.5"/>');
   // Windows : mpv dessine dans la fenêtre de Larsen, sous la page. Deux présentations : l'écran de
   // lecture (page transparente, contrôles qui s'effacent) et l'incrustation (page opaque, percée
@@ -582,6 +675,7 @@
     ui.id = 'vStage';
     ui.innerHTML = `<div class="vs-top" data-tauri-drag-region>
         <button class="ctl" data-act="v-pip" ${tip(`Réduire en incrustation (Échap)`)}>${I.vDown}</button>
+        <button class="ctl v-float-btn" data-act="v-float" ${tip(`Image dans l’image : petite fenêtre au premier plan`)}>${I.vFloat}</button>
         <div class="vs-meta" data-tauri-drag-region><div class="vs-title v-t" data-tauri-drag-region></div><div class="vs-sub v-s" data-tauri-drag-region></div></div>
         <div class="winctl"><button data-act="win-min" aria-label="Réduire">${I.min}</button><button data-act="win-max" aria-label="Agrandir">${I.max}</button><button class="close" data-act="win-close" aria-label="Fermer">${I.close}</button></div>
       </div>
@@ -712,6 +806,16 @@
       else wake();
     }, 2800);
   }
+  // Image dans l'image : la fenêtre de Larsen devient une petite fenêtre vidéo, toujours au premier plan.
+  let FLOAT = false;
+  async function float(on = !FLOAT) {
+    if (!EMBED || FLOAT === on || (on && !SES)) return;
+    FLOAT = on;
+    if (on) { setMode('full'); await fullscreen(false); }
+    root.classList.toggle('v-float', on);
+    try { await invoke('desktop_mini', on ? { on: true, size: [480, 270] } : { on: false }); } catch (e) { toast(String(e)); }
+    frame();
+  }
   async function fullscreen(on = !FS) {
     if (FS === on) return;
     FS = on;
@@ -763,7 +867,7 @@
     if (bar) bar.hidden = true;
     ui.classList.remove('wait');
     document.body.classList.remove('video-on');
-    if (EMBED) { root.classList.remove('v-full', 'v-pip'); clearTimeout(idleT); frameKey = ''; fullscreen(false); }
+    if (EMBED) { float(false); root.classList.remove('v-full', 'v-pip'); clearTimeout(idleT); frameKey = ''; fullscreen(false); }
     closeMenu();
     restoreMusic();
   }
@@ -838,9 +942,15 @@
     paint();
   }
 
-  async function play({ type, id, startMs = null, audio: wantAudio = null, sub: wantSub = null }) {
+  async function play({ type, id, startMs = null, audio: wantAudio = null, sub: wantSub = null, show = '' }) {
     if (starting) return;
     starting = true;
+    // Série déjà regardée : ses langues retenues, sauf choix fait sur la fiche.
+    if (type === 'episode' && show && !wantAudio && !wantSub) {
+      const l = seriesLang(show);
+      if (l.audio) wantAudio = { lang: l.audio };
+      if (l.sub) wantSub = l.sub === 'off' ? { off: true } : { lang: l.sub };
+    }
     try {
       const info = await invoke('video_play', { args: { type, id, startMs, audio: wantAudio, sub: wantSub } });
       if (info.fallback) toast(`Lecture depuis une autre copie${info.item?.src?.name ? ` : ${info.item.src.name}` : ''}`);
@@ -905,13 +1015,24 @@
     title = title.replace(/\(\s*\)|\[\s*\]/g, ' ').replace(/^[\s·\-–—:,/|]+|[\s·\-–—:,/|]+$/g, '').replace(/\s{2,}/g, ' ').replace(/^\((.*)\)$/, '$1').replace(/^\[(.*)\]$/, '$1').trim();
     return [lang, title, t.forced || /forc[eé]/i.test(t.title || '') && t.kind === 'subtitle' ? 'forcés' : '', tech].filter(Boolean).join(' · ') || `Piste ${int(t.id)}`;
   }
+  // Langues retenues par série : le dernier choix d'audio et de sous-titres fait pendant un
+  // épisode sert aux épisodes suivants de la même série (les réglages gardent les langues par défaut).
+  const langKey = (title) => `onde.video.lang.${fold(title)}`;
+  const seriesLang = (title) => { try { return JSON.parse(localStorage.getItem(langKey(title)) || 'null') || {}; } catch { return {}; } };
+  function keepLang(kind, t) {
+    const title = SES?.info?.type === 'episode' && SES.info.item?.show?.title;
+    if (!title) return;
+    const cur = seriesLang(title), lang = t ? String(t.lang || t.language || '') : 'off';
+    if (kind === 'audio') { if (!lang) return; cur.audio = lang; } else cur.sub = lang;
+    localStorage.setItem(langKey(title), JSON.stringify(cur));
+  }
   function menuEntries(kind) {
     const st = SES.state;
     if (kind === 'chapters') return SES.chapters.map((c, i) => ({ label: c.title || `Chapitre ${i + 1}`, badge: fmt(c.startMs), on: i === st.chapter, run: () => ctl('chapter', i) }));
     const audioMenu = kind === 'audio';
-    const list = SES.tracks.filter((t) => t.kind === kind).map((t) => ({ label: trackLabel(t), on: t.id === (audioMenu ? st.aid : st.sid), run: () => ctl(kind, t.id) }));
+    const list = SES.tracks.filter((t) => t.kind === kind).map((t) => ({ label: trackLabel(t), on: t.id === (audioMenu ? st.aid : st.sid), run: () => { keepLang(kind, t); ctl(kind, t.id); } }));
     if (audioMenu) return list.length ? list : [{ label: 'Aucune piste audio', disabled: true, run: () => {} }];
-    return [{ label: 'Aucun', on: st.sid == null, run: () => ctl('subtitle', null) }, ...list];
+    return [{ label: 'Aucun', on: st.sid == null, run: () => { keepLang('subtitle', null); ctl('subtitle', null); } }, ...list];
   }
 
   bindSlider(q('.vseek'), {
@@ -980,7 +1101,7 @@
 
   Object.assign(ACTIONS, {
     'v-ctl': (el) => { if (SES) ctl(el.dataset.cmd, el.dataset.value != null ? +el.dataset.value : undefined); },
-    'v-next': () => { const n = SES?.info?.next; if (n) play({ type: 'episode', id: rid(n), startMs: 0 }); },
+    'v-next': () => { const n = SES?.info?.next; if (n) play({ type: 'episode', id: rid(n), startMs: 0, show: SES.info.item?.show?.title || '' }); },
     'v-menu': (el) => {
       if (!SES) return;
       const kind = el.dataset.m, r = el.getBoundingClientRect();
@@ -992,7 +1113,8 @@
     },
     'v-remain': () => { REMAIN = !REMAIN; localStorage.setItem('video.remain', REMAIN ? '1' : '0'); paint(); },
     'v-fs': () => { if (!SES) return; if (EMBED) fullscreen(); else ctl('fullscreen'); },
-    'v-pip': () => { if (SES) setMode('pip'); },
+    'v-pip': () => { if (SES) { float(false); setMode('pip'); } },
+    'v-float': () => float(),
     'v-grow': () => { if (SES) setMode('full'); },
   });
 

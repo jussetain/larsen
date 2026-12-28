@@ -271,3 +271,12 @@ html.v-pip body:not(.mini) .player { display: none; }
 .v-dedup-list li { display: grid; gap: 2px; font-size: 13px; }
 .v-dedup-list li span { color: var(--text); }
 .v-dedup-list li em { font-style: normal; color: var(--muted); }
+
+/* Filtres de la grille (genre, non vus) : le filtre actif prend la couleur d'accent. */
+.v-filter.on { color: var(--accent); border-color: var(--accent); }
+
+/* Image dans l'image : petite fenêtre vidéo au premier plan. Ne restent que le titre, le retour
+   à la fenêtre normale, la lecture et l'avance ; le reste revient avec la fenêtre. */
+html.v-float .winctl, html.v-float .vs-side, html.v-float .vs-top [data-act="v-pip"], html.v-float .vs-sub { display: none; }
+html.v-float .vs-row { justify-content: center; }
+html.v-float .v-float-btn { color: var(--accent); }

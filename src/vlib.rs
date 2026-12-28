@@ -488,6 +488,49 @@ pub fn page(items: &[Value], offset: usize, limit: usize) -> Value {
     json!({ "total": items.len(), "items": slice })
 }
 
+/// Filtres de la grille : un genre (comparé sans accents ni casse), et « non vus » (film pas vu ;
+/// série avec au moins un épisode à voir).
+pub fn keeps(it: &Value, genre: &str, unwatched: bool) -> bool {
+    let g = norm(genre);
+    let genre_ok = g.is_empty() || it["genres"].as_array().is_some_and(|a| a.iter().any(|x| norm(x.as_str().unwrap_or("")) == g));
+    let todo = match it["unwatchedCount"].as_i64() {
+        Some(n) => n > 0,
+        None => it["state"]["watched"].as_bool() != Some(true),
+    };
+    genre_ok && (!unwatched || todo)
+}
+
+/// Titres d'une liste qui ressemblent à `it` : le plus de genres en commun d'abord, puis l'année
+/// la plus proche. Sans genre commun, rien.
+pub fn similar(items: &[Value], it: &Value, limit: usize) -> Vec<Value> {
+    let genres_of = |x: &Value| -> Vec<String> { x["genres"].as_array().into_iter().flatten().filter_map(Value::as_str).map(norm).collect() };
+    let (mine, year) = (genres_of(it), it["year"].as_i64().unwrap_or(0));
+    let mut hits: Vec<(usize, i64, usize, &Value)> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, x)| x["ref"] != it["ref"])
+        .filter_map(|(i, x)| {
+            let shared = genres_of(x).iter().filter(|g| mine.contains(g)).count();
+            let gap = match (year, x["year"].as_i64().unwrap_or(0)) {
+                (a, b) if a > 0 && b > 0 => (a - b).abs(),
+                _ => 1000,
+            };
+            (shared > 0).then_some((shared, gap, i, x))
+        })
+        .collect();
+    hits.sort_by_key(|(shared, gap, i, _)| (std::cmp::Reverse(*shared), *gap, *i));
+    hits.into_iter().take(limit).map(|(_, _, _, x)| x.clone()).collect()
+}
+
+/// Genres d'une liste, sans doublon, par ordre alphabétique.
+pub fn genres(items: &[Value]) -> Vec<String> {
+    let mut seen: std::collections::BTreeMap<String, String> = Default::default();
+    for g in items.iter().flat_map(|it| it["genres"].as_array().into_iter().flatten()).filter_map(Value::as_str) {
+        seen.entry(norm(g)).or_insert_with(|| g.to_string());
+    }
+    seen.into_values().collect()
+}
+
 /// Recherche dans un catalogue déjà chargé, selon la règle commune (matching.rs) : chaque mot
 /// saisi doit répondre dans le titre ou le titre d'origine (faute de frappe tolérée), les
 /// meilleurs d'abord.
@@ -696,6 +739,22 @@ mod tests {
         let out = pick(vec![far, near, home]);
         assert_eq!(out["src"]["id"].as_str(), Some("g~maison"));
         assert_eq!((out["state"]["positionMs"].as_i64(), out["alts"].as_array().map(Vec::len)), (Some(900_000), Some(3)));
+    }
+
+    #[test]
+    fn filters_by_genre_and_unwatched() {
+        let a = json!({ "genres": ["Drame", "Policier"], "state": { "watched": true } });
+        let b = json!({ "genres": ["Comédie"], "state": { "watched": false } });
+        let show = json!({ "genres": ["Drame"], "unwatchedCount": 3, "state": { "watched": false } });
+        let done = json!({ "genres": ["Drame"], "unwatchedCount": 0, "state": { "watched": true } });
+        assert!(keeps(&a, "drame", false) && !keeps(&b, "Drame", false) && keeps(&b, "comedie", false));
+        assert!(!keeps(&a, "", true) && keeps(&b, "", true) && keeps(&show, "Drame", true) && !keeps(&done, "", true));
+        assert_eq!(genres(&[a, b, show]), ["Comédie", "Drame", "Policier"]);
+        // Titres similaires : genres en commun d'abord, puis année la plus proche ; jamais le titre lui-même.
+        let mk = |r: &str, g: &[&str], y: i64| json!({ "ref": r, "genres": g, "year": y });
+        let list = [mk("a", &["Drame", "Policier"], 2000), mk("b", &["Drame"], 2001), mk("c", &["Drame", "Policier"], 1980), mk("d", &["Comédie"], 2000), mk("e", &["drame"], 1999)];
+        let refs: Vec<String> = similar(&list, &list[0], 3).iter().map(|x| x["ref"].as_str().unwrap().to_string()).collect();
+        assert_eq!(refs, ["c", "b", "e"]);
     }
 
     #[test]

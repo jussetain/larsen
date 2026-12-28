@@ -306,7 +306,9 @@ mod win_icon {
 
 /// Bascule la fenêtre principale en mini-lecteur (petite, toujours au premier plan) et inversement.
 #[tauri::command]
-pub fn desktop_mini(on: bool, window: WebviewWindow, d: State<Desktop>) -> Result<(), String> {
+pub fn desktop_mini(on: bool, size: Option<(f64, f64)>, window: WebviewWindow, d: State<Desktop>) -> Result<(), String> {
+    // Taille demandée (image dans l'image de la vidéo), bornée ; sinon celle du mini-lecteur.
+    let (w, h) = size.map(|(w, h)| (w.clamp(320.0, 960.0), h.clamp(100.0, 540.0))).unwrap_or(MINI_SIZE);
     let e = |e: tauri::Error| e.to_string();
     let mut saved = d.mini.lock().unwrap();
     if on {
@@ -322,7 +324,7 @@ pub fn desktop_mini(on: bool, window: WebviewWindow, d: State<Desktop>) -> Resul
         }
         let _ = window.set_fullscreen(false);
         window.set_min_size(Some(LogicalSize::new(320.0, 100.0))).map_err(e)?;
-        window.set_size(LogicalSize::new(MINI_SIZE.0, MINI_SIZE.1)).map_err(e)?;
+        window.set_size(LogicalSize::new(w, h)).map_err(e)?;
         window.set_always_on_top(true).map_err(e)?;
     } else {
         window.set_always_on_top(false).map_err(e)?;

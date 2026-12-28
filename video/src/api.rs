@@ -387,7 +387,7 @@ pub fn allowed_get(endpoint: &str) -> bool {
 
 /// Paramètres de requête que la page peut donner.
 pub fn allowed_param(key: &str) -> bool {
-    matches!(key, "sort" | "limit" | "offset" | "kind" | "q")
+    matches!(key, "sort" | "limit" | "offset" | "kind" | "q" | "genre" | "unwatched")
 }
 
 /// Rend absolues les URL d'images (`poster`, `backdrop`, `still`) d'une réponse, à tout niveau.
