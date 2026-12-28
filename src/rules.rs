@@ -65,6 +65,12 @@ fn kind_rank(kind: &str) -> u8 {
     }
 }
 
+/// Copie d'une source Subsonic : elle compte comme « à soi » ; locale si son adresse est privée,
+/// manuelle sinon.
+pub fn subsonic_copy(private_address: bool, latency_ms: u64) -> Copy<'static> {
+    Copy { owned: true, kind: if private_address { "local" } else { "manual" }, latency_ms }
+}
+
 /// Rang d'une copie seule (plus petit = préférée), sans la latence.
 pub fn copy_rank(c: &Copy) -> usize {
     usize::from(!c.owned) * 4 + kind_rank(c.kind) as usize
@@ -140,6 +146,14 @@ mod tests {
         // Lu ou vu ailleurs entre-temps : on ne touche à rien, même pour une simple position.
         assert_eq!(replay(local, false, Some("2026-12-28T21:00:00Z")), Replay::Skip);
         assert_eq!(replay(local, true, Some("2026-12-28T21:00:00Z")), Replay::Skip);
+    }
+
+    #[test]
+    fn subsonic_compte_comme_a_soi() {
+        use super::{copy_order, subsonic_copy, Copy};
+        let ami_local = Copy { owned: false, kind: "local", latency_ms: 1 };
+        // À soi avant tout serveur d'ami ; adresse privée avant adresse publique.
+        assert_eq!(copy_order(&[ami_local, subsonic_copy(false, 80), subsonic_copy(true, 90)]), vec![2, 1, 0]);
     }
 
     #[test]

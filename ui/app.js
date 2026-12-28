@@ -575,7 +575,13 @@ function pickSource(t) {
   const ok = t._alts.filter(playable);
   const list = ok.length ? ok : t._alts;
   // Règle commune (rules.rs, copy_order) : serveur à soi, puis local, manuel, distant, relais, puis latence.
-  const rank = (x) => { const c = S.servers[x._srv] || {}; return (!isFar(x) || c.owned ? 0 : 1e8) + (CONN_RANK[c.kind] ?? 2) * 1e6 + (c.latency_ms || 9e5); };
+  // Une source Subsonic compte comme « à soi » : locale si son adresse est privée, manuelle sinon.
+  // Une copie déjà téléchargée sert pour toutes : elle passe devant.
+  const rank = (x) => {
+    const c = S.servers[x._srv] || {}, sub = isSub(x);
+    const kind = sub ? (c.local ? 'local' : 'manual') : c.kind;
+    return (window.OndeOffline?.hasOwn(x) ? -1e9 : 0) + (!isFar(x) || c.owned || sub ? 0 : 1e8) + (CONN_RANK[kind] ?? 2) * 1e6 + (c.latency_ms || 9e5);
+  };
   return [...list].sort((a, b) => rank(a) - rank(b))[0];
 }
 // Titre mis en file : la copie choisie, avec ses copies de rechange (`_alts`).
@@ -766,12 +772,29 @@ audio.addEventListener('ended', () => {
   if (P.repeat === 'one') { audio.currentTime = 0; audio.play(); return; }
   next();
 });
+// Dernière position connue du titre en cours (une erreur de lecture peut remettre le lecteur à zéro).
+audio.addEventListener('timeupdate', () => { if (P.cur && audio.currentTime > 0) P.pos = { t: P.cur, s: audio.currentTime }; });
 audio.addEventListener('error', () => {
   // Le moteur a déjà tenté le transcodage avant de signaler l'erreur.
   const t = P.cur;
   if (!t || !P.wantPlay) return;
   // Le titre existe ailleurs : on bascule sur une autre copie plutôt que de le sauter.
-  const other = () => { const to = P.cur === t && swapCopy(t); if (to) { toast(`« ${t.title} » lu depuis « ${srvName(srvOf(to))} »`); load(true); } return !!to; };
+  // Elle reprend à la même position.
+  const at = P.pos?.t === t ? P.pos.s : 0;
+  const other = () => {
+    const to = P.cur === t && swapCopy(t);
+    if (to) {
+      toast(`« ${t.title} » lu depuis « ${srvName(srvOf(to))} »`);
+      load(true);
+      if (at > 3) {
+        let done = false;
+        const seek = () => { if (done || P.cur !== to) return; done = true; try { audio.currentTime = at; } catch {} };
+        audio.addEventListener('loadedmetadata', seek, { once: true });
+        audio.addEventListener('playing', seek, { once: true });
+      }
+    }
+    return !!to;
+  };
   if (isFar(t)) {
     // Titre d'un ami ou d'une source Subsonic : son serveur répond-il encore ? Sinon on saute ses titres (sans compter d'erreur).
     (isSub(t) ? OndeSub.ping(t._srv) : getOn(t._srv, '/identity')).then(() => {
@@ -1192,13 +1215,16 @@ async function connectTo(id) {
     // Session ouverte sur une source Subsonic : on relance l'app sur Plex, proprement.
     if (isSubSrv(S.home)) return location.reload();
     startApp();
-  } catch (e) { showAuth('start', String(e)); }
+  } catch (e) { if (await offlineStart()) return; showAuth('start', String(e)); }
 }
+// Serveur injoignable et des téléchargements sur cet ordinateur : la liste « Hors ligne » (offline.js).
+const offlineStart = () => (window.OndeOffline ? OndeOffline.start().catch(() => false) : Promise.resolve(false));
 async function logout() {
   pauseForAuth();
   OndeEngine.stop();
   P.queue = []; P.original = []; P.i = -1;
   await invoke('logout');
+  await window.OndeOffline?.askPurge((e) => !/^(ss|greg):/.test(e.server), 'votre compte Plex');
   S.server = null; S.section = null; S.hasAccount = false;
   // D'autres sources restent : l'app redémarre dessus ; sinon, écran d'accueil.
   const s = await invoke('get_session').catch(() => null);
@@ -1224,6 +1250,7 @@ async function startApp() {
       S.sections = secs.filter((s) => s.type === 'artist');
     }
   } catch (e) {
+    if (await offlineStart()) return;
     if (isSubSrv(S.home)) return OndeSources.offline(e);
     return showAuth('start', `Serveur injoignable : ${e}`);
   }
@@ -1262,6 +1289,7 @@ async function boot() {
       await api('/identity');
       return startApp();
     } catch {
+      if (navigator.onLine === false && await offlineStart()) return;
       // L'adresse a peut-être changé : on redécouvre le serveur via plex.tv.
       if (s.has_account && s.server.machine_id) return connectTo(s.server.machine_id);
       if (subHome) { toast('Le serveur Plex ne répond pas'); return OndeSub.startOn(subHome); }

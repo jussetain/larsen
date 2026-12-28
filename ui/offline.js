@@ -33,11 +33,13 @@
     paint();
   }
   const refresh = () => invoke('offline_status').then(adopt).catch(() => {});
-  const has = (t) => !!partKey(t) && KEYS.has(idOf(t));
+  const hasOwn = (t) => !!partKey(t) && KEYS.has(idOf(t));
+  // Titre présent sur plusieurs serveurs : une copie téléchargée sert pour toutes.
+  const has = (t) => hasOwn(t) || !!t?._alts?.some(hasOwn);
   const hasVideo = (ref) => VIDEOS.has(String(ref));
 
   async function add(tracks, group = '') {
-    const items = (tracks || []).filter((t) => partKey(t) && !has(t)).map((t) => wantOf(t, group));
+    const items = (tracks || []).map((t) => (t?._alts?.length ? pickSource(t) : t)).filter((t) => partKey(t) && !has(t)).map((t) => wantOf(t, group));
     if (!items.length) return toast(tracks?.length ? 'Déjà disponible hors ligne' : 'Rien à télécharger ici');
     try { const n = await invoke('offline_add', { items }); toast(n ? `${n} titre${n > 1 ? 's' : ''} en cours de téléchargement` : 'Déjà dans la file de téléchargement'); }
     catch (e) { toast(String(e)); }
@@ -51,6 +53,33 @@
     refresh();
   }
   const remove = (args) => invoke('offline_remove', args).then(adopt).catch((e) => toast(String(e)));
+  // Source retirée ou compte déconnecté : on demande s'il faut aussi supprimer ses téléchargements.
+  async function askPurge(match, label) {
+    await refresh();
+    const servers = [...new Set(ST.items.filter(match).map((e) => e.server))];
+    const n = ST.items.filter(match).length;
+    if (!n) return;
+    const ok = await window.OndePlaylists?.dialog({ title: 'Supprimer aussi les téléchargements ?', ok: 'Supprimer', danger: true,
+      text: `${n} fichier${n > 1 ? 's' : ''} téléchargé${n > 1 ? 's' : ''} depuis ${label} ${n > 1 ? 'sont' : 'est'} encore sur cet ordinateur. « Annuler » ${n > 1 ? 'les' : 'le'} garde.` });
+    if (ok) await remove({ servers });
+  }
+  // Serveur injoignable : si des téléchargements existent, l'app s'ouvre sur leur liste.
+  async function start() {
+    adopt(await invoke('offline_status'));
+    if (!ST.items.length) return false;
+    S.home = S.server?.machine_id || S.home || ''; S.browse = S.home; S.view = null; S.sections = S.sections || [];
+    auth.classList.add('hidden');
+    $('#serverName').textContent = 'Hors ligne';
+    H.stack = []; H.i = -1;
+    go('offline');
+    return true;
+  }
+  VIEWS.offline = async () => ({
+    html: `<div class="page"><div class="page-head"><h1 class="page-title">Hors ligne<span class="count">${ST.items.length}</span></h1></div>
+      <div class="set-row"><div class="set-lbl"><div class="set-t">Serveur injoignable</div><p>Vos téléchargements restent lisibles. Les écoutes et les positions seront envoyées au retour du réseau.</p></div>
+        <div class="set-ctl"><button class="btn-pill set-btn sm" data-off="retry">${I.refresh || ''}Réessayer</button></div></div>
+      <div data-off="box">${boxHtml()}</div></div>`,
+  });
 
   // Préchargement : les trois prochains titres de la file, en fichier d'origine.
   let lastPre = '';
@@ -99,7 +128,8 @@
     const caps = [...new Set([...CAPS, capGb])].sort((a, b) => a - b);
     return `<div class="set-row"><div class="set-lbl"><div class="set-t">Espace utilisé</div><p>${esc(size(ST.used))} sur ${esc(size(ST.cap))}${ST.preload ? ` · préchargement : ${esc(size(ST.preload))}` : ''}</p></div>
         <div class="set-ctl"><select class="sel" data-off="cap" aria-label="Plafond du hors ligne">${caps.map((g) => `<option value="${g}"${g === capGb ? ' selected' : ''}>${g} Go</option>`).join('')}</select></div></div>
-      ${curTxt ? `<div class="set-row"><div class="set-lbl"><div class="set-t">Téléchargements</div><p>${esc(curTxt)}</p></div><div class="set-ctl"></div></div>` : ''}
+      ${ST.paused ? `<div class="set-row"><div class="set-lbl"><div class="set-t">Téléchargements en pause</div><p>${esc(ST.paused)}</p></div><div class="set-ctl"><button class="btn-pill set-btn sm" data-off="resume">${I.play}Reprendre</button></div></div>` : ''}
+      ${curTxt && !ST.paused ? `<div class="set-row"><div class="set-lbl"><div class="set-t">Téléchargements</div><p>${esc(curTxt)}</p></div><div class="set-ctl"></div></div>` : ''}
       <div class="off-list">${ST.items.length ? [...ST.items].sort((a, b) => b.added - a.added).map(itemRow).join('') : '<p class="set-faint">Rien n’est téléchargé. « Télécharger » se trouve dans le menu d’un titre, d’un album, d’une playlist, d’un film, d’un épisode ou d’une saison.</p>'}</div>
       ${ST.items.length ? `<div class="set-row"><div class="set-lbl"><div class="set-t">Tout supprimer</div><p>Efface tous les fichiers téléchargés de cet ordinateur. Rien n’est supprimé sur les serveurs.</p></div><div class="set-ctl"><button class="btn-pill set-btn sm" data-off="clear">${I.trash || ''}Tout supprimer</button></div></div>` : ''}`;
   }
@@ -118,7 +148,9 @@
     const b = e.target.closest('[data-off]');
     if (!b || b.dataset.off === 'box' || b.dataset.off === 'cap') return;
     const name = b.closest('.off-item')?.dataset.name, it = ST.items.find((x) => x.name === name);
-    if (b.dataset.off === 'del' && name) remove({ names: [name] });
+    if (b.dataset.off === 'retry') location.reload();
+    else if (b.dataset.off === 'resume') invoke('offline_resume').then(adopt).catch((x) => toast(String(x)));
+    else if (b.dataset.off === 'del' && name) remove({ names: [name] });
     else if (b.dataset.off === 'clear') {
       const dlg = window.OndePlaylists?.dialog;
       const go = () => remove({ all: true });
@@ -133,11 +165,12 @@
   });
 
   window.__TAURI__.event?.listen?.('onde://offline', ({ payload: p }) => {
+    if (p?.type === 'paused') toast(p.message || 'Téléchargements en pause');
     if (p?.type === 'error') toast(`Téléchargement de « ${p.title || ''} » impossible${p.error ? ` : ${p.error}` : ''}`);
     if (p?.type === 'progress') { if (ST.current?.name === p.name) { ST.current.got = p.got; ST.current.total = p.total; } else ST.current = { name: p.name, got: p.got, total: p.total }; return paint(); }
     refresh();
   });
   refresh();
 
-  window.OndeOffline = { has, add, addVideo, hasVideo, settingsSection, preloadNext, refresh };
+  window.OndeOffline = { has, hasOwn, start, askPurge, add, addVideo, hasVideo, settingsSection, preloadNext, refresh };
 })();

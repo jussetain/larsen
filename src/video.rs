@@ -705,7 +705,13 @@ pub async fn video_play(args: PlayArgs, handle: AppHandle, app: State<'_, App>, 
     let _gate = v.gate.lock().await;
     let first = args.id.as_str().map(str::to_string).or_else(|| args.id.as_i64().map(|n| n.to_string()));
     // Téléchargé pour le hors ligne : le fichier local, sans appel au réseau.
-    if let Some((path, e)) = first.as_deref().and_then(|r| handle.state::<crate::offline::Media>().video(r)) {
+    // Un film téléchargé depuis une copie sert pour toutes (règle des doublons).
+    let media = handle.state::<crate::offline::Media>();
+    let mut local = first.as_deref().and_then(|r| media.video(r));
+    if local.is_none() && args.kind == "movie" {
+        local = mix::other_copies(&v, first.as_deref().unwrap_or("")).await.iter().find_map(|r| media.video(r));
+    }
+    if let Some((path, e)) = local {
         return play_local(&args, &handle, &app, &v, path, e).await;
     }
     let err = match play_one(&args, &handle, &app, &v).await {

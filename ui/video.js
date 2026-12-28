@@ -1002,12 +1002,23 @@
     else if (p.type === 'chapters') { SES.chapters = p.chapters || []; paint(); }
     else if (p.type === 'loaded') { setTimeout(() => ui.classList.remove('wait'), 250); smtc(true); sync(); }
     else if (p.type === 'error') toast(p.message);
-    else if (p.type === 'ended') { if (p.reason === 'error') toast(`Lecture interrompue${p.error ? ` : ${p.error}` : ''}`); const info = SES?.info; end(); if (p.reason === 'eof') offerNext(info); }
+    else if (p.type === 'ended') {
+      const info = SES?.info, at = SES?.state?.positionMs || 0;
+      end();
+      if (p.reason === 'eof') offerNext(info);
+      else if (p.reason === 'error') {
+        // Règle commune : on relance au même endroit ; Rust bascule sur une autre copie si celle-ci ne repart pas.
+        const ref = info?.ref ?? info?.id, fresh = !lastRetry || lastRetry.ref !== ref || Date.now() - lastRetry.t > 120000;
+        if (ref != null && fresh && !info?.offline) { lastRetry = { ref, t: Date.now() }; toast('Lecture interrompue : reprise au même endroit'); play({ type: info.type, id: ref, startMs: at, show: info.item?.show?.title }); }
+        else toast(`Lecture interrompue${p.error ? ` : ${p.error}` : ''}`);
+      }
+    }
     else if (p.type === 'closed') end();
   }
   /* Épisode suivant automatique : à la fin d'un épisode, le suivant démarre après 10 s, avec
      « Annuler ». Après trois épisodes enchaînés sans aucune action, Larsen attend qu'on le demande. */
   const AUTO_MAX = 3, AUTO_S = 10;
+  let lastRetry = null;
   let autoN = 0, nextT = 0, nextUp = null;
   const autoNextOn = () => localStorage.getItem('onde.video.autonext') !== '0';
   const card = document.createElement('div');
