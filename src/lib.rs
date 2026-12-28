@@ -35,6 +35,7 @@ mod matching;
 #[allow(dead_code)] // règles communes : certaines sont encore appliquées par la page
 mod rules;
 mod secrets;
+mod sendlog;
 #[cfg(test)]
 mod fakeplex;
 mod system;
@@ -362,6 +363,7 @@ pub fn run() {
                 let _ = state.update(|_| {});
             }
             app.manage(state);
+            sendlog::init(&app.path().app_local_data_dir()?);
             app.manage(index::Index::default());
             app.manage(update::Pending::default());
             #[cfg(desktop)]
@@ -499,6 +501,8 @@ pub fn run() {
             video::video_set,
             #[cfg(desktop)]
             video::video_watched,
+            #[cfg(desktop)]
+            video::video_season_watched,
             #[cfg(desktop)]
             video::video_dedup_report,
             #[cfg(desktop)]

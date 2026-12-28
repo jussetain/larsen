@@ -367,10 +367,13 @@
     catch (e) { toast(String(e)); }
   }
   // Une saison entière : chaque épisode dont l'état diffère, l'un après l'autre.
-  async function setSeasonSeen(season, watched) {
+  async function setSeasonSeen(season, watched, show) {
     const todo = (season?.episodes || []).filter((e) => seen(e) !== watched);
     try {
-      for (const e of todo) await invoke('video_watched', { kind: 'episode', r: String(rid(e)), watched });
+      // gregoarr marque une saison entière en un appel ; pour une série Plex, épisode par épisode.
+      const greg = todo.filter((e) => !isPlex(rid(e))), one = show && !isPlex(rid(show)) && greg.length
+        ? await invoke('video_season_watched', { r: String(rid(show)), season: int(season.number), watched }) : false;
+      for (const e of one ? todo.filter((x) => isPlex(rid(x))) : todo) await invoke('video_watched', { kind: 'episode', r: String(rid(e)), watched });
       toast(`${seasonName(season.number)} : ${watched ? 'vue' : 'non vue'}`);
     } catch (e) { toast(String(e)); }
     homeHtml = ''; render();
@@ -593,12 +596,12 @@
       if (!s) return;
       const eps = s.episodes || [], all = eps.length > 0 && eps.every(seen);
       openMenu(r.left, r.bottom + 6, [
-        eps.length && canMark(eps[0]) && { label: all ? 'Marquer la saison comme non vue' : 'Marquer la saison comme vue', run: () => setSeasonSeen(s, !all) },
+        eps.length && canMark(eps[0]) && { label: all ? 'Marquer la saison comme non vue' : 'Marquer la saison comme vue', run: () => setSeasonSeen(s, !all, show) },
         show && { label: 'Fiche de la saison', run: () => go('season', `${rid(show)}::${int(s.number)}`) },
         window.OndeOffline && eps.some((e) => e.available) && { label: 'Télécharger la saison', run: () => OndeOffline.addVideo(eps.filter((e) => e.available).map((e) => epWant(show, e)), `season:${show ? rid(show) : ''}:${int(s.number)}`) },
       ].filter(Boolean));
     },
-    'v-season-seen': (el) => { const s = (el.closest('.v-detail')?.__seasons || []).find((x) => x.number === +el.dataset.n); if (s) setSeasonSeen(s, el.dataset.w === '1'); },
+    'v-season-seen': (el) => { const s = (el.closest('.v-detail')?.__seasons || []).find((x) => x.number === +el.dataset.n); if (s) setSeasonSeen(s, el.dataset.w === '1', showOf(el)); },
     'v-ep-seen': (el) => setSeen('episode', idOf(el.dataset.id), el.dataset.w === '1'),
     'v-open-show': (el) => go('show', idOf(el.dataset.id)),
     'v-open-season': (el) => go('season', el.dataset.id),

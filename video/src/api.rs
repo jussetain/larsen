@@ -541,6 +541,10 @@ impl Client {
         if !status.is_success() {
             return Err(ApiError::from_response(status.as_u16(), &body));
         }
+        // 204 (progress, state) : pas de corps.
+        if body.is_empty() {
+            return Ok(Value::Null);
+        }
         serde_json::from_slice(&body).map_err(|_| ApiError::Decode)
     }
 
@@ -567,6 +571,24 @@ impl Client {
     /// `watched` et / ou `positionMs`. Rend le nouvel état.
     pub async fn put_state(&self, list: &str, id: i64, body: &Value) -> Result<Value, ApiError> {
         self.send(self.http.put(self.url(&format!("{list}/{id}/state"))).json(body)).await
+    }
+
+    /// POST /progress : avancement d'une lecture faite sur ce serveur. `session` : le `sessionId`
+    /// rendu par /playback (une session = une lecture). Le serveur ignore une position sous
+    /// 60 s, et compte lui-même le titre vu (une lecture, une ligne d'historique) à 90 %.
+    pub async fn progress(&self, kind: &str, id: i64, session: &str, position_ms: u64, duration_ms: u64, state: &str) -> Result<(), ApiError> {
+        let body = json!({ "type": kind, "id": id, "sessionId": session, "positionMs": position_ms, "durationMs": duration_ms, "state": state, "client": "Larsen" });
+        self.send(self.http.post(self.url("progress")).json(&body)).await.map(|_| ())
+    }
+
+    /// PUT /state : vu ou non vu à la main, pour un film, un épisode, une série ou une saison
+    /// entière (`season` requis pour "season"). Aucune lecture n'est comptée.
+    pub async fn mark(&self, kind: &str, id: i64, season: Option<i64>, watched: bool) -> Result<(), ApiError> {
+        let mut body = json!({ "type": kind, "id": id, "watched": watched });
+        if let Some(n) = season {
+            body["season"] = json!(n);
+        }
+        self.send(self.http.put(self.url("state")).json(&body)).await.map(|_| ())
     }
 
     pub async fn playback(&self, kind: &str, id: i64) -> Result<Playback, ApiError> {
@@ -766,6 +788,79 @@ mod tests {
             String::from_utf8_lossy(&req).into_owned()
         });
         (format!("http://{addr}/gregoarr"), h)
+    }
+
+    /// Faux gregoarr strict : seules les routes du contrat (v0.63.5) répondent ; toute autre
+    /// route, ou un corps incomplet, est refusée comme le fait le vrai serveur.
+    async fn strict(requests: usize) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let h = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            for _ in 0..requests {
+                let (mut s, _) = l.accept().await.unwrap();
+                let mut req = Vec::new();
+                let mut buf = [0u8; 4096];
+                let text = loop {
+                    let n = s.read(&mut buf).await.unwrap();
+                    req.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&req).into_owned();
+                    if let Some((head, rest)) = text.split_once("\r\n\r\n") {
+                        let len = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap())).unwrap_or(0);
+                        if rest.len() >= len {
+                            break text;
+                        }
+                    }
+                    if n == 0 {
+                        break text;
+                    }
+                };
+                let line = text.lines().next().unwrap_or("").trim_end_matches(" HTTP/1.1").to_string();
+                let body: Value = serde_json::from_str(text.split_once("\r\n\r\n").map(|x| x.1).unwrap_or("")).unwrap_or(Value::Null);
+                let has = |k: &str| !body[k].is_null();
+                let item_state = line.strip_prefix("PUT /gregoarr/api/player/v1/").and_then(|p| p.strip_suffix("/state")).is_some_and(|p| {
+                    let mut it = p.split('/');
+                    matches!(it.next(), Some("movies" | "episodes")) && it.next().is_some_and(|n| n.parse::<i64>().is_ok()) && it.next().is_none()
+                });
+                let bad = "400 Bad Request";
+                let (status, out) = match line.as_str() {
+                    _ if !text.contains("authorization: Bearer mot-de-passe-appli") && !text.contains("Authorization: Bearer mot-de-passe-appli") => ("401 Unauthorized", r#"{"error":"Clé invalide","code":"unauthorized"}"#),
+                    "POST /gregoarr/api/player/v1/progress" if has("type") && has("id") && has("sessionId") && has("positionMs") && has("durationMs") && has("state") => ("204 No Content", ""),
+                    "PUT /gregoarr/api/player/v1/state" if has("type") && has("id") && body["watched"].is_boolean() && (body["type"] != "season" || has("season")) => ("204 No Content", ""),
+                    _ if item_state && (body["watched"].is_boolean() || body["positionMs"].is_u64()) => ("200 OK", r#"{"positionMs":0,"durationMs":1000,"watched":true,"plays":0,"updatedAt":"2026-12-28T22:00:00Z"}"#),
+                    "POST /gregoarr/api/player/v1/progress" | "PUT /gregoarr/api/player/v1/state" => (bad, r#"{"error":"Champ manquant","code":"bad_request"}"#),
+                    _ if item_state => (bad, r#"{"error":"Champ manquant","code":"bad_request"}"#),
+                    _ => ("404 Not Found", r#"{"error":"Route inconnue","code":"not_found"}"#),
+                };
+                seen.push(format!("{line} {body}"));
+                let resp = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}", out.len());
+                s.write_all(resp.as_bytes()).await.unwrap();
+                let _ = s.shutdown().await;
+            }
+            seen
+        });
+        (format!("http://{addr}/gregoarr"), h)
+    }
+
+    #[tokio::test]
+    async fn state_and_progress_follow_the_server_contract() {
+        let (base, h) = strict(6).await;
+        let c = Client::new(http(), &base, "mot-de-passe-appli").unwrap();
+        // Lecture sur ce serveur : /progress, avec la session de /playback. 204 sans corps.
+        c.progress("episode", 41, "seance-1", 600_000, 2_400_000, "playing").await.unwrap();
+        // Position recopiée d'ailleurs, ou vu : PUT movies|episodes/{id}/state, qui rend l'état.
+        let st = c.put_state("movies", 12, &json!({ "positionMs": 90_000 })).await.unwrap();
+        assert_eq!(st["updatedAt"], "2026-12-28T22:00:00Z");
+        c.put_state("episodes", 41, &json!({ "watched": true })).await.unwrap();
+        // Une saison entière : un seul appel.
+        c.mark("season", 7, Some(2), false).await.unwrap();
+        // Route inconnue et corps vide : refusés, avec le message du serveur.
+        assert_eq!(c.put_state("seasons", 7, &json!({ "watched": true })).await.unwrap_err().to_string(), "Route inconnue");
+        assert!(c.put_state("movies", 12, &json!({})).await.is_err());
+        let seen = h.await.unwrap();
+        assert!(seen[0].starts_with("POST /gregoarr/api/player/v1/progress ") && seen[0].contains(r#""sessionId":"seance-1""#) && seen[0].contains(r#""state":"playing""#), "{}", seen[0]);
+        assert!(seen[1].starts_with("PUT /gregoarr/api/player/v1/movies/12/state "));
+        assert!(seen[3].starts_with("PUT /gregoarr/api/player/v1/state ") && seen[3].contains(r#""season":2"#) && seen[3].contains(r#""type":"season""#), "{}", seen[3]);
     }
 
     #[tokio::test]

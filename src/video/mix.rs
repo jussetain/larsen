@@ -70,6 +70,8 @@ pub(super) struct GregLive {
     pub list: &'static str,
     pub id: i64,
     pub duration_ms: i64,
+    /// Session de lecture rendue par /playback : une session = une lecture comptée.
+    pub session: String,
     /// Épisode : (série, saison, numéro), pour retrouver le même épisode sur les serveurs Plex.
     pub episode: Option<(i64, i64, i64)>,
     last: Option<Instant>,
@@ -78,7 +80,7 @@ pub(super) struct GregLive {
 
 impl GregLive {
     pub(super) fn new(source: &str, list: &'static str, id: i64, duration_ms: i64) -> Self {
-        Self { source: source.to_string(), list, id, duration_ms, episode: None, last: None, paused: false }
+        Self { source: source.to_string(), list, id, duration_ms, session: String::new(), episode: None, last: None, paused: false }
     }
     /// Position à envoyer maintenant ? Même rythme que pour Plex.
     pub(super) fn tick(&mut self, s: &PlayerState) -> bool {
@@ -92,8 +94,10 @@ impl GregLive {
     }
 }
 
-/// Envoie à gregoarr la position d'une lecture, ou « vu », sans attendre la réponse.
-pub(super) fn greg_report(handle: &AppHandle, g: GregLive, position_ms: u64, seen: bool) {
+/// Envoie à gregoarr l'avancement d'une lecture faite chez lui (POST /progress), sans attendre la
+/// réponse. C'est le serveur qui compte la lecture et marque le titre vu à 90 % : `seen` (fin du
+/// fichier comprise) envoie donc la durée entière. `state` : "playing", "paused" ou "stopped".
+pub(super) fn greg_report(handle: &AppHandle, g: GregLive, position_ms: u64, seen: bool, state: &'static str) {
     let handle = handle.clone();
     tauri::async_runtime::spawn(async move {
         let app = handle.state::<App>();
@@ -102,8 +106,17 @@ pub(super) fn greg_report(handle: &AppHandle, g: GregLive, position_ms: u64, see
             return;
         }
         if let Ok(c) = client_of(&app, &v, &g.source).await {
-            let body = if seen { json!({ "watched": true }) } else { json!({ "positionMs": position_ms }) };
-            let _ = c.put_state(g.list, g.id, &body).await;
+            let kind = if g.list == "movies" { "movie" } else { "episode" };
+            let duration = g.duration_ms.max(0) as u64;
+            let at = if seen && duration > 0 { duration } else { position_ms };
+            // Sous 60 s le serveur n'enregistre rien : inutile d'envoyer.
+            if at >= 60_000 {
+                crate::sendlog::check("gregoarr", "avancement d'une lecture", c.progress(kind, g.id, &g.session, at, duration, state).await);
+            }
+            // Durée inconnue du lecteur : « vu » est dit explicitement.
+            if seen && duration == 0 {
+                crate::sendlog::check("gregoarr", "vu", c.put_state(g.list, g.id, &json!({ "watched": true })).await);
+            }
         }
         // Le même titre sur des serveurs Plex : même position, ou vu, partout.
         let (r, episode) = match g.episode {
@@ -595,7 +608,7 @@ pub(super) fn report(handle: &AppHandle, machine: String, path: String) {
     let handle = handle.clone();
     tauri::async_runtime::spawn(async move {
         let app = handle.state::<App>();
-        let _ = multi::send_on(&app, &machine, Method::GET, &path).await;
+        crate::sendlog::check("plex", "position", multi::send_on(&app, &machine, Method::GET, &path).await);
     });
 }
 
@@ -633,7 +646,7 @@ pub(super) async fn mirror_plex(app: &App, copies: &[(String, i64)], episode: Op
         };
         if let Some(rk) = rk {
             let path = if seen { pvideo::watched_path(rk, true) } else { pvideo::timeline_path(rk, "stopped", position_ms, duration_ms) };
-            let _ = multi::send_on(app, machine, Method::GET, &path).await;
+            crate::sendlog::check("plex", if seen { "vu, sur une autre copie" } else { "position, sur une autre copie" }, multi::send_on(app, machine, Method::GET, &path).await);
         }
     }
 }
@@ -676,9 +689,9 @@ pub(super) fn end(handle: &AppHandle, live: PlexLive, position_ms: u64, eof: boo
         let app = handle.state::<App>();
         let v = handle.state::<Video>();
         let at = if eof { live.duration_ms.max(0) as u64 } else { position_ms };
-        let _ = multi::send_on(&app, &live.machine, Method::GET, &pvideo::timeline_path(live.rk, "stopped", at, live.duration_ms)).await;
+        crate::sendlog::check("plex", "position à l'arrêt", multi::send_on(&app, &live.machine, Method::GET, &pvideo::timeline_path(live.rk, "stopped", at, live.duration_ms)).await);
         if eof {
-            let _ = multi::send_on(&app, &live.machine, Method::GET, &pvideo::watched_path(live.rk, true)).await;
+            crate::sendlog::check("plex", "vu", multi::send_on(&app, &live.machine, Method::GET, &pvideo::watched_path(live.rk, true)).await);
         }
         if episode {
             // La même série existe sur gregoarr : la reprise de l'épisode (saison + numéro) y est recopiée.
@@ -693,7 +706,7 @@ pub(super) fn end(handle: &AppHandle, live: PlexLive, position_ms: u64, eof: boo
                         let found = c.get_value(&format!("shows/{id}"), &[]).await.ok().and_then(|s| vlib::episode_id(&s, season, number));
                         if let Some(ep) = found {
                             let body = if eof { json!({ "watched": true }) } else { json!({ "positionMs": position_ms }) };
-                            let _ = c.put_state("episodes", ep, &body).await;
+                            crate::sendlog::check("gregoarr", "état d'un épisode lu sur Plex", c.put_state("episodes", ep, &body).await);
                         }
                     }
                 }
@@ -709,7 +722,7 @@ pub(super) fn end(handle: &AppHandle, live: PlexLive, position_ms: u64, eof: boo
             if let Some((source, id)) = copy.filter(|(s, _)| has_feature(&v, s, "state")) {
                 if let Ok(c) = client_of(&app, &v, &source).await {
                     let body = if eof { json!({ "watched": true }) } else { json!({ "positionMs": position_ms }) };
-                    let _ = c.put_state("movies", id, &body).await;
+                    crate::sendlog::check("gregoarr", "état d'un film lu sur Plex", c.put_state("movies", id, &body).await);
                 }
             }
             patch_state(&v, &r, position_ms as i64, eof).await;
@@ -743,6 +756,22 @@ pub(super) async fn send_state(app: &App, v: &Video, kind: &str, r: &str, positi
             c.put_state(list, id, &body).await.map(|_| ()).map_err(String::from)
         }
     }
+}
+
+/// Marque une saison entière vue ou non vue en un seul appel, quand le serveur de la série le
+/// sait (gregoarr). Rend `false` pour une série Plex : la page marque alors chaque épisode.
+pub(super) async fn set_season_watched(app: &App, v: &Video, r: &str, season: i64, watched: bool) -> Result<bool, String> {
+    let Some(Ref::Greg { source, id }) = Ref::parse(r) else { return Ok(false) };
+    let source = match source.is_empty() {
+        true => active(app, &servers(app, v, false).await).ok_or("Aucun serveur vidéo.")?,
+        false => source,
+    };
+    if !has_feature(v, &source, "state") {
+        return Err("Ce serveur ne sait pas encore enregistrer « vu ».".into());
+    }
+    client_of(app, v, &source).await?.mark("season", id, Some(season), watched).await.map_err(String::from)?;
+    expire(v).await;
+    Ok(true)
 }
 
 /// Marque un film, un épisode ou une série vu ou pas vu sur son serveur Plex.

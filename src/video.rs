@@ -481,7 +481,7 @@ async fn pump(handle: AppHandle, player: Arc<MpvIpc>, mut rx: UnboundedReceiver<
                             }
                             if let Some(g) = l.greg.as_mut() {
                                 if g.tick(s) {
-                                    mix::greg_report(&handle, g.clone(), s.position_ms, false);
+                                    mix::greg_report(&handle, g.clone(), s.position_ms, false, if s.paused { "paused" } else { "playing" });
                                 }
                             }
                         }
@@ -548,7 +548,7 @@ fn plex_end(handle: &AppHandle, live: Option<Live>, eof: bool) {
         } else if let Some(g) = l.greg {
             let seen = crate::rules::video_seen(at, g.duration_ms.max(0) as u64, eof);
             if seen || at > 0 {
-                mix::greg_report(handle, g, at, seen);
+                mix::greg_report(handle, g, at, seen, "stopped");
             }
         } else if let Some((kind, r, duration)) = l.local {
             let seen = crate::rules::video_seen(at, duration.max(0) as u64, eof);
@@ -636,6 +636,13 @@ pub async fn video_get(endpoint: String, params: Option<Vec<(String, String)>>, 
 #[tauri::command]
 pub async fn video_watched(kind: String, r: String, watched: bool, app: State<'_, App>, v: State<'_, Video>) -> Result<(), String> {
     mix::set_watched(&app, &v, &kind, &r, watched).await
+}
+
+/// Saison entière vue ou non vue. Rend `true` si le serveur l'a fait en un appel ; `false` : la
+/// page marque chaque épisode (série Plex).
+#[tauri::command]
+pub async fn video_season_watched(r: String, season: i64, watched: bool, app: State<'_, App>, v: State<'_, Video>) -> Result<bool, String> {
+    mix::set_season_watched(&app, &v, &r, season, watched).await
 }
 
 /// Rapport du dédoublonnage : chiffres avant et après, et les rapprochements douteux.
@@ -863,6 +870,7 @@ async fn play_one(args: &PlayArgs, handle: &AppHandle, app: &App, v: &Video) -> 
 
     let player = ensure_player(&handle, &app, &v, exe).await?;
     let mut greg = mix::GregLive::new(&source, if args.kind == "movie" { "movies" } else { "episodes" }, id, pb.media.duration_ms as i64);
+    greg.session = if pb.session_id.is_empty() { uuid::Uuid::new_v4().to_string() } else { pb.session_id.clone() };
     if args.kind == "episode" {
         greg.episode = Some((info["item"]["show"]["id"].as_i64().unwrap_or(0), info["item"]["season"].as_i64().unwrap_or(-1), info["item"]["episode"].as_i64().unwrap_or(-1))).filter(|(s, se, n)| *s > 0 && *se >= 0 && *n >= 0);
     }
