@@ -32,10 +32,21 @@ final class DailyTests: XCTestCase {
 
     /// Réglages enregistrés par une version précédente, ou incomplets.
     func testReglagesDuService() {
-        XCTAssertEqual(DailyState.blocked(url: "", daily: true), .unlinked)
-        XCTAssertEqual(DailyState.blocked(url: "  ", daily: false), .unlinked)
-        XCTAssertEqual(DailyState.blocked(url: "https://musique.example", daily: false), .disabled)
-        XCTAssertNil(DailyState.blocked(url: "https://musique.example", daily: true))
+        func blocked(url: String = "", linked: Bool = false, daily: Bool = true, weekly: Bool = true, none: Bool = false) -> [RecoKind: DailyState] {
+            DailyState.blocked(ListensStatus(kind: "gregoarr", enabled: false, daily: daily, weekly: weekly, linked: linked, recoUnavailable: none, canKeep: true, acquire: true, url: url, hasKey: true, pending: 0, lastOk: 0, lastError: "", sentTotal: 0))
+        }
+        let old = "https://musique.example"
+        XCTAssertEqual(blocked(), [.daily: .unlinked, .weekly: .unlinked])
+        XCTAssertEqual(blocked(url: "  ", daily: false, weekly: false), [.daily: .unlinked, .weekly: .unlinked])
+        XCTAssertEqual(blocked(url: old, daily: false, weekly: false), [.daily: .disabled, .weekly: .disabled])
+        XCTAssertEqual(blocked(url: old), [:])
+        // Source gregoarr : sans adresse à part ; une seule coupée disparaît sans rien dire.
+        XCTAssertEqual(blocked(linked: true), [:])
+        XCTAssertEqual(blocked(linked: true, weekly: false), [.weekly: .off])
+        XCTAssertEqual(blocked(linked: true, daily: false), [.daily: .off])
+        XCTAssertEqual(blocked(linked: true, daily: false, weekly: false), [.daily: .disabled, .weekly: .disabled])
+        XCTAssertEqual(blocked(linked: true, daily: false, weekly: false, none: true), [.daily: .off, .weekly: .off])
+        XCTAssertNil(DailyState.off.note(.daily))
         // Liste de rangées masquées enregistrée avant l'arrivée de celle de la semaine.
         XCTAssertTrue(HomeRow.shown("weekly", "random,playlists"))
     }

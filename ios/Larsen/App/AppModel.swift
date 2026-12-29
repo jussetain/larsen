@@ -195,6 +195,8 @@ final class AppModel {
     /// État affiché à l'Accueil et parmi les playlists : jamais de disparition sans explication.
     private(set) var recos: [RecoKind: DailyState] = [:]
     func reco(_ kind: RecoKind) -> DailyState { recos[kind] ?? .loading }
+    /// « Garder » est possible (droit donné par le serveur).
+    private(set) var canKeepDaily = true
     @ObservationIgnored private var dailyLoadedAt: Date?
     /// Numéro du dernier chargement : un plus ancien, fini après lui, est ignoré.
     @ObservationIgnored private var dailyRun = 0
@@ -208,21 +210,26 @@ final class AppModel {
         }
         Task { await loadRecoLists(force: force) }
         let service = core.listensStatus()
-        if let blocked = DailyState.blocked(url: service.url, daily: service.daily) {
+        canKeepDaily = service.canKeep
+        let blocked = DailyState.blocked(service)
+        for (k, s) in blocked { recos[k] = s }
+        let kinds = RecoKind.allCases.filter { blocked[$0] == nil }
+        guard !kinds.isEmpty else {
             dailyRun += 1
-            for k in RecoKind.allCases { recos[k] = blocked }
             return
         }
         // Service tout juste branché : ne pas attendre les 5 minutes.
-        let force = force || recos.isEmpty || recos.values.contains { $0.needsSettings }
+        let force = force || recos.isEmpty || kinds.contains { recos[$0]?.isBlocked ?? true }
         if !force, let t = dailyLoadedAt, Date().timeIntervalSince(t) < 300 { return }
         dailyLoadedAt = Date()
-        for k in RecoKind.allCases where reco(k).playlist == nil { recos[k] = .loading }
+        for k in kinds where reco(k).playlist == nil { recos[k] = .loading }
         dailyRun += 1
         let run = dailyRun
-        async let d: Void = load(.daily, run) { try await $0.dailyPlaylist() }
-        async let w: Void = load(.weekly, run) { try await $0.weeklyPlaylist() }
-        _ = await (d, w)
+        await withTaskGroup(of: Void.self) { g in
+            for k in kinds {
+                g.addTask { await self.load(k, run) { try await k == .daily ? $0.dailyPlaylist() : $0.weeklyPlaylist() } }
+            }
+        }
     }
 
     private func load(_ kind: RecoKind, _ run: Int, _ fetch: (LarsenCore) async throws -> DailyPlaylist?) async {
@@ -336,9 +343,24 @@ final class AppModel {
         }
     }
 
+    /// Coupe ou rallume une fonction d'une source gregoarr ; ce qui en dépend suit aussitôt.
+    func gregoarrSwitch(_ source: String, _ key: String, on: Bool) {
+        core.gregoarrSwitch(sourceId: source, key: key, on: on)
+        reload()
+        revision += 1
+        Task {
+            if on, key == "video" { await refreshLibraries(quiet: true) }
+            if key == "daily" || key == "weekly" { await loadDaily(force: true) }
+            if key == "plays" { await core.listensFlush() }
+        }
+    }
+
     func removeSource(_ source: SourceInfo) {
         core.removeSource(id: source.id)
         reload()
+        // Découvertes, films et séries venus d'elle partent en même temps.
+        revision += 1
+        Task { await loadDaily(force: true) }
         toast(source.kind == .plex ? "Compte Plex déconnecté" : "Source « \(source.name) » retirée")
     }
 

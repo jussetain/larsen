@@ -10,6 +10,7 @@
 //! Une piste « done » est importée ; elle apparaît sur Plex au scan suivant (quelques minutes) :
 //! on la retrouve alors par titre et artiste.
 
+use crate::greg::Service;
 use crate::model::{Album, RemoteAlbum, RemoteRequest, RemoteResults, RemoteSong, RemoteTrack, SearchResults, Track};
 use crate::util::{self, norm};
 use reqwest::{Client, Method};
@@ -37,9 +38,9 @@ fn artists(v: &Value) -> String {
     }
 }
 
-async fn call(http: &Client, url: &str, key: &str, method: Method, path: &str, body: Option<Value>, timeout: u64) -> Result<Option<Value>, String> {
-    let base = crate::listens::norm_url(url);
-    let mut r = http.request(method, format!("{base}{path}")).header("X-Api-Key", key).timeout(Duration::from_secs(timeout));
+async fn call(http: &Client, s: &Service, method: Method, path: &str, body: Option<Value>, timeout: u64) -> Result<Option<Value>, String> {
+    let base = crate::listens::norm_url(&s.url);
+    let mut r = s.auth(http.request(method, format!("{base}{path}"))).timeout(Duration::from_secs(timeout));
     if let Some(b) = body {
         r = r.json(&b);
     }
@@ -54,11 +55,11 @@ async fn call(http: &Client, url: &str, key: &str, method: Method, path: &str, b
     // Le service renvoie ses erreurs en français : {"error": "…"}.
     let msg = r.json::<Value>().await.ok().and_then(|v| util::opt(&v, "error"));
     Err(match (status, msg) {
-        (401 | 403, _) => "Clé d'API refusée.".into(),
+        (401 | 403, _) => if s.bearer { s.refused() } else { "Clé d'API refusée." }.into(),
         (_, Some(m)) => m,
         // Sans corps JSON : réponse d'un intermédiaire (Cloudflare, proxy), le service est hors d'atteinte.
         (502..=504, None) => "Le service musical est injoignable pour l'instant.".into(),
-        (s, None) => format!("Le service a répondu {s}."),
+        (c, None) => format!("Le service a répondu {c}."),
     })
 }
 
@@ -158,7 +159,7 @@ use crate::{on_rt, CoreError, LarsenCore, Res};
 impl LarsenCore {
     /// Vrai si un service musical est branché (adresse et clé) avec la recherche activée.
     pub fn remote_enabled(&self) -> bool {
-        self.inner.cfg().listens.acquire && self.inner.daily_service().is_some()
+        self.inner.cfg().wants("acquire") && self.inner.service().is_ok_and(|s| s.is_some())
     }
 
     /// Recherche chez le fournisseur ; `local` (résultats de la bibliothèque pour la même requête)
@@ -171,9 +172,9 @@ impl LarsenCore {
             if q.chars().count() < 2 {
                 return Ok(RemoteResults::default());
             }
-            let (url, key) = i.daily_service().ok_or("Aucun service musical branché.")?;
+            let s = i.service()?.ok_or("Aucun service musical branché.")?;
             let path = format!("/api/music/search?q={}", util::enc(&q));
-            let v = call(&i.http, &url, &key, Method::GET, &path, None, 20).await?.unwrap_or(Value::Null);
+            let v = call(&i.http, &s, Method::GET, &path, None, 20).await?.unwrap_or(Value::Null);
             Ok(parse_search(&v, &local))
         })
         .await
@@ -186,12 +187,12 @@ impl LarsenCore {
             if !safe_id(&browse_id) || !video_ids.iter().all(|v| safe_id(v)) {
                 return Err(CoreError::msg("Identifiant invalide."));
             }
-            let (url, key) = i.daily_service().ok_or("Aucun service musical branché.")?;
+            let s = i.service()?.ok_or("Aucun service musical branché.")?;
             let mut body = json!({ "browseId": browse_id });
             if !video_ids.is_empty() {
                 body["videoIds"] = json!(video_ids);
             }
-            let v = call(&i.http, &url, &key, Method::POST, "/api/music/albums", Some(body), 30).await?.unwrap_or(Value::Null);
+            let v = call(&i.http, &s, Method::POST, "/api/music/albums", Some(body), 30).await?.unwrap_or(Value::Null);
             parse_request(&v).ok_or_else(|| CoreError::msg("Réponse du service illisible."))
         })
         .await
@@ -201,8 +202,8 @@ impl LarsenCore {
     pub async fn remote_status(&self, id: i64) -> Res<RemoteRequest> {
         let i = self.inner.clone();
         on_rt(async move {
-            let (url, key) = i.daily_service().ok_or("Aucun service musical branché.")?;
-            let v = call(&i.http, &url, &key, Method::GET, &format!("/api/music/albums/{id}"), None, 20).await?.unwrap_or(Value::Null);
+            let s = i.service()?.ok_or("Aucun service musical branché.")?;
+            let v = call(&i.http, &s, Method::GET, &format!("/api/music/albums/{id}"), None, 20).await?.unwrap_or(Value::Null);
             parse_request(&v).ok_or_else(|| CoreError::msg("Réponse du service illisible."))
         })
         .await
@@ -212,8 +213,8 @@ impl LarsenCore {
     pub async fn remote_retry(&self, id: i64) -> Res<()> {
         let i = self.inner.clone();
         on_rt(async move {
-            let (url, key) = i.daily_service().ok_or("Aucun service musical branché.")?;
-            call(&i.http, &url, &key, Method::POST, &format!("/api/music/albums/{id}/retry"), None, 20).await?;
+            let s = i.service()?.ok_or("Aucun service musical branché.")?;
+            call(&i.http, &s, Method::POST, &format!("/api/music/albums/{id}/retry"), None, 20).await?;
             Ok(())
         })
         .await

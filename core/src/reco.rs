@@ -141,7 +141,8 @@ fn jspf(v: &Value, src: &RecoSource) -> Raw {
 
 /// Format natif de gregoarr, servi par une adresse libre : sans « Garder ».
 fn native(v: &Value, src: &RecoSource) -> Option<Raw> {
-    let (p, hints) = daily::parse(v)?;
+    let (p, places) = daily::parse(v)?;
+    let hints = places.into_iter().map(|x| x.0).collect();
     let keep = vec![None; p.tracks.len()];
     Some(Raw { list: RecoList { title: p.title, available_at: p.available_at, seeds: p.seeds, tracks: p.tracks, ..Default::default() }, hints, keep }.finish(&p.id.to_string(), src))
 }

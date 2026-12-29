@@ -21,6 +21,7 @@ mod browse;
 mod daily;
 mod discover;
 pub mod error;
+mod greg;
 mod gvideo;
 mod imports;
 mod index;
@@ -150,6 +151,8 @@ struct Inner {
     levels: rules::Levels,
     /// Recommandations ajoutées à la main (reco.rs).
     reco: reco::State,
+    /// Dernières recommandations de gregoarr (greg.rs).
+    reco_cache: tokio::sync::Mutex<Option<greg::Recos>>,
     /// Connexions Plex vérifiées récemment (serveur → heure) : le flux confié au lecteur part
     /// sur une adresse qui répond (l'adresse locale enregistrée en Wi-Fi est morte en 4G).
     live: Mutex<HashMap<String, Instant>>,
@@ -218,6 +221,7 @@ impl LarsenCore {
             index: Default::default(),
             levels: Default::default(),
             reco: Default::default(),
+            reco_cache: Default::default(),
             cellular: AtomicBool::new(false),
             offline: Mutex::new(offline),
             offline_turn: AtomicU64::new(0),
@@ -286,7 +290,11 @@ impl LarsenCore {
             // Plex injoignable n'empêche pas de relire gregoarr.
             let signed_in = i.cfg().plex_signed_in;
             let plex = async { if signed_in { i.discover_plex().await.map(|_| ()) } else { Ok(()) } };
-            let (plex, ()) = futures::future::join(plex, i.refresh_gregoarr_video()).await;
+            let greg = async {
+                i.refresh_features().await;
+                i.refresh_gregoarr_video().await;
+            };
+            let (plex, ()) = futures::future::join(plex, greg).await;
             plex?;
             Ok(i.libraries())
         })
@@ -479,6 +487,8 @@ impl LarsenCore {
                     // Clé rendue une seule fois : la liaison est terminée quoi qu'il arrive.
                     *i.link.lock().unwrap() = None;
                     let source = i.save_subsonic(base, username, key, String::new(), true, true).await?;
+                    // Tout ce que le serveur apporte arrive avec la connexion.
+                    i.refresh_features().await;
                     Ok(GregoarrLinkState::Linked { source })
                 }
             }
@@ -508,6 +518,7 @@ impl LarsenCore {
                 }
             });
         }
+        self.inner.forget_gregoarr(&id);
         self.inner.secrets.delete(&key_subsonic(&id));
         self.inner.update(|c| c.subsonic.retain(|s| s.id != id));
     }
@@ -955,18 +966,24 @@ impl LarsenCore {
     /* ───────── Écoutes (gregoarr) ───────── */
 
     pub fn listens_status(&self) -> ListensStatus {
-        let c = self.inner.cfg().listens;
+        let cfg = self.inner.cfg();
+        let l = cfg.listens.clone();
+        // Service d'une source gregoarr : ses interrupteurs font foi, sans adresse ni clé à saisir.
         ListensStatus {
-            kind: c.kind,
-            enabled: c.enabled,
-            daily: c.daily,
-            acquire: c.acquire,
+            enabled: cfg.wants("plays"),
+            daily: cfg.wants("daily"),
+            weekly: cfg.wants("weekly"),
+            acquire: cfg.wants("acquire"),
+            linked: cfg.replacing().is_some(),
+            can_keep: cfg.linked().is_none_or(|(_, f)| f.keep),
+            reco_unavailable: cfg.linked().is_some_and(|(_, f)| !f.has.contains("daily") && !f.has.contains("weekly")),
             has_key: self.inner.secrets.get(KEY_LISTENS).is_some(),
             pending: self.inner.listen_queue.lock().unwrap().len() as u32,
-            url: c.url,
-            last_ok: c.last_ok,
-            last_error: c.last_error,
-            sent_total: c.sent_total,
+            kind: l.kind,
+            url: l.url,
+            last_ok: l.last_ok,
+            last_error: l.last_error,
+            sent_total: l.sent_total,
         }
     }
 
@@ -1016,17 +1033,18 @@ impl LarsenCore {
                 Some(k) => k,
                 None => i.secrets.get(KEY_LISTENS).ok_or("Saisissez la clé d'API.")?,
             };
-            listens::post(&i.http, &url, &key, &[]).await?;
+            listens::post(&i.http, &greg::Service { url, key, ..Default::default() }, &[]).await?;
             Ok(())
         })
         .await
     }
 
     /// Ajoute une écoute à la file (si l'option est active) et tente l'envoi.
-    pub async fn listen_add(&self, listen: Listen) -> Res<()> {
+    /// `source_id` : source d'où vient le titre.
+    pub async fn listen_add(&self, listen: Listen, source_id: String) -> Res<()> {
         let i = self.inner.clone();
         on_rt(async move {
-            if !i.cfg().listens.enabled || !listens::worth(&listen) {
+            if !i.cfg().wants("plays") || !listens::worth(&listen) || i.counted_there(&source_id) {
                 return Ok(());
             }
             {
@@ -1096,7 +1114,7 @@ impl Inner {
     fn libraries(&self) -> Vec<Library> {
         let c = self.cfg();
         let mut out = c.plex_libraries.clone();
-        out.extend(c.subsonic.iter().map(|s| Library {
+        out.extend(c.subsonic.iter().filter(|s| c.allows(s, "library")).map(|s| Library {
             id: s.id.clone(),
             source_id: s.id.clone(),
             kind: SourceKind::Subsonic,
@@ -1344,6 +1362,8 @@ impl Inner {
             url: base,
             username: user,
             auth: if apikey { "apikey".into() } else { String::new() },
+            off: existing.as_ref().map(|s| s.off.clone()).unwrap_or_default(),
+            adopted: existing.as_ref().is_some_and(|s| s.adopted),
         };
         self.secrets.set(&key_subsonic(&id), &secret)?;
         let saved = cfg.clone();
@@ -1481,24 +1501,23 @@ impl Inner {
 
     /// Envoie la file par lots ; rien si l'option est coupée, sans clé, ou si un envoi est en cours.
     async fn flush_listens(&self) {
-        let lc = self.cfg().listens;
-        if !lc.enabled || lc.url.is_empty() || self.listen_queue.lock().unwrap().is_empty() {
+        if !self.cfg().wants("plays") || self.listen_queue.lock().unwrap().is_empty() {
             return;
         }
+        let s = match self.service() {
+            Ok(Some(s)) => s,
+            Ok(None) => return,
+            Err(e) => return self.update(|c| c.listens.last_error = e.to_string()),
+        };
         if self.flushing.swap(true, Ordering::SeqCst) {
             return;
         }
-        let Some(key) = self.secrets.get(KEY_LISTENS) else {
-            self.update(|c| c.listens.last_error = "Clé d'API manquante.".into());
-            self.flushing.store(false, Ordering::SeqCst);
-            return;
-        };
         loop {
             let batch: Vec<Listen> = self.listen_queue.lock().unwrap().iter().take(listens::BATCH).cloned().collect();
             if batch.is_empty() {
                 break;
             }
-            match listens::post(&self.http, &lc.url, &key, &batch).await {
+            match listens::post(&self.http, &s, &batch).await {
                 Ok(v) => {
                     {
                         let mut q = self.listen_queue.lock().unwrap();
@@ -1584,7 +1603,7 @@ mod tests {
         let dir = temp_dir("revoked");
         let core = LarsenCore::new(dir.to_string_lossy().into(), Arc::new(MemStore::default()));
         core.inner.secrets.set(&key_subsonic("ss-g"), "abcdefghijklmnopqrstuv23").unwrap();
-        core.inner.update(|c| c.subsonic.push(subsonic::SubCfg { id: "ss-g".into(), name: "gregoarr".into(), url: "https://music.example.com".into(), username: "alice".into(), auth: "apikey".into() }));
+        core.inner.update(|c| c.subsonic.push(subsonic::SubCfg { id: "ss-g".into(), name: "gregoarr".into(), url: "https://music.example.com".into(), username: "alice".into(), auth: "apikey".into(), ..Default::default() }));
         assert_eq!(core.sources()[0].relink_url, None);
         assert!(core.inner.ss_conn("ss-g").unwrap().apikey);
 
@@ -1610,7 +1629,7 @@ mod tests {
 
         // Une source Subsonic écrite comme le ferait subsonic_add (sans réseau).
         core.inner.secrets.set(&key_subsonic("ss-1"), "motdepasse-secret").unwrap();
-        core.inner.update(|c| c.subsonic.push(subsonic::SubCfg { id: "ss-1".into(), name: "Salon".into(), url: "http://nas:4533".into(), username: "alice".into(), auth: String::new() }));
+        core.inner.update(|c| c.subsonic.push(subsonic::SubCfg { id: "ss-1".into(), name: "Salon".into(), url: "http://nas:4533".into(), username: "alice".into(), auth: String::new(), ..Default::default() }));
         core.set_lrclib(true);
         core.set_max_bitrate(1000);
         assert_eq!(core.preferences(), Preferences { lrclib: true, max_bitrate: 320, max_bitrate_cellular: None });
@@ -1655,11 +1674,11 @@ mod tests {
         let dir = temp_dir("listens");
         let core = LarsenCore::new(dir.to_string_lossy().into(), Arc::new(MemStore::default()));
         let l = Listen { at: "2026-12-16T10:00:00Z".into(), artist: "Air".into(), title: "Venus".into(), album: None, duration: Some(240), listened: 200 };
-        runtime().block_on(core.listen_add(l.clone())).unwrap();
+        runtime().block_on(core.listen_add(l.clone(), "plex:m".into())).unwrap();
         assert_eq!(core.listens_status().pending, 0, "option coupée : rien n'est gardé");
         // Option active mais adresse injoignable (port fermé) : l'écoute reste en file.
         runtime().block_on(core.listens_configure("gregoarr".into(), true, true, true, "http://127.0.0.1:9".into(), Some("cle".into()))).unwrap();
-        runtime().block_on(core.listen_add(l)).unwrap();
+        runtime().block_on(core.listen_add(l, "plex:m".into())).unwrap();
         let st = core.listens_status();
         assert!(st.enabled && st.has_key);
         assert_eq!(st.pending, 1);

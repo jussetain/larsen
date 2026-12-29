@@ -6,6 +6,15 @@ import SwiftUI
 /// Pages ouvertes depuis les réglages.
 enum SettingsPage: Hashable {
     case logo, equalizer, home, offline, service, looks, reco
+    /// Fonctions d'une source gregoarr.
+    case gregoarr(String)
+
+    /// Où rallumer les découvertes : la source gregoarr, l'ancien réglage, ou la liste des sources.
+    @MainActor static func recoSetting(_ model: AppModel) -> [SettingsPage] {
+        let s = model.core.listensStatus()
+        if s.linked, let g = model.sources.first(where: { !model.core.gregoarrSwitches(sourceId: $0.id).isEmpty }) { return [.gregoarr(g.id)] }
+        return s.linked || s.url.isEmpty ? [] : [.service]
+    }
 }
 
 struct SettingsView: View {
@@ -59,6 +68,9 @@ struct SettingsView: View {
                             } label: {
                                 Label(s.kind == .plex ? "Déconnecter" : "Retirer", systemImage: "trash")
                             }
+                        }
+                        if !model.core.gregoarrSwitches(sourceId: s.id).isEmpty {
+                            NavigationLink(value: SettingsPage.gregoarr(s.id)) { Label("Fonctions de ce serveur", systemImage: "switch.2") }
                         }
                     }
                     Menu {
@@ -224,7 +236,8 @@ struct SettingsView: View {
 
                 LastfmSection()
 
-                ListensSection()
+                // Une source gregoarr apporte tout : ce réglage n'a plus lieu d'être.
+                if !model.core.listensStatus().linked { ListensSection() }
 
                 Section { NavigationLink("Recommandations", value: SettingsPage.reco) }
 
@@ -266,6 +279,7 @@ struct SettingsView: View {
             case .home: HomeSettingsView()
             case .offline: OfflineView()
             case .service: ServiceSettingsView()
+            case .gregoarr(let id): GregoarrSettingsView(id: id)
             }
         }
         .onAppear { model.refreshSources() }
@@ -392,7 +406,7 @@ struct ListensSection: View {
         } header: {
             Text("Service musical").auraNote()
         } footer: {
-            Text("Ce réglage relie Larsen à un logiciel qui trouve et télécharge de la musique (Gregoarr). Recherche et téléchargements : la recherche propose aussi ce qui manque à votre bibliothèque, à télécharger puis écouter. Découvertes : une playlist par jour et une par semaine, sur l'Accueil et parmi les playlists. Envoyer mes écoutes : chaque écoute (artiste, titre, album, durée écoutée) est transmise au service. La clé d'API est gardée dans le trousseau de l'iPhone.").auraNote()
+            Text("Réglage avancé : si votre gregoarr est déjà dans vos sources, tout ceci est automatique et ce réglage disparaît. Il relie Larsen à un logiciel qui trouve et télécharge de la musique (Gregoarr). Recherche et téléchargements : la recherche propose aussi ce qui manque à votre bibliothèque, à télécharger puis écouter. Découvertes : une playlist par jour et une par semaine, sur l'Accueil et parmi les playlists. Envoyer mes écoutes : chaque écoute (artiste, titre, album, durée écoutée) est transmise au service. La clé d'API est gardée dans le trousseau de l'iPhone.").auraNote()
         }
         .onAppear { refresh(fill: true) }
     }
@@ -438,6 +452,64 @@ struct ListensSection: View {
             }
             refresh(fill: false)
         }
+    }
+}
+
+/// Ce qu'apporte une source gregoarr, une fonction par ligne ; ce que le serveur ne propose pas à ce
+/// compte n'est pas montré. Mêmes libellés que l'ordinateur.
+struct GregoarrSettingsView: View {
+    @Environment(AppModel.self) private var model
+    let id: String
+    @State private var switches: [GregoarrSwitch] = []
+    @State private var status: ListensStatus?
+
+    private static let labels = [
+        "library": ("Musique", "Ses albums, artistes et playlists dans votre bibliothèque."),
+        "video": ("Films et séries", "Sa bibliothèque vidéo, avec la reprise de lecture."),
+        "plays": ("Envoyer mes écoutes", "Chaque titre écouté dans Larsen, quelle que soit sa source, rejoint votre historique."),
+        "daily": ("Découvertes du jour", "La playlist préparée chaque matin, à l'accueil."),
+        "weekly": ("Découvertes de la semaine", "La playlist préparée chaque lundi, à l'accueil."),
+        "acquire": ("Recherche et téléchargements", "La recherche propose aussi ce qui manque à vos serveurs ; gregoarr peut le télécharger."),
+    ]
+
+    var body: some View {
+        Form {
+            Group {
+                Section {
+                    ForEach(switches, id: \.key) { s in
+                        if let l = Self.labels[s.key] {
+                            Toggle(isOn: Binding(get: { s.on }, set: { model.gregoarrSwitch(id, s.key, on: $0); refresh() })) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(l.0)
+                                    Text(l.1).font(.aura(.footnote)).foregroundStyle(Color.auraMuted)
+                                }
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Tout ce que ce serveur apporte arrive avec cette connexion. Chaque fonction se coupe séparément.").auraNote()
+                }
+                if let s = status, s.enabled, switches.contains(where: { $0.key == "plays" }) {
+                    Section {
+                        LabeledContent("Écoutes en attente d'envoi", value: "\(s.pending)")
+                        LabeledContent("Écoutes envoyées", value: "\(s.sentTotal)")
+                        if !s.lastError.isEmpty {
+                            Text(s.lastError).font(.aura(.footnote)).foregroundStyle(Color.auraDanger)
+                        }
+                    }
+                }
+            }
+            .auraFormRow()
+        }
+        .auraScreen()
+        .navigationTitle(model.sources.first { $0.id == id }?.name ?? "gregoarr")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { refresh() }
+    }
+
+    private func refresh() {
+        switches = model.core.gregoarrSwitches(sourceId: id)
+        status = model.core.listensStatus()
     }
 }
 

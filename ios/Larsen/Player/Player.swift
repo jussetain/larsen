@@ -1650,7 +1650,7 @@ final class Player {
             listened: secs
         )
         let core = self.core
-        Task { try? await core.listenAdd(listen: listen) }
+        Task { try? await core.listenAdd(listen: listen, sourceId: t.sourceId) }
     }
 
     // MARK: - Reprise de la dernière file

@@ -97,6 +97,7 @@ struct RecoListView: View {
 /// Réglages › Recommandations.
 struct RecoSettingsView: View {
     @Environment(AppModel.self) private var model
+    @AppStorage(HomeRow.key) private var hidden = ""
     @State private var sources: [RecoSource] = []
     @State private var editing: RecoSource?
 
@@ -130,7 +131,16 @@ struct RecoSettingsView: View {
                     Button("Ajouter ListenBrainz") { add("listenbrainz") }
                     Button("Ajouter une adresse (JSPF)") { add("url") }
                 } footer: {
-                    Text("Leurs playlists apparaissent à l'Accueil, dans « Pour vous » ; chaque titre est cherché dans vos bibliothèques. Les Découvertes de gregoarr se règlent à part.").auraNote()
+                    Text("Leurs playlists apparaissent à l'Accueil, dans « Pour vous » ; chaque titre est cherché dans vos bibliothèques. Les Découvertes de gregoarr viennent avec votre serveur gregoarr (Réglages › Sources).").auraNote()
+                }
+                Section {
+                    ForEach(RecoKind.allCases, id: \.self) { k in
+                        Toggle(k.title, isOn: Binding(get: { HomeRow.shown(k.rawValue, hidden) }, set: { on in
+                            if on != HomeRow.shown(k.rawValue, hidden) { hidden = HomeRow.toggled(k.rawValue, hidden) }
+                        }))
+                    }
+                } header: {
+                    Text("À l'accueil").auraNote()
                 }
             }
             .auraFormRow()

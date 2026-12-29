@@ -15,15 +15,17 @@ enum RecoKind: String, CaseIterable {
     /// À montrer en tête de la page Playlists ? Le service écrit aussi celle de la semaine dans
     /// Plex : si elle est déjà dans la liste, une seule ligne suffit.
     func listed(_ state: DailyState, among titles: [String]) -> Bool {
-        !state.needsSettings && !titles.contains(state.playlist?.title ?? title)
+        !state.isBlocked && !titles.contains(state.playlist?.title ?? title)
     }
 }
 
 /// Ce que l'app sait d'une de ces playlists. À l'Accueil, chaque état a sa carte : seule une rangée
 /// coupée dans « Rangées de l'accueil » ne montre rien.
 enum DailyState: Equatable {
-    /// Pas d'adresse de service musical ; service branché, mais option coupée.
+    /// Aucun gregoarr branché ; branché, mais les découvertes sont coupées.
     case unlinked, disabled
+    /// Celle-ci seule est coupée, ou le serveur n'en propose pas à ce compte : rien à montrer.
+    case off
     case loading, empty
     case failed(String)
     case ready(DailyPlaylist)
@@ -33,11 +35,14 @@ enum DailyState: Equatable {
         return .ready(p)
     }
 
-    /// Réglage qui empêche tout chargement ; nil : on peut charger.
-    static func blocked(url: String, daily: Bool) -> DailyState? {
-        if url.trimmingCharacters(in: .whitespaces).isEmpty { return .unlinked }
-        return daily ? nil : .disabled
+    /// Playlists qu'un réglage empêche de charger, et pourquoi.
+    static func blocked(_ s: ListensStatus) -> [RecoKind: DailyState] {
+        if s.recoUnavailable { return [.daily: .off, .weekly: .off] }
+        if !s.linked, s.url.trimmingCharacters(in: .whitespaces).isEmpty { return [.daily: .unlinked, .weekly: .unlinked] }
+        if !s.daily, !s.weekly { return [.daily: .disabled, .weekly: .disabled] }
+        return s.daily ? (s.weekly ? [:] : [.weekly: .off]) : [.daily: .off]
     }
+    var isBlocked: Bool { needsSettings || self == .off }
 
     /// Bloquée par un réglage : une seule carte pour les deux playlists, vers ce réglage.
     var needsSettings: Bool { self == .unlinked || self == .disabled }
@@ -54,9 +59,9 @@ enum DailyState: Equatable {
     /// Explication affichée à la place de la playlist.
     func note(_ kind: RecoKind) -> String? {
         switch self {
-        case .ready: nil
-        case .unlinked: "Le service musical (gregoarr) n'est pas branché : il manque son adresse dans les Réglages."
-        case .disabled: "L'option « Découvertes du jour et de la semaine » est coupée dans les Réglages."
+        case .ready, .off: nil
+        case .unlinked: "Aucun serveur gregoarr n'est branché : ajoutez-le dans Réglages › Sources pour recevoir vos découvertes du jour et de la semaine."
+        case .disabled: "Les découvertes du jour et de la semaine sont coupées dans les Réglages."
         case .loading: "Chargement…"
         case .empty: kind.empty
         case let .failed(m): m
@@ -187,7 +192,7 @@ struct DailyHomeSection: View {
     @Environment(AppModel.self) private var model
     @AppStorage(HomeRow.key) private var hidden = ""
     let kind: RecoKind
-    /// Ouvre le réglage du service musical.
+    /// Ouvre le réglage en cause.
     let openService: () -> Void
 
     private var state: DailyState { model.reco(kind) }
@@ -216,7 +221,7 @@ struct DailyHomeSection: View {
                             .buttonStyle(AuraPrimaryButtonStyle())
                         Button("Masquer") {
                             for k in RecoKind.allCases where HomeRow.shown(k.rawValue, hidden) { hidden = HomeRow.toggled(k.rawValue, hidden) }
-                            model.toast("À remettre dans Réglages › Rangées de l'accueil")
+                            model.toast("À remettre dans Réglages › Recommandations")
                         }
                         .buttonStyle(AuraSecondaryButtonStyle())
                     }
@@ -301,11 +306,13 @@ struct DailyView: View {
                         }
                         .disabled(daily.playable.isEmpty)
                         .padding(.top, 8)
-                        Text("Gardez un titre pour l'ajouter à votre bibliothèque\(kind == .daily ? " ; les autres disparaissent au bout de 7 jours" : "").")
-                            .font(.aura(.footnote, .semibold))
-                            .foregroundStyle(Color.auraFaint)
-                            .multilineTextAlignment(.center)
-                            .padding(.top, 4)
+                        if model.canKeepDaily {
+                            Text("Gardez un titre pour l'ajouter à votre bibliothèque\(kind == .daily ? " ; les autres disparaissent au bout de 7 jours" : "").")
+                                .font(.aura(.footnote, .semibold))
+                                .foregroundStyle(Color.auraFaint)
+                                .multilineTextAlignment(.center)
+                                .padding(.top, 4)
+                        }
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
@@ -314,19 +321,21 @@ struct DailyView: View {
                 .listRowSeparator(.hidden)
                 Section {
                     ForEach(daily.tracks, id: \.position) { item in
-                        DailyRow(item: item, keep: { Task { await model.setKept(kind, position: item.position, kept: !item.kept) } }) {
+                        DailyRow(item: item, keep: model.canKeepDaily ? { Task { await model.setKept(kind, position: item.position, kept: !item.kept) } } : nil) {
                             guard let t = item.track, let i = daily.playable.firstIndex(where: { $0.uid == t.uid }) else { return }
                             player.play(daily.playable, startAt: i)
                         }
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                         .swipeActions(edge: .leading) {
-                            Button {
-                                Task { await model.setKept(kind, position: item.position, kept: !item.kept) }
-                            } label: {
-                                Label(item.kept ? "Ne plus garder" : "Garder", systemImage: item.kept ? "minus.circle" : "plus.circle")
+                            if model.canKeepDaily {
+                                Button {
+                                    Task { await model.setKept(kind, position: item.position, kept: !item.kept) }
+                                } label: {
+                                    Label(item.kept ? "Ne plus garder" : "Garder", systemImage: item.kept ? "minus.circle" : "plus.circle")
+                                }
+                                .tint(.auraSwipe)
                             }
-                            .tint(.auraSwipe)
                         }
                     }
                 }
@@ -339,7 +348,7 @@ struct DailyView: View {
             case .ready: EmptyView()
             case .loading: AuraSkeleton(shape: .rows).page()
             case let .failed(m): AuraErrorView("Découvertes indisponibles", m) { await model.loadDaily(force: true) }
-            case .unlinked, .disabled: AuraEmptyView("Découvertes coupées", systemImage: "sparkles", message: model.reco(kind).note(kind) ?? "")
+            case .unlinked, .disabled, .off: AuraEmptyView("Découvertes coupées", systemImage: "sparkles", message: model.reco(kind).note(kind) ?? "")
             case .empty:
                 AuraEmptyView("Pas encore de découvertes", systemImage: "sparkles",
                                        message: kind.empty) { await model.loadDaily(force: true) }

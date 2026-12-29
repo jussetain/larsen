@@ -151,7 +151,10 @@ struct AddGregoarrView: View {
             case .linked(let source):
                 page = nil
                 model.reload()
-                Task { await model.refreshLibraries(quiet: true) } // films et séries de gregoarr
+                Task { // films, séries et découvertes de gregoarr
+                    await model.refreshLibraries(quiet: true)
+                    await model.loadDaily(force: true)
+                }
                 if let lib = model.libraries.first(where: { $0.sourceId == source.id }), model.libraries.count == 1 {
                     model.selectLibrary(id: lib.id)
                 }

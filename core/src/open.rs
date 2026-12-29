@@ -141,7 +141,7 @@ mod tests {
     const OK: &str = "larsen://play?server=https%3A%2F%2Fgregoarr.exemple.fr&type=movie&id=42";
 
     fn src(id: &str, url: &str, auth: &str) -> subsonic::SubCfg {
-        subsonic::SubCfg { id: id.into(), name: id.into(), url: url.into(), username: "u".into(), auth: auth.into() }
+        subsonic::SubCfg { id: id.into(), name: id.into(), url: url.into(), username: "u".into(), auth: auth.into(), ..Default::default() }
     }
 
     #[test]

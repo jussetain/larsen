@@ -170,7 +170,7 @@ struct SearchView: View {
                 }
             }
             if !downloads.enabled, !isEmpty, !typed.isEmpty, !searching {
-                Label("Pour chercher aussi hors de votre bibliothèque : Réglages › Service musical › Recherche et téléchargements.", systemImage: "arrow.down.circle")
+                Label("Pour chercher aussi hors de votre bibliothèque : « Recherche et téléchargements », sur votre serveur gregoarr (Réglages › Sources).", systemImage: "arrow.down.circle")
                     .font(.aura(.caption, .semibold))
                     .foregroundStyle(Color.auraFaint)
                     .auraRow()
@@ -213,7 +213,7 @@ struct SearchView: View {
                     "Rien dans votre bibliothèque",
                     systemImage: "magnifyingglass",
                     message: "Aucun artiste, album, titre, film, série ou épisode ne correspond à « \(q) »."
-                        + (downloads.enabled ? "" : " Pour chercher aussi ailleurs, activez « Recherche et téléchargements » dans Réglages › Service musical."),
+                        + (downloads.enabled ? "" : " Pour chercher aussi ailleurs, activez « Recherche et téléchargements » sur votre serveur gregoarr (Réglages › Sources)."),
                     actionTitle: "Ouvrir les réglages",
                     action: downloads.enabled ? nil : { showSettings = true }
                 )

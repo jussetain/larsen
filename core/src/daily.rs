@@ -7,6 +7,7 @@
 //! fonction est absente. Chaque titre indique le serveur Plex qui l'a (machineIdentifier) et son
 //! ratingKey ; s'il manque ou ne répond pas, Larsen le cherche par titre et artiste ailleurs.
 
+use crate::greg::Service;
 use crate::model::{DailyPlaylist, DailyTrack, Track};
 use crate::util;
 use reqwest::Client;
@@ -15,6 +16,8 @@ use std::time::Duration;
 
 /// Emplacement annoncé d'un titre : (machineIdentifier, ratingKey).
 pub type Hint = Option<(String, String)>;
+/// Emplacement sur Plex, et identifiant du titre dans gregoarr (« tr-123 »).
+type Place = (Hint, Option<String>);
 
 /// Emplacement lu dans un objet `source` (`server`, `ratingKey`) : rien s'il manque ou s'il
 /// contient autre chose que des lettres, des chiffres et des tirets (il finit dans une URL).
@@ -28,11 +31,9 @@ pub fn hint(server: &str, rating_key: &str) -> Hint {
     (ok(server) && ok(rating_key)).then(|| (server.to_string(), rating_key.to_string()))
 }
 
-async fn get(http: &Client, url: &str, key: &str, path: &str) -> Result<Option<Value>, String> {
-    let base = crate::listens::norm_url(url);
-    let r = http
-        .get(format!("{base}{path}"))
-        .header("X-Api-Key", key)
+async fn get(http: &Client, s: &Service, path: &str) -> Result<Option<Value>, String> {
+    let r = s
+        .auth(http.get(format!("{}{path}", s.url)))
         .timeout(Duration::from_secs(20))
         .send()
         .await
@@ -41,16 +42,14 @@ async fn get(http: &Client, url: &str, key: &str, path: &str) -> Result<Option<V
         204 => Ok(None),
         404 => Err("Ce service ne propose pas cette playlist.".into()),
         200..=299 => r.json::<Value>().await.map(Some).map_err(|e| format!("Réponse illisible : {}", e.without_url())),
-        401 | 403 => Err("Clé d'API du service musical refusée : saisissez-la de nouveau dans les Réglages.".into()),
-        s => Err(format!("Le service a répondu {s}.")),
+        401 | 403 => Err(s.refused().into()),
+        c => Err(format!("Le service a répondu {c}.")),
     }
 }
 
-pub async fn keep(http: &Client, url: &str, key: &str, id: i64, position: u32, kept: bool) -> Result<(), String> {
-    let base = crate::listens::norm_url(url);
-    let r = http
-        .put(format!("{base}/api/music/playlists/{id}/tracks/{position}"))
-        .header("X-Api-Key", key)
+pub async fn keep(http: &Client, s: &Service, id: i64, position: u32, kept: bool) -> Result<(), String> {
+    let r = s
+        .auth(http.put(format!("{}/api/music/playlists/{id}/tracks/{position}", s.url)))
         .json(&json!({ "kept": kept }))
         .timeout(Duration::from_secs(20))
         .send()
@@ -58,14 +57,14 @@ pub async fn keep(http: &Client, url: &str, key: &str, id: i64, position: u32, k
         .map_err(|e| format!("Service injoignable : {}", e.without_url()))?;
     match r.status().as_u16() {
         200..=299 => Ok(()),
-        401 | 403 => Err("Clé d'API refusée.".into()),
+        401 | 403 => Err(s.refused().into()),
         404 => Err("Titre introuvable dans la playlist.".into()),
-        s => Err(format!("Le service a répondu {s}.")),
+        c => Err(format!("Le service a répondu {c}.")),
     }
 }
 
 /// Playlist (titres pas encore résolus) et emplacement annoncé de chaque titre.
-pub fn parse(v: &Value) -> Option<(DailyPlaylist, Vec<Hint>)> {
+pub fn parse(v: &Value) -> Option<(DailyPlaylist, Vec<Place>)> {
     let id = v["id"].as_i64()?;
     let mut tracks = Vec::new();
     let mut hints = Vec::new();
@@ -80,7 +79,7 @@ pub fn parse(v: &Value) -> Option<(DailyPlaylist, Vec<Hint>)> {
         }
         // Emplacement : dans `source` (du jour), ou à plat (de la semaine).
         let src = if t["server"].is_string() { t } else { &t["source"] };
-        hints.push(hint_of(src));
+        hints.push((hint_of(src), util::opt(t, "subsonicId").filter(|x| crate::check_id(x).is_ok())));
         tracks.push(DailyTrack {
             position: util::u32_of(t, "position"),
             title,
@@ -108,7 +107,6 @@ pub fn latest(v: &Value) -> Option<&Value> {
 /* ───────── Côté cœur ───────── */
 
 use crate::{on_rt, plex, CoreError, Inner, LarsenCore, Res};
-use crate::store::KEY_LISTENS;
 use futures::stream::{self, StreamExt};
 
 /// Résolutions menées en parallèle.
@@ -123,7 +121,7 @@ impl LarsenCore {
     pub async fn daily_playlist(&self) -> Res<Option<DailyPlaylist>> {
         let i = self.inner.clone();
         on_rt(async move {
-            match i.recommended("/api/music/daily").await? {
+            match i.recommended(false).await? {
                 Some(v) => i.resolved(&v).await.map(Some),
                 None => Ok(None),
             }
@@ -135,8 +133,8 @@ impl LarsenCore {
     pub async fn weekly_playlist(&self) -> Res<Option<DailyPlaylist>> {
         let i = self.inner.clone();
         on_rt(async move {
-            match i.recommended("/api/music/playlists?kind=discovery").await?.as_ref().and_then(latest) {
-                Some(v) => i.resolved(v).await.map(Some),
+            match i.recommended(true).await? {
+                Some(v) => i.resolved(&v).await.map(Some),
                 None => Ok(None),
             }
         })
@@ -147,22 +145,33 @@ impl LarsenCore {
     pub async fn daily_keep(&self, playlist_id: i64, position: u32, kept: bool) -> Res<()> {
         let i = self.inner.clone();
         on_rt(async move {
-            let (url, key) = i.daily_service().ok_or("Aucun service musical branché.")?;
-            keep(&i.http, &url, &key, playlist_id, position, kept).await.map_err(CoreError::from)
+            let s = i.service()?.ok_or("Aucun service musical branché.")?;
+            keep(&i.http, &s, playlist_id, position, kept).await.map_err(CoreError::from)
         })
         .await
     }
 }
 
 impl Inner {
-    /// Réponse du service ; `None` : rien aujourd'hui, service non branché ou option coupée.
-    async fn recommended(&self, path: &str) -> Res<Option<Value>> {
-        let c = self.cfg().listens;
-        if !c.daily || c.url.is_empty() {
+    /// Réponse du service ; `None` : rien pour l'instant, service non branché ou option coupée.
+    async fn recommended(&self, weekly: bool) -> Res<Option<Value>> {
+        // Option coupée : aucun appel, et pas d'erreur de clé non plus.
+        if !self.cfg().wants(if weekly { "weekly" } else { "daily" }) {
             return Ok(None);
         }
-        let (url, key) = self.daily_service().ok_or("Clé d'API du service musical absente : saisissez-la de nouveau dans les Réglages.")?;
-        Ok(get(&self.http, &url, &key, path).await?)
+        let Some(s) = self.service()? else { return Ok(None) };
+        if s.bearer {
+            let mut v = self.recommendations(&s).await?[if weekly { "weekly" } else { "daily" }].take();
+            if v.is_null() {
+                return Ok(None);
+            }
+            if weekly && util::opt(&v, "title").is_none() {
+                v["title"] = "Découvertes de la semaine".into();
+            }
+            return Ok(Some(v));
+        }
+        let v = get(&self.http, &s, if weekly { "/api/music/playlists?kind=discovery" } else { "/api/music/daily" }).await?;
+        Ok(if weekly { v.as_ref().and_then(latest).cloned() } else { v })
     }
 
     /// Titres cherchés dans les sources de Larsen ; un titre introuvable reste, sans copie à lire.
@@ -171,7 +180,7 @@ impl Inner {
         let libs: std::sync::Arc<Vec<String>> = std::sync::Arc::new(self.libraries().into_iter().map(|l| l.id).collect());
         let jobs = p.tracks.clone().into_iter().zip(hints).map(|(d, h)| {
             let (i, libs) = (self.clone(), libs.clone());
-            async move { i.resolve(&d.title, &d.artist, h, &libs).await }
+            async move { i.resolve_reco(&d, h, &libs).await }
         });
         let found: Vec<Option<Track>> = stream::iter(jobs).buffered(PARALLEL).collect().await;
         for (d, t) in p.tracks.iter_mut().zip(found) {
@@ -180,13 +189,16 @@ impl Inner {
         Ok(p)
     }
 
-    pub(crate) fn daily_service(&self) -> Option<(String, String)> {
-        // Service branché : une adresse et une clé (les options se règlent à part).
-        let c = self.cfg().listens;
-        if c.url.is_empty() {
-            return None;
+    /// Titre d'une recommandation : à l'emplacement annoncé, sinon par recherche, sinon dans la
+    /// bibliothèque de gregoarr lui-même (`subsonicId`), lisible sans Plex.
+    async fn resolve_reco(&self, d: &DailyTrack, (hint, own): Place, libs: &[String]) -> Option<Track> {
+        if let Some(t) = self.resolve(&d.title, &d.artist, hint, libs).await {
+            return Some(t);
         }
-        Some((c.url, self.secrets.get(KEY_LISTENS)?))
+        let c = self.cfg();
+        let (s, _) = c.linked().filter(|(s, _)| c.allows(s, "library"))?;
+        let r = tokio::time::timeout(LOOKUP_TIMEOUT, self.ss_call(&s.id, "getSong", &[("id", own?)])).await.ok()?.ok()?;
+        crate::subsonic::songs(std::slice::from_ref(&r["song"]), &s.id).into_iter().next()
     }
 
     /// Titre jouable : d'abord sur le serveur annoncé, sinon par recherche dans toutes les
@@ -216,6 +228,7 @@ impl Inner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::KEY_LISTENS;
 
     #[test]
     fn parse_daily() {
@@ -224,7 +237,7 @@ mod tests {
             "seeds": ["Gotye – Hearts A Mess"],
             "tracks": [
                 {"position": 4, "title": "Daydream in Blue", "artist": "I Monster", "album": "Neveroddoreven",
-                 "duration": 220, "cover": "https://example.org/c.jpg", "because": "Gotye – Hearts A Mess", "kept": false,
+                 "duration": 220, "subsonicId": "tr-12", "cover": "https://example.org/c.jpg", "because": "Gotye – Hearts A Mess", "kept": false,
                  "source": {"server": "abc123def", "serverName": "ServeurAmi", "ratingKey": "18910", "owned": false}},
                 {"position": 7, "title": "Sans source", "artist": "X", "cover": "", "source": null},
                 {"position": 9, "title": "Clé bizarre", "artist": "Y", "source": {"server": "a/b", "ratingKey": "1"}}
@@ -237,10 +250,10 @@ mod tests {
         assert_eq!(p.tracks[0].position, 4);
         assert_eq!(p.tracks[0].server_name, "ServeurAmi");
         assert_eq!(p.tracks[0].cover.as_deref(), Some("https://example.org/c.jpg"));
-        assert_eq!(h[0], Some(("abc123def".into(), "18910".into())));
+        assert_eq!(h[0], (Some(("abc123def".into(), "18910".into())), Some("tr-12".into())));
         assert_eq!(p.tracks[1].cover, None);
-        assert_eq!(h[1], None);
-        assert_eq!(h[2], None, "identifiant refusé dans un chemin d'URL");
+        assert_eq!(h[1], (None, None));
+        assert_eq!(h[2].0, None, "identifiant refusé dans un chemin d'URL");
     }
 
     #[test]
@@ -285,7 +298,7 @@ mod tests {
 
         // Un gregoarr lié par code a sa propre clé d'appareil, refusée ici : elle ne doit pas servir.
         core.inner.secrets.set(&crate::store::key_subsonic("ss-g"), "cle-appareil").unwrap();
-        core.inner.update(|c| c.subsonic.push(crate::subsonic::SubCfg { id: "ss-g".into(), name: "g".into(), url: "http://127.0.0.1:9".into(), username: "alice".into(), auth: "apikey".into() }));
+        core.inner.update(|c| c.subsonic.push(crate::subsonic::SubCfg { id: "ss-g".into(), name: "g".into(), url: "http://127.0.0.1:9".into(), username: "alice".into(), auth: "apikey".into(), ..Default::default() }));
         assert!(get(service("200 OK", "{}")).unwrap_err().to_string().contains("absente"));
         core.inner.secrets.set(KEY_LISTENS, "k3y").unwrap();
         assert_eq!(get(service("204 No Content", "")).unwrap(), None);
@@ -318,7 +331,7 @@ mod tests {
         ]);
         let (p, h) = parse(latest(&v).unwrap()).unwrap();
         assert_eq!((p.id, p.tracks.len()), (8, 2));
-        assert_eq!(h, vec![Some(("abc123def".into(), "12".into())), None]);
+        assert_eq!(h, vec![(Some(("abc123def".into(), "12".into())), None), (None, None)]);
         assert!(p.tracks[0].kept && p.tracks[0].server_name == "Serveur");
         assert_eq!(latest(&json!([])), None);
         assert_eq!(latest(&json!({"error": "x"})), None);

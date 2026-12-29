@@ -428,6 +428,14 @@ pub struct ListensStatus {
     pub enabled: bool,
     /// Découvertes du jour.
     pub daily: bool,
+    /// Découvertes de la semaine.
+    pub weekly: bool,
+    /// Le service découle d'une source gregoarr : l'ancien réglage ne sert plus et se masque.
+    pub linked: bool,
+    /// Le serveur ne propose aucune découverte à ce compte : rien à expliquer ni à régler.
+    pub reco_unavailable: bool,
+    /// « Garder » un titre des découvertes est possible.
+    pub can_keep: bool,
     /// Recherche hors bibliothèque et téléchargements.
     pub acquire: bool,
     pub url: String,

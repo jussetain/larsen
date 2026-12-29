@@ -96,7 +96,7 @@ struct HomeView: View {
         case .recommended:
             ForEach(RecoKind.allCases.filter { HomeRow.shown($0.rawValue, hidden) }, id: \.self) { k in
                 DailyHomeSection(kind: k) {
-                    settingsPath = [.service]
+                    settingsPath = SettingsPage.recoSetting(model)
                     showSettings = true
                 }
             }

@@ -34,6 +34,10 @@ pub struct SubCfg {
     pub username: String,
     /// « apikey » : clé d'API OpenSubsonic (dans le trousseau) ; vide : mot de passe.
     pub auth: String,
+    /// Fonctions coupées une à une sur une source gregoarr (clés de `greg::SWITCHES`).
+    pub off: Vec<String>,
+    /// Choix de l'ancien réglage « Service musical » repris (une seule fois : greg.rs).
+    pub adopted: bool,
 }
 
 /// Connexion prête à l'emploi (identifiants compris).

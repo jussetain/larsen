@@ -207,7 +207,7 @@ impl Inner {
         let c = self.cfg();
         let mut out = c.plex_video_libraries.clone();
         for g in c.gregoarr_video.iter().filter(|g| g.playable) {
-            let Some(src) = c.subsonic.iter().find(|x| x.id == g.source) else { continue };
+            let Some(src) = c.subsonic.iter().find(|x| x.id == g.source && c.allows(x, "video")) else { continue };
             for (k, kind, title) in [("movies", VideoKind::Movie, "Films"), ("shows", VideoKind::Show, "Séries")] {
                 out.push(VideoLibrary { id: format!("{}/{k}", src.id), source_id: src.id.clone(), kind, title: title.into(), server_name: src.name.clone(), owned: true });
             }
@@ -448,7 +448,13 @@ impl Inner {
     pub(crate) async fn refresh_gregoarr_video(&self) {
         let old = self.cfg().gregoarr_video;
         let mut now: Vec<Server> = Vec::new();
-        for src in self.cfg().subsonic.iter().filter(|x| x.auth == "apikey") {
+        let c = self.cfg();
+        for src in c.subsonic.iter().filter(|x| x.auth == "apikey") {
+            // Vidéo coupée, ou pas pour ce compte : rien à demander.
+            if !c.allows(src, "video") {
+                now.extend(old.iter().find(|o| o.source == src.id).cloned());
+                continue;
+            }
             match self.gregoarr_get(&src.id, "server").await {
                 Ok(v) if n(&v, "api") == 1 => {
                     let has = |f: &str| arr(&v, "features").iter().any(|x| x.as_str() == Some(f));

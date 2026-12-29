@@ -6,6 +6,7 @@
 //! (listens-queue.json) puis envoyées par lots ; si le service est injoignable, la file est
 //! gardée et renvoyée plus tard (le service dédoublonne : renvoyer une écoute est sans risque).
 
+use crate::greg::Service;
 use crate::model::Listen;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -65,14 +66,13 @@ pub fn worth(l: &Listen) -> bool {
     l.listened >= 3 && !l.artist.trim().is_empty() && !l.title.trim().is_empty()
 }
 
-pub async fn post(http: &Client, url: &str, key: &str, plays: &[Listen]) -> Result<Value, String> {
-    let base = norm_url(url);
+pub async fn post(http: &Client, s: &Service, plays: &[Listen]) -> Result<Value, String> {
+    let base = norm_url(&s.url);
     if base.is_empty() {
         return Err("Saisissez l'adresse du service.".into());
     }
-    let r = http
-        .post(format!("{base}/api/music/plays"))
-        .header("X-Api-Key", key)
+    let r = s
+        .auth(http.post(format!("{base}/api/music/plays")))
         .json(&body(plays))
         .timeout(Duration::from_secs(20))
         .send()
@@ -80,9 +80,9 @@ pub async fn post(http: &Client, url: &str, key: &str, plays: &[Listen]) -> Resu
         .map_err(|e| format!("Service injoignable : {}", e.without_url()))?;
     match r.status().as_u16() {
         200..=299 => Ok(r.json::<Value>().await.unwrap_or_else(|_| json!({}))),
-        401 | 403 => Err("Clé d'API refusée.".into()),
+        401 | 403 => Err(if s.bearer { s.refused() } else { "Clé d'API refusée." }.into()),
         400 => Err(format!("Requête refusée : {}", r.text().await.unwrap_or_default())),
-        s => Err(format!("Le service a répondu {s}.")),
+        c => Err(format!("Le service a répondu {c}.")),
     }
 }
 
