@@ -39,7 +39,7 @@
 
   /* ── Rail : roue crantée au-dessus du serveur ── */
   $('.rail .server')?.insertAdjacentHTML('beforebegin',
-    `<button class="nav-item nav-gear" data-go="settings" data-tip="Réglages (Ctrl+,)" aria-label="Réglages">${I.gear}</button>`);
+    `<button class="nav-item nav-gear" data-go="settings" data-tip="Réglages (Ctrl+,)" aria-label="Réglages">${I.gear}<span class="nav-l">Réglages</span></button>`);
 
   /* ───────────────────────── Réglages système (Rust) ───────────────────────── */
   let SYS = null;           // vue renvoyée par sys_get / sys_set
@@ -194,7 +194,7 @@
     if (!t || audio.paused) return;
     if (LF.rk !== t.ratingKey) Object.assign(LF, { rk: t.ratingKey, started: Math.floor(Date.now() / 1000), played: 0, done: false, np: false });
     LF.played += 1;
-    // gregoarr (Historique d'écoute) scrobble lui-même sur Last.fm : pas de double envoi
+    // Le service musical (envoi des écoutes) scrobble lui-même sur Last.fm : pas de double envoi
     if (!lastfmOn() || window.OndeListens?.active()) return;
     const m = nowMeta();
     if (!LF.np) {
@@ -468,10 +468,10 @@
   C.lastfm = { get: () => !!SYS?.lastfm?.enabled, set: (v) => sysSet({ lastfm_enabled: !!v }), dis: () => !SYS?.lastfm?.connected };
 
   /* ── Libellés dynamiques ── */
-  const KIND = { local: ['Locale', 'Connexion directe sur ton réseau'], remote: ['Distante', 'Connexion directe par Internet'], relay: ['Relais Plex', 'Passe par les serveurs relais de Plex (débit limité)'], manual: ['Manuelle', 'Adresse saisie à la main'] };
+  const KIND = { local: ['Locale', 'Connexion directe sur votre réseau'], remote: ['Distante', 'Connexion directe par Internet'], relay: ['Relais Plex', 'Passe par les serveurs relais de Plex (débit limité)'], manual: ['Manuelle', 'Adresse saisie à la main'] };
   const DISCORD = {
     off: 'Désactivé.', unconfigured: 'Identifiant d’application Discord à configurer (voir ci-dessous).', connecting: 'Connexion à Discord…',
-    connected: 'Connecté : ton statut Discord affiche le titre en cours.', unavailable: 'Discord n’est pas lancé sur cet ordinateur (nouvel essai toutes les 20 s).',
+    connected: 'Connecté : votre statut Discord affiche le titre en cours.', unavailable: 'Discord n’est pas lancé sur cet ordinateur (nouvel essai toutes les 20 s).',
   };
   const discordText = (s = SYS?.discord_status || 'off') => {
     if (s.startsWith('rejected:')) return `Discord a refusé l’identifiant : ${s.slice(9)}`;
@@ -513,7 +513,7 @@
       const err = on ? SYS?.hotkey_errors?.[a] : '';
       const cap = capturing === a;
       return `<div class="hk-row${on ? '' : ' dis'}"><span class="hk-name">${l}</span>
-        <button class="hk${cap ? ' cap' : ''}" data-set="hk" data-a="${a}" ${on ? '' : 'disabled'} aria-label="${esc(`${l} : ${accel || 'aucun raccourci'}. Entrée pour modifier`)}">${cap ? '<span class="set-faint">Appuie sur une combinaison… (Échap : annuler, Retour : aucun)</span>' : accelHtml(accel)}</button>
+        <button class="hk${cap ? ' cap' : ''}" data-set="hk" data-a="${a}" ${on ? '' : 'disabled'} aria-label="${esc(`${l} : ${accel || 'aucun raccourci'}. Entrée pour modifier`)}">${cap ? '<span class="set-faint">Appuyez sur une combinaison… (Échap : annuler, Retour : aucun)</span>' : accelHtml(accel)}</button>
         ${err ? `<span class="hk-err">${esc(err)}</span>` : ''}</div>`;
     }).join('');
   }
@@ -528,7 +528,7 @@
     if (/^(Control|Alt|Shift|Meta|OS)(Left|Right)?$/.test(e.code) || ['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return; // on attend la touche principale
     const mods = [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Super'].filter(Boolean);
     const free = /^(F\d{1,2}|Media\w+|Audio\w+|Pause|ScrollLock|PrintScreen)$/.test(e.code);
-    if (!mods.length && !free) { toast('Ajoute Ctrl, Alt, Maj ou Win (les touches seules sont réservées)'); return; }
+    if (!mods.length && !free) { toast('Ajoutez Ctrl, Alt, Maj ou Win (les touches seules sont réservées)'); return; }
     capturing = null;
     sysSet({ hotkeys: { [a]: [...mods, e.code].join('+') } }).then(() => refocusHk(a));
   }
@@ -543,7 +543,7 @@
       return `<div class="lf-on"><span class="set-dot local"></span><span>Connecté en tant que <b>${esc(lf.user)}</b></span>
         ${btn('lf-logout', 'Déconnecter', 'logout', 'sm')}</div>${lf.status ? `<p class="set-faint lf-status">${esc(lf.status)}</p>` : ''}`;
     }
-    return `<p class="set-faint lf-help">Crée un compte d’API Last.fm (gratuit) puis colle ici ta clé et ton secret : ils restent sur cet ordinateur et ne sont jamais envoyés ailleurs qu’à Last.fm.
+    return `<p class="set-faint lf-help">Créez un compte d’API Last.fm (gratuit) puis collez ici votre clé et votre secret : ils restent sur cet ordinateur et ne sont jamais envoyés ailleurs qu’à Last.fm.
         <a data-set="url" data-url="https://www.last.fm/api/account/create" tabindex="0">Créer une clé d’API</a></p>
       <div class="lf-form"><input class="field set-field" id="lfKey" placeholder="Clé d’API (32 caractères)" spellcheck="false" autocomplete="off" value="${esc(lf.api_key || '')}">
         <input class="field set-field" id="lfSecret" type="password" placeholder="${lf.has_secret ? 'Secret enregistré (laisser vide pour le garder)' : 'Secret partagé (32 caractères)'}" spellcheck="false" autocomplete="off">
@@ -573,8 +573,8 @@
       const key = $('#lfKey', root)?.value.trim();
       let secret = $('#lfSecret', root)?.value.trim();
       if (!secret && SYS?.lastfm?.has_secret) secret = null;
-      if (secret === null) return toast('Saisis à nouveau le secret pour une nouvelle autorisation');
-      try { await call('lastfm_connect', { apiKey: key, secret }); SYS = await call('sys_get'); toast('Autorise Larsen dans la page Last.fm, puis reviens ici'); }
+      if (secret === null) return toast('Saisissez à nouveau le secret pour une nouvelle autorisation');
+      try { await call('lastfm_connect', { apiKey: key, secret }); SYS = await call('sys_get'); toast('Autorisez Larsen dans la page Last.fm, puis revenez ici'); }
       catch (e) { toast(String(e)); }
       refresh();
     },
@@ -623,7 +623,8 @@
   const SECTIONS = [
     ['lecture', 'Lecture', 'play'], ['apparence', 'Apparence', 'palette'], ['bibliotheque', 'Bibliothèque', 'disc'],
     ...(window.OndeMulti ? [['commune', 'Bibliothèque commune', 'users']] : []),
-    ['systeme', 'Système', 'monitor'], ['integrations', 'Intégrations', 'plug'], ['sources', 'Sources', 'server'],
+    ['systeme', 'Système', 'monitor'], ['integrations', 'Intégrations', 'plug'], ['recommandations', 'Recommandations', 'sparkle'], ['sources', 'Sources', 'server'],
+    ['video', 'Vidéo', 'film'], // affichée seulement si un serveur vidéo répond (video.js)
     ['raccourcis', 'Raccourcis', 'keyboard'], ['apropos', 'À propos', 'info'],
   ];
   const fmtHz = (f) => (f >= 1000 ? `${f / 1000}k` : String(f));
@@ -633,6 +634,7 @@
     ['Q', 'File d’attente'], ['F', 'Écran « En lecture »'], ['Échap', 'Fermer l’écran « En lecture » ou un menu'],
     ['Ctrl F', 'Rechercher'], ['Retour arrière · Alt ←', 'Page précédente'], ['~Boutons latéraux de la souris', 'Page précédente / suivante'],
     ['Ctrl ,', 'Réglages'], ['~Touches multimédia du clavier', 'Lecture, pause, titre suivant / précédent (via Windows)'],
+    ['~Pendant une vidéo', 'Espace : lecture / pause · ← / → : 10 s · M : muet · F : plein écran · Échap : quitter le plein écran'],
   ];
   const kb = (s) => (s.startsWith('~') ? `<span class="kb-txt">${esc(s.slice(1))}</span>`
     : s.split(' ').map((w) => (/^(·|\/)$/.test(w) ? `<span class="set-faint">${w}</span>` : `<kbd>${esc(w)}</kbd>`)).join(' '));
@@ -644,7 +646,7 @@
     return `<div class="page set-page">
       <nav class="set-nav" aria-label="Sections des réglages">
         <h1 class="page-title">Réglages</h1>
-        ${SECTIONS.map(([id, l, ic]) => `<button data-sec="${id}">${I[ic]}<span>${l}</span></button>`).join('')}
+        ${SECTIONS.filter(([id]) => id !== 'video' || window.OndeVideo?.hasSettings()).map(([id, l, ic]) => `<button data-sec="${id}">${I[ic]}<span>${l}</span></button>`).join('')}
       </nav>
       <div class="set-body">
 
@@ -674,16 +676,16 @@
         <p class="set-note set-faint" data-live="stream"></p>
         ${group('Au démarrage')}
         ${row('resume', 'Reprendre là où je m’étais arrêté', 'Restaure la file d’attente et la position dans le titre au lancement de Larsen.', sw('resume', 'Reprendre là où je m’étais arrêté'))}
-        ${row('autoplay', 'Relancer la lecture automatiquement', 'Sinon, la lecture reste en pause jusqu’à ce que tu appuies sur lecture.', sw('autoplay', 'Relancer la lecture automatiquement'), { sub: true })}
+        ${row('autoplay', 'Relancer la lecture automatiquement', 'Sinon, la lecture reste en pause jusqu’à ce que vous appuyiez sur lecture.', sw('autoplay', 'Relancer la lecture automatiquement'), { sub: true })}
         ${group('Paroles')}
-        ${row('lrclib', 'Compléter les paroles avec LRCLIB', 'Quand le serveur (Plex ou Subsonic) n’a pas de paroles pour un titre, ou seulement du texte non synchronisé, Larsen les cherche sur <a data-set="url" data-url="https://lrclib.net/" tabindex="0">LRCLIB</a>, une base communautaire gratuite. LRCLIB reçoit alors l’artiste, le titre, l’album et la durée du morceau, ainsi que ton adresse IP. Les résultats sont gardés en cache sur ce PC.', sw('lrclib', 'Compléter les paroles avec LRCLIB'))}
+        ${row('lrclib', 'Compléter les paroles avec LRCLIB', 'Quand le serveur (Plex ou Subsonic) n’a pas de paroles pour un titre, ou seulement du texte non synchronisé, Larsen les cherche sur <a data-set="url" data-url="https://lrclib.net/" tabindex="0">LRCLIB</a>, une base communautaire gratuite. LRCLIB reçoit alors l’artiste, le titre, l’album et la durée du morceau, ainsi que votre adresse IP. Les résultats sont gardés en cache sur ce PC.', sw('lrclib', 'Compléter les paroles avec LRCLIB'))}
       </section>
 
       <section class="set-sec" id="set-apparence" aria-labelledby="h-apparence">
         <h2 id="h-apparence">Apparence</h2>
         ${row('ambient', 'Ambiance lumineuse', 'Les halos de couleur tirés de la pochette qui éclairent la fenêtre.', seg('ambient', [['off', 'Éteinte'], ['subtle', 'Subtile'], ['normal', 'Normale'], ['intense', 'Intense']], 'Ambiance lumineuse'))}
         ${row('motion', 'Animations', 'Réduites : pas de mouvements d’ambiance ni de transitions (le réglage d’accessibilité de Windows est aussi respecté).', seg('motion', [['normal', 'Normales'], ['reduced', 'Réduites']], 'Animations'))}
-        ${row('accentMode', 'Couleur d’accent', 'Tirée de la pochette du titre en cours, ou une couleur fixe de ton choix.', seg('accentMode', [['cover', 'Pochette'], ['fixed', 'Fixe']], 'Source de la couleur d’accent'))}
+        ${row('accentMode', 'Couleur d’accent', 'Tirée de la pochette du titre en cours, ou une couleur fixe de votre choix.', seg('accentMode', [['cover', 'Pochette'], ['fixed', 'Fixe']], 'Source de la couleur d’accent'))}
         <div class="set-swatches" data-row="accentColor">
           ${['#f2b134', '#ff6aa0', '#8f7bff', '#4cc9f0', '#3ddc84', '#ff7a45', '#e8e3dc'].map((c) => `<button class="swatch" data-set="swatch" data-c="${c}" style="--sw:${c}" aria-label="Couleur ${c}"></button>`).join('')}
           <label class="swatch custom" title="Couleur personnalisée"><input type="color" data-k="accentColor" aria-label="Couleur personnalisée"><span>${I.plus}</span></label>
@@ -695,9 +697,9 @@
       <section class="set-sec" id="set-bibliotheque" aria-labelledby="h-bibliotheque">
         <h2 id="h-bibliotheque">Bibliothèque</h2>
         ${row('defaultSection', 'Bibliothèque au démarrage', S.sections.length > 1 ? 'Celle qui s’ouvre au lancement de Larsen.' : 'Ce serveur n’a qu’une bibliothèque musicale.', sel('defaultSection', [], 'Bibliothèque au démarrage'))}
-        ${row('defaultAlbumSort', 'Tri des albums par défaut', 'Appliqué à chaque lancement ; tu peux toujours changer de tri sur la page Albums.', sel('defaultAlbumSort', SORTS, 'Tri des albums par défaut'))}
+        ${row('defaultAlbumSort', 'Tri des albums par défaut', 'Appliqué à chaque lancement ; vous pouvez toujours changer de tri sur la page Albums.', sel('defaultAlbumSort', SORTS, 'Tri des albums par défaut'))}
         ${group('Page d’accueil')}
-        <p class="set-note set-faint">Choisis les rayons affichés. La liste se complète avec les rayons que ton serveur propose.</p>
+        <p class="set-note set-faint">Choisissez les rayons affichés. La liste se complète avec les rayons que votre serveur propose.</p>
         ${shelfList.map((t) => row(null, esc(t), '', sw(shelfKey(t), `Afficher « ${t} »`))).join('')}
         <div class="set-inline">${btn('reset-shelves', 'Tout réafficher', 'refresh', 'sm')}</div>
       </section>
@@ -708,10 +710,10 @@
         <h2 id="h-systeme">Système</h2>
         ${row('autostart', 'Lancer Larsen à l’ouverture de session', 'Larsen démarre avec Windows.', sw('autostart', 'Lancer Larsen à l’ouverture de session'))}
         ${row('startMin', 'Démarrer dans la zone de notification', 'Au lancement avec Windows, la fenêtre reste cachée : un clic sur l’icône l’affiche.', sw('startMin', 'Démarrer dans la zone de notification'), { sub: true })}
-        ${row('closeToTray', 'Fermer dans la zone de notification', 'Le bouton Fermer cache la fenêtre et la musique continue. « Quitter » depuis l’icône pour fermer vraiment.', sw('closeToTray', 'Fermer dans la zone de notification'))}
+        ${row('closeToTray', 'Fermer dans la zone de notification', 'Le bouton Fermer cache la fenêtre et la lecture continue. « Quitter » depuis l’icône pour fermer vraiment.', sw('closeToTray', 'Fermer dans la zone de notification'))}
         ${row('notify', 'Notification au changement de titre', 'Une notification Windows quand un nouveau titre démarre, seulement si Larsen est en arrière-plan.', sw('notify', 'Notification au changement de titre'))}
         ${group('Raccourcis globaux')}
-        ${row('hotkeysOn', 'Raccourcis clavier globaux', 'Contrôle Larsen depuis n’importe quelle application, même fenêtre réduite. Clique sur un raccourci pour le changer.', sw('hotkeysOn', 'Raccourcis clavier globaux'))}
+        ${row('hotkeysOn', 'Raccourcis clavier globaux', 'Contrôlez Larsen depuis n’importe quelle application, même fenêtre réduite. Cliquez sur un raccourci pour le changer.', sw('hotkeysOn', 'Raccourcis clavier globaux'))}
         <div class="hk-list" data-live="hotkeys"></div>
       </section>
 
@@ -721,12 +723,17 @@
         ${group('Discord')}
         ${row('discord', 'Afficher le titre en cours sur Discord', '<span class="set-status" data-live="discord"></span>', sw('discord', 'Afficher le titre en cours sur Discord'))}
         <details class="set-adv"><summary>Identifiant d’application Discord</summary>
-          <p class="set-faint">Rich Presence a besoin d’une application Discord. Crée-la sur le <a data-set="url" data-url="https://discord.com/developers/applications" tabindex="0">portail développeur</a>, colle son « Application ID » ici et ajoute une image nommée <code>onde</code> dans Rich Presence › Art Assets. Vide : identifiant intégré à l’application.</p>
+          <p class="set-faint">Rich Presence a besoin d’une application Discord. Créez-la sur le <a data-set="url" data-url="https://discord.com/developers/applications" tabindex="0">portail développeur</a>, collez son « Application ID » ici et ajoutez une image nommée <code>onde</code> dans Rich Presence › Art Assets. Vide : identifiant intégré à l’application.</p>
           <div class="lf-form row"><input class="field set-field" id="discordId" data-k="discordId" placeholder="Application ID (ex. 1234567890123456789)" inputmode="numeric" spellcheck="false" autocomplete="off">${btn('discord-id', 'Enregistrer', 'check', 'sm')}</div>
         </details>
         ${group('Last.fm')}
-        ${row('lastfm', 'Scrobbler sur Last.fm', 'Chaque titre écouté à moitié (ou 4 minutes) est ajouté à ton profil Last.fm. Inactif quand l’historique d’écoute (gregoarr) est activé : c’est lui qui scrobble.', sw('lastfm', 'Scrobbler sur Last.fm'))}
+        ${row('lastfm', 'Scrobbler sur Last.fm', 'Chaque titre écouté à moitié (ou 4 minutes) est ajouté à votre profil Last.fm. Inactif quand « Envoyer mes écoutes » du service musical est activé : c’est lui qui scrobble.', sw('lastfm', 'Scrobbler sur Last.fm'))}
         <div class="lf" data-live="lastfm"></div>
+      </section>
+
+      <section class="set-sec" id="set-recommandations" aria-labelledby="h-recommandations">
+        <h2 id="h-recommandations">Recommandations</h2>
+        ${window.OndeReco?.settingsSection() || ''}
       </section>
 
       <section class="set-sec" id="set-sources" aria-labelledby="h-sources">
@@ -738,6 +745,8 @@
         ${row(null, 'Vider les caches', 'Réponses du serveur, couleurs des pochettes et flux transcodés gardés en mémoire.', btn('clear-cache', 'Vider', 'trash', 'sm'))}
       </section>
 
+      ${window.OndeVideo?.settingsSection() || ''}
+
       <section class="set-sec" id="set-raccourcis" aria-labelledby="h-raccourcis">
         <h2 id="h-raccourcis">Raccourcis</h2>
         <dl class="kb-list">${SHORTCUTS.map(([k, d]) => `<dt>${kb(k)}</dt><dd>${esc(d)}</dd>`).join('')}</dl>
@@ -747,7 +756,7 @@
       <section class="set-sec" id="set-apropos" aria-labelledby="h-apropos">
         <h2 id="h-apropos">À propos</h2>
         <div class="about"><span class="logo-mark big"></span>
-          <div><b class="about-name">Larsen</b><p class="set-faint">Un lecteur de musique pour Plex et Subsonic, beau et rapide.</p>
+          <div><b class="about-name">Larsen</b><p class="set-faint">Musique, films et séries de vos serveurs Plex, Subsonic et gregoarr.</p>
             <p class="about-v" data-live="version"></p></div></div>
         ${window.OndeUpdater?.settingsRow() || ''}
         <div class="set-actions">

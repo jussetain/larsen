@@ -39,14 +39,14 @@
         status: s.enabled ? (st.status || prev.status || 'unknown') : 'disabled', latency_ms: st.latency_ms || 0, error: st.error || '',
         local: !!st.local, folders: st.folders || prev.folders || [], extensions: st.extensions || prev.extensions || [],
         open_subsonic: !!st.open_subsonic, server_type: st.server_type || '', server_version: st.server_version || '',
-        offlineAt: st.status === 'offline' ? Date.now() : 0,
+        revoked: !!st.revoked, offlineAt: st.status === 'offline' ? Date.now() : 0,
       };
     }
   }
   function load(refresh = false) {
     if (loading) return loading;
     loading = invoke('sources_list', { refresh }).then((r) => { absorb(r); loadedAt = Date.now(); }).catch(() => {})
-      .finally(() => { loading = null; window.renderSections?.(); window.OndeSources?.paint(); });
+      .finally(() => { loading = null; window.renderSections?.(); window.OndeSources?.paint(); window.OndeVideo?.refresh(refresh); }); // vidéo : le type de serveur vient d'être relu
     return loading;
   }
   // Démarrage : on n'attend pas plus d'1,5 s une source lente (l'état arrive ensuite).
@@ -134,7 +134,8 @@
   function playlist(p, srv) {
     const mine = !p.owner || !username(srv) || p.owner === username(srv);
     return { ratingKey: sid(p.id), type: 'playlist', title: p.name || '', leafCount: p.songCount || 0, duration: secs(p.duration) * 1000,
-      composite: p.coverArt, thumb: p.coverArt, smart: !!p.readonly || !mine, readonly: !!p.readonly || !mine, owner: p.owner, summary: p.comment, _srv: srv };
+      composite: p.coverArt, thumb: p.coverArt, smart: !!p.readonly || !mine, readonly: !!p.readonly || !mine, owner: p.owner, summary: p.comment,
+      updatedAt: ts(p.changed), addedAt: ts(p.created), _srv: srv };
   }
   const songs = (list, srv) => (list || []).map((t) => song(t, srv));
 

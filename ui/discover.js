@@ -50,15 +50,20 @@
     return `<span class="trate" role="img" title="${l}" aria-label="${l}">${starsSvg(h)}</span>`;
   }
   async function rate(item, rating) {
-    const rk = String(item.ratingKey), srv = srvOf(item);
-    const same = (t) => String(t.ratingKey) === rk && srvOf(t) === srv;
-    try {
-      // Subsonic : setRating 1–5 (0 efface). Plex : -1 efface la note (comme python-plexapi).
-      if (isSubSrv(srv)) await OndeSub.setRating(item, rating < 0 ? 0 : Math.round(rating / 2));
-      else await send('PUT', `/:/rate?key=${enc(rk)}&identifier=${LIB}&rating=${rating}`, srv);
-    } catch (e) { return toast(`Note non enregistrée : ${e}`); }
+    const srv = srvOf(item);
+    // L'œuvre, pas la copie : la note est écrite sur chaque serveur où le titre existe.
+    const copies = item._alts?.length ? item._alts : [item];
+    const same = (t) => copies.some((c) => String(t.ratingKey) === String(c.ratingKey) && srvOf(t) === srvOf(c));
+    // Subsonic : setRating 1–5 (0 efface). Plex : -1 efface la note (comme python-plexapi).
+    const put = (c) => (isSubSrv(srvOf(c)) ? OndeSub.setRating(c, rating < 0 ? 0 : Math.round(rating / 2))
+      : send('PUT', `/:/rate?key=${enc(String(c.ratingKey))}&identifier=${LIB}&rating=${rating}`, srvOf(c)));
+    const done = await Promise.allSettled(copies.map(put));
+    // Un serveur d'ami hors ligne ne bloque pas : il suffit qu'une copie ait reçu la note.
+    const fail = done.find((d) => d.status === 'rejected');
+    if (done.every((d) => d.status === 'rejected')) return toast(`Note non enregistrée : ${fail.reason}`);
     const v = rating < 0 ? undefined : rating;
     item.userRating = v;
+    copies.forEach((c) => { c.userRating = v; });
     for (const list of LISTS.values()) list.forEach((t) => { if (same(t)) t.userRating = v; });
     P.queue.forEach((t) => { if (same(t)) t.userRating = v; });
     const id = refOf(item);
@@ -253,6 +258,24 @@
     };
   }
 
+  // Même voyage sur toutes les bibliothèques Plex cochées : à chaque décennie, quelques albums de
+  // chaque bibliothèque qui en a (les sources Subsonic n'ont pas de filtre par décennie : ignorées).
+  async function timeTravelAllFill() {
+    const libs = (OndeMulti.selected() || []).filter((l) => !isSubSrv(l.srv));
+    const per = await Promise.all(libs.map((l) => api(`/library/sections/${enc(l.key)}/decade?type=9`, { ttl: 10 * MIN, srv: l.srv })
+      .then((r) => ({ ...l, decades: new Set(items(r).map((d) => String(d.key))) })).catch(() => ({ ...l, decades: new Set() }))));
+    const decades = [...new Set(per.flatMap((l) => [...l.decades]))].sort();
+    let i = 0;
+    return async () => {
+      if (!decades.length) return OndeMulti.mix(20);
+      const dec = decades[i++ % decades.length];
+      const having = per.filter((l) => l.decades.has(dec));
+      const albums = (await Promise.all(having.map((l) => api(`/library/sections/${enc(l.key)}/all?type=9&decade=${enc(dec)}&sort=random&${sizeQ(Math.max(2, Math.ceil(6 / having.length)))}`, { srv: l.srv })
+        .then((r) => items(r).map((a) => (l.srv !== S.home ? { ...a, _srv: l.srv } : a))).catch(() => [])))).flat();
+      return shuffled(await tracksFromAlbums(albums, 2));
+    };
+  }
+
   /* ── Lanceurs de radio ── */
   async function radioFor(kind, item) {
     item = pickSource(item);
@@ -282,9 +305,12 @@
     stationsCache = { k, t: Date.now(), v: hub ? items(hub).filter((m) => m.key) : [] };
     return stationsCache.v;
   }
+  // Les deux radios suivent la bibliothèque choisie dans le sélecteur : « Toutes les bibliothèques »
+  // → toutes les bibliothèques cochées ; sinon la bibliothèque affichée, et elle seule.
+  const allLibs = () => !!window.OndeMulti?.merged();
   async function libraryRadio() {
-    // Bibliothèque commune : chaque bibliothèque choisie fournit des titres au prorata de sa taille.
-    if (window.OndeMulti?.active()) return startRadio('Bibliothèque commune', () => OndeMulti.mix(30));
+    // Toutes les bibliothèques : chacune fournit des titres au prorata de sa taille.
+    if (allLibs()) return startRadio('Toutes les bibliothèques', () => OndeMulti.mix(30));
     if (browsingSub()) { const srv = S.browse || S.home, folder = S.section?.key; return startRadio(S.section.title, () => OndeSub.random(srv, 30, { folder })); }
     const st = (await sectionStations()).find((s) => /library|biblioth/i.test(`${s.title} ${s.key}`));
     if (st) return startRadio(st.title, stationFill(st.key, S.browse));
@@ -293,6 +319,8 @@
     return startRadio(S.section.title, () => randomTracks(30, '', srv, sec));
   }
   async function timeTravelRadio() {
+    if (allLibs()) return startRadio('Voyage dans le temps', await timeTravelAllFill());
+    if (browsingSub()) return toast('Voyage dans le temps : propre aux bibliothèques Plex');
     const st = (await sectionStations()).find((s) => /time|voyage|temps/i.test(`${s.title} ${s.key}`));
     if (st) return startRadio(st.title, stationFill(st.key, S.browse));
     return startRadio('Voyage dans le temps', await timeTravelFill());
@@ -356,7 +384,7 @@
   }
   const HUB_FR = {
     'music.recent.played': 'Écouté récemment', 'music.recent.added': 'Ajouts récents', 'music.recent.played.artists': 'Artistes écoutés récemment',
-    'music.toprated': 'Les mieux notés', 'music.mixes': 'Mixes pour toi', 'music.stations': 'Stations', 'music.anniversary': 'Anniversaires',
+    'music.toprated': 'Les mieux notés', 'music.mixes': 'Mixes pour vous', 'music.stations': 'Stations', 'music.anniversary': 'Anniversaires',
   };
   function hubTitle(h) {
     const id = String(h.hubIdentifier || '').replace(/^hub\./, '').replace(/\.\d+$/, '');
@@ -454,7 +482,7 @@
     const [tracks, albums] = await Promise.all([get(10, 'lastRatedAt:desc'), get(9, 'lastRatedAt:desc').catch(() => [])]);
     const lid = `l${++listSeq}`;
     let html = `<div class="page"><div class="page-head"><h1 class="page-title">Titres aimés<span class="count">${tracks.length}</span></h1></div>`;
-    if (!tracks.length && !albums.length) return { html: html + emptyState('Rien pour l’instant', 'Note un titre 4 ou 5 étoiles (clic droit → J’aime) pour le retrouver ici.') + '</div>' };
+    if (!tracks.length && !albums.length) return { html: html + emptyState('Rien pour l’instant', 'Notez un titre 4 ou 5 étoiles (clic droit → J’aime) pour le retrouver ici.') + '</div>' };
     if (tracks.length) {
       html += `<div class="actions" style="margin-bottom:24px"><button class="btn-play-big" data-act="disc-playlist" data-list="${lid}">${I.play}</button>
         <button class="btn-pill" data-act="disc-playlist" data-shuffle="1" data-list="${lid}">${I.shuffle}Aléatoire</button></div>`;

@@ -1,0 +1,26 @@
+[package]
+name = "larsen-video"
+version = "0.1.0"
+description = "Larsen — vidéo : client de l'API lecteur de gregoarr et pilotage de mpv, sans Tauri"
+edition = "2021"
+publish = false
+
+[dependencies]
+# Même pile TLS que l'application (rustls, racines webpki) : aucune lib système.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+futures = "0.3"
+# IPC de mpv : tube nommé (Windows) ou socket Unix, processus, canaux.
+tokio = { version = "1", features = ["time", "net", "io-util", "process", "sync", "rt"] }
+# Installation de mpv à la demande (mpv/install.rs) : empreinte de l'archive, extraction (deflate, 100 % Rust).
+sha2 = "0.10"
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros"] }
+
+# Objet Job : mpv meurt avec Larsen, même tué de force (voir mpv/process.rs).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Storage_FileSystem"] }

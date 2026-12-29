@@ -53,6 +53,8 @@ const I = {
   logout: stroke('<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l-4-4 4-4M6 12h10"/>'),
   server: stroke('<rect x="4" y="4" width="16" height="7" rx="2"/><rect x="4" y="13" width="16" height="7" rx="2"/><path d="M8 7.5h.01M8 16.5h.01"/>'),
   clock: stroke('<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>'),
+  film: stroke('<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M8 4.5v15M16 4.5v15M3.5 9.5H8M3.5 14.5H8M16 9.5h4.5M16 14.5h4.5"/>'),
+  tv: stroke('<rect x="3" y="5" width="18" height="12" rx="2.5"/><path d="M8.5 20.5h7M12 17v3.5"/>'),
   sparkle: stroke('<path d="M12 3.5l1.9 5.1 5.1 1.9-5.1 1.9L12 17.5l-1.9-5.1L5 10.5l5.1-1.9z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/>'),
   logo: `<svg viewBox="0 0 32 32" fill="none"><defs><linearGradient id="lg" x1="0" y1="0" x2="32" y2="32"><stop stop-color="#8f7bff"/><stop offset="1" stop-color="#ff6aa0"/></linearGradient></defs><rect width="32" height="32" rx="9" fill="url(#lg)"/><path d="M6.5 16c1.6 0 1.9-5.5 3.9-5.5S12.6 21.5 15 21.5s2.4-11 4.6-11 2.2 5.5 3.8 5.5h2.1" stroke="#fff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
 };
@@ -247,9 +249,9 @@ function buildMenu(entries, x, y, sub = false) {
     : `<button data-k="${k}"${it.sub ? ' class="has-sub"' : ''}${it.on ? ' class="on"' : ''}${it.disabled ? ' disabled' : ''}${it.title ? ` title="${esc(it.title)}"` : ''}>${I[it.icon] || ''}<span>${esc(it.label)}</span>${it.badge ? `<small class="ctx-badge">${esc(it.badge)}</small>` : ''}${it.sub ? I.fwd : ''}</button>`).join('');
   document.body.append(m);
   entries.forEach((it, k) => { if (it?.mount) it.mount(m.querySelector(`[data-c="${k}"]`)); });
-  const r = m.getBoundingClientRect();
-  m.style.left = `${clamp(x, 8, innerWidth - r.width - 8)}px`;
-  m.style.top = `${clamp(y, 8, innerHeight - r.height - 8)}px`;
+  // Taille hors animation d'ouverture (`pop` réduit le menu : son rectangle à l'écran serait trop petit).
+  m.style.left = `${clamp(x, 8, Math.max(8, innerWidth - m.offsetWidth - 8))}px`;
+  m.style.top = `${clamp(y, 8, Math.max(8, innerHeight - m.offsetHeight - 8))}px`;
   m.addEventListener('click', (e) => {
     const b = e.target.closest('button[data-k]');
     if (!b || b.disabled) return;
@@ -275,7 +277,7 @@ async function openSub(btn, sub) {
   if (seq !== subSeq || !btn.isConnected || !list?.length) return;
   const r = btn.getBoundingClientRect();
   const m = buildMenu(list, r.right + 4, r.top - 6, true);
-  const w = m.getBoundingClientRect().width;
+  const w = m.offsetWidth;
   if (r.right + 4 + w > innerWidth - 8) m.style.left = `${Math.max(8, r.left - w - 4)}px`;
   m.dataset.for = btn.dataset.k;
   $$('.has-sub.open', btn.parentElement).forEach((x) => x.classList.remove('open'));
@@ -285,6 +287,7 @@ async function openSub(btn, sub) {
 function openMenu(x, y, entries) {
   closeMenu();
   ctxEl = buildMenu(entries, x, y);
+  return ctxEl;
 }
 document.addEventListener('pointerdown', (e) => { if (ctxEl && !e.target.closest('.ctx')) closeMenu(); }, true);
 addEventListener('blur', closeMenu);
@@ -353,7 +356,8 @@ function go(name, arg = null) {
   const cur = H.stack[H.i];
   if (cur && cur.name === name && cur.arg === arg) return;
   if (cur) cur.scroll = main.scrollTop;
-  if (cur && cur.name === 'search' && name === 'search') { H.stack[H.i] = { name, arg }; return render(); }
+  // Recherche (musique : search ; vidéo : vsearch) : la frappe remplace l'entrée au lieu d'empiler.
+  if (cur && cur.name === name && (name === 'search' || name === 'vsearch')) { H.stack[H.i] = { name, arg }; return render(); }
   H.stack = H.stack.slice(0, H.i + 1);
   H.stack.push({ name, arg });
   H.i = H.stack.length - 1;
@@ -369,7 +373,8 @@ async function render() {
   $$('.nav-item').forEach((n) => n.classList.toggle('active', n.dataset.go === entry.name));
   $('#backBtn').disabled = H.i <= 0;
   $('#fwdBtn').disabled = H.i >= H.stack.length - 1;
-  if (entry.name !== 'search') $('#search').value = '';
+  if (entry.name !== 'search' && entry.name !== 'vsearch') $('#search').value = '';
+  window.OndeVideo?.onRender(entry.name); // vues vidéo (video.js) : sélecteur de bibliothèque masqué, recherche vidéo
   const spin = setTimeout(() => { if (seq === renderSeq) main.innerHTML = '<div class="loading"><div class="spinner"></div></div>'; }, 180);
   LISTS.clear();
   // Serveur de la page : celui de l'élément affiché, sinon le serveur parcouru (api() s'y adresse par défaut).
@@ -436,10 +441,12 @@ const VIEWS = {
     const plex = isSubSrv(S.home) ? [] : remember(items(await api('/playlists?playlistType=audio', { ttl: MIN, srv: S.home })).filter((p) => !p.smart || p.leafCount));
     // Sources Subsonic : leurs playlists (chacune reste propre à son serveur).
     const subs = window.OndeSub ? await OndeSub.allPlaylists() : [];
-    const list = [...plex, ...remember(subs)];
+    // Les plus récemment modifiées d'abord (Plex : updatedAt ; Subsonic : changed), puis ajout.
+    const when = (p) => Number(p.updatedAt) || Number(p.addedAt) || 0;
+    const list = [...plex, ...remember(subs)].sort((a, b) => when(b) - when(a));
     return {
       html: `<div class="page"><div class="page-head"><h1 class="page-title">Playlists<span class="count">${list.length}</span></h1></div>
-        ${list.length ? `<div class="grid">${list.map(playlistCard).join('')}</div>` : emptyState('Aucune playlist', 'Crée des playlists sur ton serveur, elles apparaîtront ici.')}</div>`,
+        ${list.length ? `<div class="grid">${list.map(playlistCard).join('')}</div>` : emptyState('Aucune playlist', 'Créez des playlists sur votre serveur, elles apparaîtront ici.')}</div>`,
     };
   },
 
@@ -528,7 +535,7 @@ const VIEWS = {
   },
 
   async search(q) {
-    if (!q) return { html: emptyState('Recherche', 'Tape un artiste, un album ou un titre.') };
+    if (!q) return { html: emptyState('Recherche', 'Tapez un artiste, un album ou un titre.') };
     const mc = await api(`/hubs/search?query=${encodeURIComponent(q)}&limit=12&sectionId=${S.section.key}`);
     const hubs = mc.Hub || [];
     const get = (type) => remember(items(hubs.find((h) => h.type === type) || {}));
@@ -575,9 +582,21 @@ function pickSource(t) {
   const rank = (x) => { const c = S.servers[x._srv] || {}; return (CONN_RANK[c.kind] ?? 2) * 1e6 + (c.latency_ms || 9e5); };
   return [...list].sort((a, b) => rank(a) - rank(b))[0];
 }
+// Titre mis en file : la copie choisie, avec ses copies de rechange (`_alts`).
+const queued = (t) => (t?._alts?.length > 1 ? { ...pickSource(t), _alts: t._alts } : pickSource(t));
+// Lisible tel quel, ou par une autre de ses copies.
+const reachable = (t) => playable(t) || OndeDedupe.spares(t, playable).length > 0;
+// Remplace le titre en cours par une autre de ses copies (serveur tombé, fichier illisible). Rend la copie, ou null.
+function swapCopy(t) {
+  const spare = OndeDedupe.spares(t, playable);
+  if (!spare.length) return null;
+  const to = { ...pickSource({ _alts: spare }), _alts: t._alts, _tried: [...(t._tried || []), t] };
+  for (const list of [P.queue, P.original]) { const i = list.indexOf(t); if (i >= 0) list[i] = to; }
+  return to;
+}
 function nextIndex(from = P.i) {
-  for (let i = from + 1; i < P.queue.length; i++) if (playable(P.queue[i])) return i;
-  if (P.repeat === 'all') for (let i = 0; i <= from && i < P.queue.length; i++) if (playable(P.queue[i])) return i;
+  for (let i = from + 1; i < P.queue.length; i++) if (reachable(P.queue[i])) return i;
+  if (P.repeat === 'all') for (let i = 0; i <= from && i < P.queue.length; i++) if (reachable(P.queue[i])) return i;
   return -1;
 }
 function skippedToast(from, to) {
@@ -617,7 +636,7 @@ const duration = () => { const d = audio.duration; return isFinite(d) && d > 0 ?
 
 function playTracks(tracks, start = 0, shuffle = false) {
   if (!tracks?.length) return;
-  tracks = tracks.map(pickSource);
+  tracks = tracks.map(queued);
   P.original = [...tracks];
   if (shuffle) P.shuffle = true;
   if (P.shuffle) {
@@ -635,7 +654,8 @@ function load(play = true) {
   const t = P.cur;
   if (!t) return;
   if (!playable(t)) {
-    // Serveur d'un ami hors ligne : on passe au suivant jouable.
+    // Serveur hors ligne : une autre copie du même titre, sinon le suivant jouable.
+    if (swapCopy(t)) return load(play);
     const i = nextIndex();
     if (i < 0 || i === P.i) { toast(`Serveur « ${srvName(t._srv)} » hors ligne`); return; }
     skippedToast(P.i, i);
@@ -688,7 +708,7 @@ function cycleRepeat() {
 }
 function playNext(tracks) {
   if (!P.cur) return playTracks(tracks);
-  tracks = tracks.map(pickSource);
+  tracks = tracks.map(queued);
   P.queue.splice(P.i + 1, 0, ...tracks);
   const oi = P.original.indexOf(P.cur);
   P.original.splice(oi + 1, 0, ...tracks);
@@ -697,7 +717,7 @@ function playNext(tracks) {
 }
 function enqueue(tracks, { silent = false } = {}) {
   if (!P.cur) return playTracks(tracks);
-  tracks = tracks.map(pickSource);
+  tracks = tracks.map(queued);
   P.queue.push(...tracks);
   P.original.push(...tracks);
   if (!silent) toast(tracks.length > 1 ? `${tracks.length} titres ajoutés à la file` : `« ${tracks[0].title} » ajouté à la file`);
@@ -754,19 +774,24 @@ audio.addEventListener('error', () => {
   // Le moteur a déjà tenté le transcodage avant de signaler l'erreur.
   const t = P.cur;
   if (!t || !P.wantPlay) return;
+  // Le titre existe ailleurs : on bascule sur une autre copie plutôt que de le sauter.
+  const other = () => { const to = P.cur === t && swapCopy(t); if (to) { toast(`« ${t.title} » lu depuis « ${srvName(srvOf(to))} »`); load(true); } return !!to; };
   if (isFar(t)) {
     // Titre d'un ami ou d'une source Subsonic : son serveur répond-il encore ? Sinon on saute ses titres (sans compter d'erreur).
     (isSub(t) ? OndeSub.ping(t._srv) : getOn(t._srv, '/identity')).then(() => {
+      if (other()) return;
       P.errors++;
       toast(`Impossible de lire « ${t.title} »`);
       if (P.errors < 4 && nextIndex() >= 0) setTimeout(next, 600);
     }, () => {
       window.OndeMulti?.markOffline(t._srv);
+      if (other()) return;
       toast(`Serveur « ${srvName(t._srv)} » hors ligne : ses titres sont ignorés`);
       if (P.cur === t && nextIndex() >= 0) setTimeout(next, 300);
     });
     return;
   }
+  if (other()) return;
   P.errors++;
   toast(`Impossible de lire « ${t.title} »`);
   if (P.errors < 4 && nextIndex() >= 0) setTimeout(next, 600);
@@ -892,7 +917,7 @@ function renderQueue() {
   $('#npNext').innerHTML = upcoming.slice(0, 4).map((t, k) => qItem(t, P.i + 1 + k, false)).join('')
     || '<div class="q-a" style="padding:8px 0">Fin de la file d’attente.</div>';
   if (document.body.classList.contains('queue-open')) {
-    $('#qList').innerHTML = !P.cur ? '<div class="q-empty">La file d’attente est vide.<br>Lance un album pour commencer.</div>'
+    $('#qList').innerHTML = !P.cur ? '<div class="q-empty">La file d’attente est vide.<br>Lancez un album pour la remplir.</div>'
       : `<div class="q-label">En cours</div>${qItem(P.cur, P.i, true)}
     ${upcoming.length ? `<div class="q-label">À suivre · ${P.queue.length - P.i - 1}</div>${upcoming.map((t, k) => qItem(t, P.i + 1 + k, false)).join('')}` : ''}`;
   }
@@ -906,7 +931,8 @@ function saveQueue() {
   saveTimer = setTimeout(() => {
     try {
       const start = Math.max(0, P.i - 50);
-      const slim = (t) => ({
+      const slim = (t) => ({ ...slim1(t), ...(t._alts?.length > 1 ? { _alts: t._alts.map(slim1) } : {}) });
+      const slim1 = (t) => ({
         ratingKey: t.ratingKey, title: t.title, duration: t.duration, index: t.index,
         parentRatingKey: t.parentRatingKey, parentTitle: t.parentTitle, parentThumb: t.parentThumb, parentYear: t.parentYear,
         grandparentRatingKey: t.grandparentRatingKey, grandparentTitle: t.grandparentTitle, originalTitle: t.originalTitle, thumb: t.thumb,
@@ -968,7 +994,8 @@ const ACTIONS = {
   'play-playlist': (el) => withTracks(playlistTracks(el.dataset.id), (t) => playTracks(t, 0, !!el.dataset.shuffle)),
   'enqueue-album': (el) => withTracks(albumTracks(el.dataset.id), enqueue),
   'play-track': (el) => playTracks(LISTS.get(el.dataset.list) || [], +el.dataset.i),
-  'mix': () => withTracks(window.OndeMulti?.active() ? OndeMulti.mix(150)
+  // Suit la bibliothèque choisie dans le sélecteur : « Toutes les bibliothèques » → toutes, sinon celle-là seule.
+  'mix': () => withTracks(window.OndeMulti?.merged() ? OndeMulti.mix(150)
     : browsingSub() ? OndeSub.random(S.browse || S.home, 150, { folder: S.section?.key })
       : api(`/library/sections/${S.section.key}/all?type=10&sort=random&X-Plex-Container-Start=0&X-Plex-Container-Size=150`).then(items), (t) => playTracks(t, 0)),
   'album-sort': (el) => { localStorage.setItem('onde.albumSort', el.dataset.sort); render(); },
@@ -1040,12 +1067,15 @@ let searchTimer;
 $('#search').addEventListener('input', (e) => {
   clearTimeout(searchTimer);
   const q = e.target.value.trim();
+  // Une seule recherche : musique, et films et séries quand un serveur vidéo répond (video.js).
   searchTimer = setTimeout(() => { if (q) go('search', q); }, 260);
 });
 $('#search').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.target.value = ''; e.target.blur(); } });
 
 /* Clavier */
 document.addEventListener('keydown', (e) => {
+  // Séance vidéo (video.js) : Espace, flèches, M, F et Échap pilotent la vidéo.
+  if (!e.target.closest('input, textarea') && window.OndeVideo?.key(e)) return;
   if (e.target.closest('input, textarea') || !S.section) return;
   const k = e.key;
   if (k === ' ') { e.preventDefault(); toggle(); }
@@ -1071,8 +1101,9 @@ document.addEventListener('mouseup', (e) => { if (e.button === 3) back(); if (e.
 
 if ('mediaSession' in navigator) {
   const ms = navigator.mediaSession;
-  ms.setActionHandler('play', () => audio.play());
-  ms.setActionHandler('pause', () => audio.pause());
+  // Séance vidéo (video.js) : lecture et pause vont à la vidéo.
+  ms.setActionHandler('play', () => { if (!window.OndeVideo?.media('play')) audio.play(); });
+  ms.setActionHandler('pause', () => { if (!window.OndeVideo?.media('pause')) audio.pause(); });
   ms.setActionHandler('nexttrack', next);
   ms.setActionHandler('previoustrack', prev);
 }
@@ -1086,10 +1117,12 @@ function showAuth(state, data) {
   clearInterval(pollTimer);
   const b = $('#authBody');
   const msg = typeof data === 'string' && data ? `<div class="auth-msg">${esc(data)}</div>` : '';
-  $('.auth .tag').textContent = 'Ta musique, enfin belle.';
+  $('.auth .tag').textContent = 'Musique et films, chez vous.';
   if (state === 'welcome' && window.OndeSources) {
     // Aucune source : Plex (connexion par le navigateur) ou Subsonic / OpenSubsonic.
     OndeSources.welcome(b, msg);
+  } else if (state === 'gregoarr' && window.OndeSources) {
+    OndeSources.gregoarrForm(b, msg);
   } else if (state === 'subsonic' && window.OndeSources) {
     OndeSources.subsonicForm(b, msg);
   } else if (state === 'start' || state === 'welcome') {
@@ -1099,11 +1132,11 @@ function showAuth(state, data) {
   } else if (state === 'loading') {
     b.innerHTML = `<div class="auth-wait"><div class="spinner"></div><p>${esc(data || 'Un instant…')}</p></div>`;
   } else if (state === 'waiting') {
-    b.innerHTML = `<div class="auth-wait"><div class="spinner"></div><p>Valide la connexion dans la page Plex qui vient de s’ouvrir dans ton navigateur.</p></div>
+    b.innerHTML = `<div class="auth-wait"><div class="spinner"></div><p>Validez la connexion dans la page Plex qui vient de s’ouvrir dans votre navigateur.</p></div>
       <button class="link" data-auth="cancel">Annuler</button>`;
   } else if (state === 'servers') {
-    b.innerHTML = `<p style="margin-bottom:16px">Choisis ton serveur :</p>${data.map((s) => `<button class="srv" data-auth="server" data-id="${esc(s.machine_id)}">
-      <span class="dot${s.online ? '' : ' off'}"></span><b>${esc(s.name)}</b><small>${s.owned ? 'à toi' : 'partagé'}${s.online ? '' : ' · hors ligne'}</small></button>`).join('')}
+    b.innerHTML = `<p style="margin-bottom:16px">Choisissez votre serveur :</p>${data.map((s) => `<button class="srv" data-auth="server" data-id="${esc(s.machine_id)}">
+      <span class="dot${s.online ? '' : ' off'}"></span><b>${esc(s.name)}</b><small>${s.owned ? 'à vous' : 'partagé'}${s.online ? '' : ' · hors ligne'}</small></button>`).join('')}
       <button class="link" data-auth="logout">Changer de compte</button>`;
   } else if (state === 'manual') {
     b.innerHTML = `${msg}<form id="manualForm"><input class="field" name="uri" placeholder="http://192.168.1.10:32400" required>
@@ -1129,6 +1162,7 @@ auth.addEventListener('click', (e) => {
   else if (a === 'back' || a === 'cancel') showAuth(S.noSource ? 'welcome' : 'start');
   else if (a === 'sources') showAuth('welcome');
   else if (a === 'subsonic') showAuth('subsonic');
+  else if (a === 'gregoarr') showAuth('gregoarr');
   else if (a === 'server') connectTo(el.dataset.id);
   else if (a === 'logout') logout();
 });
@@ -1146,7 +1180,7 @@ async function loginPlex() {
   } catch (e) { showAuth('start', String(e)); }
 }
 async function chooseServer() {
-  showAuth('loading', 'Recherche de tes serveurs…');
+  showAuth('loading', 'Recherche de vos serveurs…');
   try {
     const list = await invoke('list_servers');
     if (!list.length) return showAuth('start', 'Aucun serveur Plex trouvé sur ce compte.');
@@ -1199,6 +1233,8 @@ async function startApp() {
   auth.classList.add('hidden');
   $('#serverName').textContent = S.server.name;
   if (!S.sections.length) {
+    // Pas de bibliothèque musicale, mais un serveur vidéo répond (video.js) : on ouvre les films.
+    if (await window.OndeVideo?.ready()) { H.stack = []; H.i = -1; return go('movies'); }
     main.innerHTML = emptyState('Aucune bibliothèque musicale', 'Ce serveur Plex n’a pas de bibliothèque de type Musique.');
     return;
   }

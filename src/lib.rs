@@ -4,7 +4,7 @@
 //!
 //! Propre au bureau (`#[cfg(desktop)]`) : zone de notification, SMTC, mini-lecteur
 //! (desktop.rs), mises à jour intégrées (update.rs), instance unique, lancement au démarrage
-//! et raccourcis globaux (system.rs). Sur mobile, mobile.rs et update_mobile.rs fournissent
+//! et raccourcis globaux (system.rs), vidéo (video.rs). Sur mobile, mobile.rs et update_mobile.rs fournissent
 //! les mêmes commandes (erreur claire, ou relais vers le lecteur natif), et native_audio.rs
 //! construit côté Rust les URL de flux (jeton compris) passées au plugin native-audio.
 
@@ -13,6 +13,7 @@ mod desktop;
 #[cfg(mobile)]
 #[path = "mobile.rs"]
 mod desktop;
+mod acquire;
 mod index;
 mod jam;
 mod listens;
@@ -21,7 +22,10 @@ mod lyrics;
 mod multi;
 mod native_audio;
 mod plex;
+mod reco;
 mod stream;
+mod link;
+mod open;
 mod subsonic;
 mod system;
 #[cfg(desktop)]
@@ -29,6 +33,12 @@ mod update;
 #[cfg(mobile)]
 #[path = "update_mobile.rs"]
 mod update;
+#[cfg(desktop)]
+mod pvideo;
+#[cfg(desktop)]
+mod video;
+#[cfg(desktop)]
+mod vlib;
 
 use plex::{Config, ServerInfo};
 use serde::Serialize;
@@ -283,7 +293,13 @@ pub fn run() {
             app.manage(state);
             app.manage(index::Index::default());
             app.manage(update::Pending::default());
-            app.manage(listens::Listens::new(app.path().app_config_dir()?, http_l));
+            #[cfg(desktop)]
+            app.manage(video::Video::new(app.path().app_config_dir()?, app.path().app_local_data_dir()?));
+            let listens = listens::Listens::new(app.path().app_config_dir()?, http_l.clone());
+            app.manage(reco::Reco::new(app.path().app_config_dir()?, http_l.clone(), &listens));
+            // Recherche hors bibliothèque (Service musical branché + interrupteur) : voir acquire/mod.rs.
+            app.manage(acquire::Acquire::new(http_l));
+            app.manage(listens);
             listens::spawn_flusher(app.handle());
             live::spawn(app.handle());
             system::setup(app)?;
@@ -319,6 +335,10 @@ pub fn run() {
             subsonic::sources_remove,
             subsonic::sources_set,
             subsonic::subsonic_get,
+            link::gregoarr_link_start,
+            link::gregoarr_link_open,
+            link::gregoarr_link_poll,
+            link::gregoarr_link_cancel,
             index::index_status,
             index::index_sync,
             index::index_cancel,
@@ -348,11 +368,62 @@ pub fn run() {
             listens::listens_configure,
             listens::listens_test,
             listens::listens_add,
+            reco::reco_sources,
+            reco::reco_save,
+            reco::reco_remove,
+            reco::reco_test,
+            reco::reco_get,
+            reco::reco_keep,
+            reco::reco_import,
+            acquire::acquire_status,
+            acquire::acquire_search,
+            acquire::acquire_preview,
+            acquire::acquire_request,
+            acquire::acquire_album,
+            acquire::acquire_list,
+            acquire::acquire_queue,
+            acquire::acquire_retry,
+            acquire::acquire_cancel_tracks,
+            acquire::acquire_delete,
             update::update_check,
             update::update_install,
             jam::jam_take_link,
-            jam::jam_identity
+            open::open_take,
+            jam::jam_identity,
+            #[cfg(desktop)]
+            video::video_status,
+            #[cfg(desktop)]
+            video::video_frame,
+            #[cfg(desktop)]
+            video::video_get,
+            #[cfg(desktop)]
+            video::video_link,
+            #[cfg(desktop)]
+            video::video_play,
+            #[cfg(desktop)]
+            video::video_ctl,
+            #[cfg(desktop)]
+            video::video_state,
+            #[cfg(desktop)]
+            video::video_set,
+            #[cfg(desktop)]
+            video::video_watched,
+            #[cfg(desktop)]
+            video::video_dedup_report,
+            #[cfg(desktop)]
+            video::video_mpv_install,
+            #[cfg(desktop)]
+            video::video_mpv_cancel,
+            #[cfg(desktop)]
+            video::video_mpv_remove
         ])
-        .run(tauri::generate_context!())
-        .expect("erreur au lancement de Larsen");
+        .build(tauri::generate_context!())
+        .expect("erreur au lancement de Larsen")
+        .run(|_app, _event| {
+            // Sortie de Larsen, quel qu'en soit le chemin : mpv (vidéo) ne lui survit pas.
+            #[cfg(desktop)]
+            if let tauri::RunEvent::Exit = _event {
+                video::shutdown(_app);
+            }
+        });
 }

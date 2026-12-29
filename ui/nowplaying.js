@@ -206,7 +206,7 @@
     // 3) texte simple du serveur, ou rien
     if (plex) return showLyrics(plex, src);
     if (plexErr) { LYR.rk = null; return lyrMsg(`Paroles indisponibles (${esc(String(plexErr))}).`); }
-    lyrMsg(window.OndePrefs?.get('lrclib') ? 'Pas de paroles pour ce titre.' : 'Pas de paroles pour ce titre. Tu peux activer LRCLIB dans Réglages › Lecture › Paroles.');
+    lyrMsg(window.OndePrefs?.get('lrclib') ? 'Pas de paroles pour ce titre.' : 'Pas de paroles pour ce titre. Vous pouvez activer LRCLIB dans Réglages › Lecture › Paroles.');
   }
   // Activer ou couper LRCLIB recharge les paroles affichées
   window.OndePrefs?.on((patch) => { if ('lrclib' in patch && tab === 'lyrics') loadLyrics(true); });
@@ -472,6 +472,7 @@
   }
   if (T?.event?.listen) {
     T.event.listen('onde://media', ({ payload: a }) => {
+      if (window.OndeVideo?.media(a)) return; // séance vidéo (video.js) : les touches multimédia la pilotent
       if (a && typeof a === 'object' && 'seek' in a) return PL.seek(+a.seek);
       ({
         play: PL.play, pause: PL.pause, toggle: PL.toggle, next: PL.next, prev: PL.prev, stop: PL.pause,

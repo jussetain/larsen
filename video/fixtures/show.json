@@ -1,0 +1,14 @@
+{"type":"show","id":4,"tmdbId":70523,"title":"Dark","year":2017,"overview":"Quatre familles, une disparition.","runtimeMin":55,"kind":"series",
+ "poster":"/gregoarr/api/player/v1/images/AQMAAwAAAACE0vqm3xk/w500/apbrbWs8M9lyOpJYU5WXrpFbk1Z.jpg",
+ "backdrop":"/gregoarr/api/player/v1/images/AQMAAwAAAACE0vqm3xk/w1280/3lBDg3i6nn5R2NKFCJ6oKyUo2j5.jpg",
+ "airDate":"2017-12-01","available":true,"addedAt":"2026-10-11T19:02:11Z",
+ "seasons":[{"number":1,"episodeCount":2,"availableCount":1,"episodes":[
+  {"type":"episode","id":41,"tmdbId":70523,"title":"Secrets","year":2017,"overview":"Un garçon disparaît.","runtimeMin":51,"kind":"series",
+   "poster":"/gregoarr/api/player/v1/images/AQMAAwAAAACE0vqm3xk/w500/apbrbWs8M9lyOpJYU5WXrpFbk1Z.jpg",
+   "backdrop":"/gregoarr/api/player/v1/images/AQMAAwAAAACE0vqm3xk/w1280/3lBDg3i6nn5R2NKFCJ6oKyUo2j5.jpg",
+   "still":"/gregoarr/api/player/v1/images/AQMAAwAAAACE0vqm3xk/w500/8eW6NpP7mJcvYtZ0qvYwZc0yq0J.jpg",
+   "show":{"id":4,"title":"Dark"},"season":1,"episode":1,"airDate":"2017-12-01","available":true,"addedAt":"2026-10-11T19:02:11Z",
+   "media":{"container":"matroska","durationMs":3071000,"height":1080,"videoCodec":"h264","audio":["de"],"subtitles":["fr"]}},
+  {"type":"episode","id":42,"tmdbId":70523,"title":"Mensonges","year":2017,"runtimeMin":44,"kind":"series",
+   "show":{"id":4,"title":"Dark"},"season":1,"episode":2,"airDate":"2017-12-01","available":false}
+ ]}]}

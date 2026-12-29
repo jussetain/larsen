@@ -1,0 +1,3 @@
+{"movies":[{"type":"movie","id":12,"title":"Dune","year":2021,"poster":"/gregoarr/api/player/v1/images/AQMAAwAAAACE0vqm3xk/w500/d5NXSklXo0qyIYkgV94XAgMIckC.jpg","available":true}],
+ "shows":[],
+ "episodes":[{"type":"episode","id":41,"title":"Secrets","kind":"series","still":"/gregoarr/api/player/v1/images/AQMAAwAAAACE0vqm3xk/w500/8eW6NpP7mJcvYtZ0qvYwZc0yq0J.jpg","show":{"id":4,"title":"Dark"},"season":1,"episode":1,"available":true}]}

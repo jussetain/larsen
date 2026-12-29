@@ -232,7 +232,7 @@ async fn reconnect(app: &App, id: &str) -> Result<Remote, String> {
         .await?
         .into_iter()
         .find(|r| r.client_identifier == id)
-        .ok_or("Ce serveur n'est plus partagé avec ton compte.")?;
+        .ok_or("Ce serveur n'est plus partagé avec votre compte.")?;
     let mut s = connect_res(&app.http, &c.client_id, &res).await;
     let mut m = app.reg.map.lock().unwrap();
     if let Some(old) = m.get(id) {
@@ -297,6 +297,22 @@ pub(crate) async fn send_on(app: &App, id: &str, method: Method, path: &str) -> 
             }
         }
     }
+}
+
+/// Tests (reco/resolve.rs) : inscrit un serveur d'ami « en ligne » dans le registre, sans plex.tv.
+#[cfg(test)]
+pub(crate) fn test_insert(app: &App, machine_id: &str, name: &str, uri: &str, token: &str) {
+    let r = Remote {
+        machine_id: machine_id.into(),
+        name: name.into(),
+        status: "online".into(),
+        kind: "remote".into(),
+        uri: uri.into(),
+        token: token.into(),
+        checked: Some(Instant::now()),
+        ..Default::default()
+    };
+    app.reg.map.lock().unwrap().insert(machine_id.into(), r);
 }
 
 fn method(m: &str) -> Result<Method, String> {

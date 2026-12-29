@@ -1,4 +1,21 @@
 {
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Larsen",
+        "width": 1320,
+        "height": 840,
+        "minWidth": 520,
+        "minHeight": 420,
+        "center": true,
+        "visible": false,
+        "decorations": false,
+        "transparent": true,
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,HardwareMediaKeyHandling,AudioServiceOutOfProcess"
+      }
+    ]
+  },
   "bundle": {
     "resources": { "resources/WebView2Loader.dll": "WebView2Loader.dll" }
   }

@@ -291,7 +291,7 @@
       <div class="lib-bar"><span class="chip" title="Les filtres ne s’appliquent qu’à une bibliothèque à la fois (sélecteur en haut)">${I.users}Index local${when ? ` du ${esc(when)}` : ''}</span><span class="lib-sp"></span>
         <div class="seg lib-mode"><button class="${grid ? 'on' : ''}" data-act="lib-mode" data-mode="grid" title="Grille">${I.grid}</button><button class="${grid ? '' : 'on'}" data-act="lib-mode" data-mode="list" title="Liste">${I.list}</button></div></div>
       ${total ? `<div class="lib-body">${grid ? '' : LIST_HEAD(view === 'albums' ? 'Album' : 'Artiste')}<div class="vlist${grid ? ' is-grid' : ' is-list'}"></div>${azHtml(starts)}</div>`
-        : emptyState(cfg.empty, 'L’index local est vide : lance une synchronisation dans Réglages › Bibliothèque commune.')}</div>`;
+        : emptyState(cfg.empty, 'L’index local est vide : lancez une synchronisation dans Réglages › Bibliothèque commune.')}</div>`;
     return {
       html,
       after: (root) => {
@@ -398,7 +398,7 @@
       <div class="lib-bar"><span class="chip" title="Écoutes, notes et filtres ne sont disponibles que bibliothèque par bibliothèque (sélecteur en haut)">${I.users}Index local${when ? ` du ${esc(when)}` : ''}</span>
         <span class="lib-sp"></span>${total ? `<button class="btn-pill" data-act="lib-tracks-play">${I.play}Lire</button><button class="btn-pill" data-act="lib-tracks-play" data-shuffle="1">${I.shuffle}Aléatoire</button>` : ''}</div>
       ${total ? `<div class="tracks with-cover lib-tracks"><div class="thead"><span></span>${head}</div><div class="vlist is-list"></div></div>`
-        : emptyState('Aucun titre', 'L’index local est vide : lance une synchronisation dans Réglages › Bibliothèque commune.')}</div>`;
+        : emptyState('Aucun titre', 'L’index local est vide : lancez une synchronisation dans Réglages › Bibliothèque commune.')}</div>`;
     const reg = (pg, list) => LISTS.set(lid(pg), list);
     return {
       html,
@@ -834,7 +834,9 @@
       (isSubSrv(S.home) ? OndeSub.playlists(S.home) : api('/playlists?playlistType=audio', { ttl: MIN, srv: S.home }).then(items)).catch(() => []),
       browsingSub() && S.browse !== S.home ? OndeSub.playlists(S.browse).catch(() => []) : [],
     ]).then((a) => a.flat());
-    if (window.OndeMulti?.active()) {
+    // La recherche suit la bibliothèque choisie dans le sélecteur : « Toutes les bibliothèques »
+    // → toutes celles cochées ; sinon la bibliothèque affichée, et elle seule.
+    if (window.OndeMulti?.merged()) {
       const pls = await plsP;
       const fin = (m) => finishSearch(q, limit, m, pls);
       return fin(await OndeMulti.search(q, limit, (m) => onPartial?.(fin(m))));
@@ -845,7 +847,8 @@
       return finishSearch(q, limit, r, pls);
     }
     const [mc, pls] = await Promise.all([
-      api(`/hubs/search?query=${enc(q)}&limit=${limit}&sectionId=${sid()}`, { ttl: MIN }),
+      // Serveur de la bibliothèque choisie, même si la page ouverte vient d'un autre serveur (S.view).
+      api(`/hubs/search?query=${enc(q)}&limit=${limit}&sectionId=${sid()}`, { ttl: MIN, srv: S.browse || S.home }),
       plsP,
     ]);
     const hubs = mc.Hub || [];
@@ -936,7 +939,7 @@
   function srRecent() {
     const list = recents();
     SR.list = [];
-    if (!list.length) { srShow('<div class="sr-empty">Cherche un artiste, un album, un titre ou une playlist.<br><span>↑ ↓ pour naviguer, Entrée pour ouvrir.</span></div>'); return; }
+    if (!list.length) { srShow('<div class="sr-empty">Cherchez un artiste, un album, un titre ou une playlist.<br><span>↑ ↓ pour naviguer, Entrée pour ouvrir.</span></div>'); return; }
     srShow(`<div class="sr-label sr-head">Recherches récentes<button class="link" data-sr-clear="1">Effacer</button></div>${list.map((q, k) => {
       SR.list.push({ kind: 'recent', m: { title: q } });
       return `<div class="sr-item sr-recent" data-sr="${k}"><span>${I.clock}</span><div class="sr-t">${esc(q)}</div><button class="q-rm" data-sr-rm="${esc(q)}" title="Retirer">${I.x}</button></div>`;
@@ -1009,10 +1012,10 @@
     if (!q) {
       const list = recents();
       return { html: `<div class="page lib-page"><div class="page-head"><h1 class="page-title">Recherche</h1></div>
-        ${list.length ? `<h2 class="section-title" style="margin-top:0">Recherches récentes</h2><div class="chips">${list.map((x) => `<span class="chip" data-act="lib-search" data-q="${esc(x)}">${esc(x)}</span>`).join('')}</div>` : emptyState('Recherche', 'Tape un artiste, un album ou un titre.')}</div>` };
+        ${list.length ? `<h2 class="section-title" style="margin-top:0">Recherches récentes</h2><div class="chips">${list.map((x) => `<span class="chip" data-act="lib-search" data-q="${esc(x)}">${esc(x)}</span>`).join('')}</div>` : emptyState('Recherche', 'Tapez un artiste, un album ou un titre.')}</div>` };
     }
-    if (!window.OndeMulti?.active()) return { html: searchPage(q, await searchAll(q, 24)) };
-    // Bibliothèque commune : la page s'affiche dès les premiers résultats, puis se complète.
+    if (!window.OndeMulti?.merged()) return { html: searchPage(q, await searchAll(q, 24)) };
+    // Toutes les bibliothèques : la page s'affiche dès les premiers résultats, puis se complète.
     let first, update = null;
     const firstP = new Promise((res) => { first = res; });
     const done = searchAll(q, 24, (r) => { first(r); update?.(r); });
@@ -1026,13 +1029,18 @@
       },
     };
   };
+  let lastSearch = null; // dernière page de résultats : { q, r } (recherche hors bibliothèque, ui/acquire.js)
   function searchPage(q, r) {
+    lastSearch = { q, r };
     const busy = r.pending ? '<span class="sr-pending inline">Recherche dans les autres bibliothèques…</span>' : '';
+    // Films, séries et épisodes trouvés par le serveur vidéo (video.js), en tête de page.
+    const video = window.OndeVideo?.searchHtml(q) || '';
     if (!r.artists.length && !r.albums.length && !r.tracks.length && !r.playlists.length) {
+      if (video) return `<div class="page lib-page"><div class="page-head"><div><div class="kicker">Recherche</div><h1 class="page-title">« ${esc(q)} »</h1></div>${busy}</div>${video}</div>`;
       return r.pending ? `<div class="page lib-page"><div class="page-head"><div><div class="kicker">Recherche</div><h1 class="page-title">« ${esc(q)} »</h1></div></div>${busy}</div>`
         : `<div class="page">${emptyState('Aucun résultat', `Rien trouvé pour « ${q} ».`)}</div>`;
     }
-    let html = `<div class="page lib-page"><div class="page-head"><div><div class="kicker">Recherche${window.OndeMulti?.active() ? ` · ${OndeMulti.libCount()} bibliothèques` : ''}</div><h1 class="page-title">« ${esc(q)} »</h1></div>${busy}</div>`;
+    let html = `<div class="page lib-page"><div class="page-head"><div><div class="kicker">Recherche${window.OndeMulti?.merged() ? ` · ${plural(OndeMulti.libCount(), 'bibliothèque')}` : ''}</div><h1 class="page-title">« ${esc(q)} »</h1></div>${busy}</div>${video}`;
     const b = r.best;
     if (b) {
       const bm = pickSource(b.m);
@@ -1113,6 +1121,8 @@
   window.OndeLibrary = {
     sorts: SORTS,
     getPrefs: prefs,
+    /** Résultats de la page de recherche affichée en dernier : { q, r: { artists, albums, tracks, playlists, pending } } | null. */
+    lastSearch: () => lastSearch,
     /** Tri / affichage par défaut d'une vue : setDefault('albums', { sort: 'year:desc', mode: 'list' }). */
     setDefault(v, patch) { if (DEFAULTS[v]) { Object.assign(DEFAULTS[v], patch); setPrefs(v, patch); } },
     home: {

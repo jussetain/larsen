@@ -86,6 +86,17 @@ fn n(v: &Value, k: &str) -> i64 {
     }
 }
 
+/// Index écrit avec une règle plus ancienne : ses clés ne sont plus comparables aux nouvelles.
+/// La prochaine synchronisation relit donc tout (pas d'incrémental), une seule fois.
+fn adopt_rule(c: &Connection) -> rusqlite::Result<()> {
+    // La date effacée suffit : une bibliothèque ne la retrouve qu'après une synchro complète réussie.
+    if larsen_index::rule_version(c) < larsen_index::RULE_VERSION {
+        c.execute("UPDATE libraries SET synced_at=NULL", [])?;
+        larsen_index::set_rule_version(c)?;
+    }
+    Ok(())
+}
+
 impl Index {
     /// Ouvre (et crée au besoin) la base. Appelé seulement quand l'utilisateur a activé l'index.
     fn with<T>(&self, h: &AppHandle, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T, String> {
@@ -97,6 +108,7 @@ impl Index {
             }
             let c = Connection::open(&p).map_err(|e| e.to_string())?;
             init(&c).map_err(|e| e.to_string())?;
+            adopt_rule(&c).map_err(|e| e.to_string())?;
             *g = Some(c);
         }
         f(g.as_ref().unwrap()).map_err(|e| e.to_string())
@@ -459,6 +471,21 @@ pub fn index_query(kind: String, sort: String, start: i64, size: i64, libs: Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_index_is_fully_resynced_once() {
+        let c = Connection::open_in_memory().unwrap();
+        init(&c).unwrap();
+        c.execute("INSERT INTO libraries(id, machine_id, key, title, synced_at) VALUES('abc/3','abc','3','Musique',1700000000)", []).unwrap();
+        let synced = |c: &Connection| c.query_row("SELECT synced_at FROM libraries WHERE id='abc/3'", [], |r| r.get::<_, Option<i64>>(0)).unwrap();
+        // Index d'une version précédente : la date de synchro est effacée, la prochaine relit tout.
+        adopt_rule(&c).unwrap();
+        assert_eq!(synced(&c), None);
+        // Une fois la règle adoptée, les synchros suivantes redeviennent incrémentales.
+        c.execute("UPDATE libraries SET synced_at=1800000000", []).unwrap();
+        adopt_rule(&c).unwrap();
+        assert_eq!(synced(&c), Some(1_800_000_000));
+    }
     /// Plex + Subsonic : rapprochement par MusicBrainz, sinon par texte (pas si les MBID diffèrent).
     #[test]
     fn merge_subsonic() {

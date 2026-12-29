@@ -171,3 +171,22 @@ html:not(.ios) body.mini .pb-cover { border-radius: 10px; }
   html:not(.ios) .np-next { min-height: 60vh; }
   html:not(.ios) .np-viz { left: 0; width: 100%; }
 }
+
+/* ── Fenêtre large : rail avec libellés, en deux groupes (Vidéo, Musique) ── */
+@media (min-width: 1101px) {
+  html:not(.ios) body:not(.mini) { --rail: 204px; }
+  html:not(.ios) body:not(.mini) .rail { align-items: stretch; gap: 2px; padding: 0 12px 18px; overflow: hidden auto; scrollbar-width: none; }
+  html:not(.ios) body:not(.mini) .rail-logo { place-items: center start; padding-left: 12px; margin-bottom: 4px; flex: none; }
+  html:not(.ios) body:not(.mini) .nav-item { width: auto; height: 40px; flex: none; display: flex; align-items: center; justify-content: flex-start; gap: 12px; padding: 0 12px; border-radius: 12px; font-size: 13.5px; font-weight: 700; }
+  html:not(.ios) body:not(.mini) .nav-item svg { flex: none; }
+  html:not(.ios) body:not(.mini) .nav-item.active::before { left: -12px; }
+  html:not(.ios) body:not(.mini) .nav-l { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  html:not(.ios) body:not(.mini) .nav-group:not([hidden]) { display: block; flex: none; margin: 14px 12px 4px; font-size: 11px; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
+  html:not(.ios) body:not(.mini) .rail [data-tip]::after { display: none; }
+  html:not(.ios) body:not(.mini) .rail .server { width: auto; height: 40px; flex: none; border-radius: 12px; display: flex; align-items: center; justify-content: flex-start; gap: 12px; padding: 0 16px; margin-top: 2px; }
+  html:not(.ios) body:not(.mini) .rail .server .server-name { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 700; color: var(--muted); }
+}
+@media (min-width: 1101px) and (max-height: 760px) {
+  html:not(.ios) body:not(.mini) .nav-item { height: 34px; }
+  html:not(.ios) body:not(.mini) .nav-group:not([hidden]) { margin-top: 8px; }
+}

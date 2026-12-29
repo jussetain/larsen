@@ -24,6 +24,57 @@ pub struct Config {
     pub plex_off: bool,
     /// Source ouverte au démarrage : "" (Plex, ou la première source), ou un identifiant « ss-… ».
     pub default_source: String,
+    /// Vidéo (films, séries, animés) : serveur gregoarr et lecture par mpv (voir video.rs).
+    pub video: VideoCfg,
+}
+
+/// Réglages de la vidéo. Défini ici, avec la configuration, car celle-ci est commune au bureau
+/// et au mobile alors que video.rs n'existe que sur le bureau.
+#[derive(Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VideoCfg {
+    /// Source Subsonic (« ss-… ») dont le serveur gregoarr sert la vidéo ; vide : la première qui répond.
+    pub source: String,
+    /// Films et séries masqués.
+    pub off: bool,
+    /// Films et séries du serveur Plex masqués (ceux de gregoarr restent).
+    pub plex_off: bool,
+    /// Films et séries des serveurs Plex partagés par des amis. Coupé par défaut : aucun appel
+    /// vers ces serveurs pour la vidéo tant que l'utilisateur ne l'a pas demandé.
+    pub friends: bool,
+    /// Chemin de mpv ; vide : `mpv` du PATH.
+    pub mpv_path: String,
+    /// Passthrough audio (S/PDIF, HDMI) : le son part tel quel vers l'ampli.
+    pub passthrough: bool,
+    /// Langues audio préférées (« fr,en »).
+    pub alang: String,
+    /// Langues de sous-titres préférées.
+    pub slang: String,
+    /// Apparence des sous-titres.
+    pub sub: SubCfg,
+}
+
+/// Apparence des sous-titres (appliquée par mpv, pendant la lecture aussi).
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SubCfg {
+    /// Taille : 1 = taille d'origine.
+    pub scale: f64,
+    /// Position verticale : 100 = en bas, moins = plus haut.
+    pub pos: i64,
+    /// Police ; vide : celle de mpv.
+    pub font: String,
+    /// Couleur du texte, « #RRGGBB ».
+    pub color: String,
+    /// Fond sombre derrière le texte (sinon contour).
+    pub boxed: bool,
+    /// Ce style remplace aussi celui des sous-titres stylés (ASS).
+    pub force: bool,
+}
+impl Default for SubCfg {
+    fn default() -> Self {
+        Self { scale: 1.0, pos: 100, font: String::new(), color: "#FFFFFF".into(), boxed: false, force: false }
+    }
 }
 
 #[derive(Default, Clone, Serialize, Deserialize)]

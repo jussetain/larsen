@@ -170,7 +170,7 @@
   function netError(e) {
     const t = e?.type;
     if (t === 'peer-unavailable') return 'Aucune jam ne correspond à ce code (ou l’hôte n’est plus connecté)';
-    if (t === 'network' || t === 'server-error' || t === 'socket-error' || t === 'socket-closed') return 'Serveur de mise en relation injoignable : vérifie ta connexion Internet';
+    if (t === 'network' || t === 'server-error' || t === 'socket-error' || t === 'socket-closed') return 'Serveur de mise en relation injoignable : vérifiez votre connexion Internet';
     if (t === 'browser-incompatible') return unsupported();
     if (t === 'timeout') return 'La connexion à la jam n’a pas abouti (réseau trop restrictif ?)';
     return `Jam : ${e?.message || e}`;
@@ -229,14 +229,21 @@
     if (d.guid) { const m = pick((c) => c.guid === d.guid); if (m) return m; }
     if (d.mbid) { const m = pick((c) => mbOf(c) === d.mbid); if (m) return m; }
     const t = norm(d.title), a = norm(d.artist);
-    return pick((c) => norm(c.title) === t && (norm(trackArtist(c)) === a || norm(c.grandparentTitle) === a)
-      && (!d.durationMs || !c.duration || Math.abs(c.duration - d.durationMs) <= 2000));
+    const near = (c, ms) => !d.durationMs || !c.duration || Math.abs(c.duration - d.durationMs) <= ms;
+    const strict = pick((c) => norm(c.title) === t && (norm(trackArtist(c)) === a || norm(c.grandparentTitle) === a) && near(c, 2000));
+    if (strict) return strict;
+    // (d) Repli souple : sans « feat. … », parenthèses, crochets ni ponctuation ; premier artiste cité.
+    const lt = loose(d.title), la = looseArtist(d.artist);
+    return lt && la ? pick((c) => loose(c.title) === lt && [trackArtist(c), c.grandparentTitle].some((x) => looseArtist(x) === la) && near(c, 4000)) : null;
   }
+  const noFeat = (s) => String(s ?? '').replace(/\s*[([]\s*(?:feat|ft|featuring)\b.*?[)\]]/gi, ' ').replace(/\s+(?:feat|ft|featuring)\b\.?\s.*$/i, '');
+  const loose = (s) => norm(noFeat(s)).replace(/\s*[([][^)\]]*[)\]]/g, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const looseArtist = (s) => loose(norm(noFeat(s)).split(/\s*(?:,|;|\/|&|\s(?:x|et|and|with|avec)\s)\s*/)[0]);
   async function searchMatch(d) {
     const ls = libs();
     if (!ls.length) return null;
     const qs = [d.title];
-    const short = d.title.replace(/\s*[([].*?[)\]]\s*/g, ' ').trim();
+    const short = noFeat(d.title).replace(/\s*[([].*?[)\]]\s*/g, ' ').trim();
     if (short && short !== d.title) qs.push(short);
     for (const q of qs) {
       const found = (await Promise.all(ls.map((l) => within(searchLib(l, q), 8000).catch(() => [])))).flat();
@@ -377,7 +384,7 @@
   async function propose(tracks, mode, { silent = false } = {}) {
     if (!J) return;
     const list = (tracks || []).filter((t) => t && t.title && !t._jamStub).slice(0, 100).map(pickSource);
-    if (!list.length) return toast('Ce titre n’est pas disponible pour toi');
+    if (!list.length) return toast('Ce titre n’est pas disponible pour vous');
     const descs = list.map(descOf);
     const others = isHost() ? guests().length : J.roster.length - 1;
     if (!silent && others > 0) toast(list.length > 1 ? `Vérification de ${list.length} titres auprès des participants…` : `Vérification de « ${list[0].title} » auprès des participants…`);
@@ -675,7 +682,7 @@
         if (now._jamStub || !playable(now)) {
           OndeEngine.stop();
           onTrackChange();
-          if (now._jamStub === 'na' || (!now._jamStub && !playable(now))) toastOnce(`na-${now._jam}`, `« ${now.title} » n’est pas disponible pour toi : la jam reprendra pour toi au titre suivant`);
+          if (now._jamStub === 'na' || (!now._jamStub && !playable(now))) toastOnce(`na-${now._jam}`, `« ${now.title} » n’est pas disponible pour vous : la jam reprendra pour vous au titre suivant`);
         } else { P.restorePos = 0; load(false); J.seekAt = 0; }
       } else renderQueue();
       if (i === idx) syncPos();
@@ -873,7 +880,7 @@
     if (!rtcOk()) return toast(unsupported());
     if (J?.code === code) return openPanel();
     if (J) {
-      const ok = await window.OndePlaylists?.dialog({ title: isHost() ? 'Terminer ta jam ?' : 'Quitter la jam en cours ?', text: 'Tu ne peux être que dans une jam à la fois.', ok: isHost() ? 'Terminer et rejoindre' : 'Quitter et rejoindre' });
+      const ok = await window.OndePlaylists?.dialog({ title: isHost() ? 'Terminer votre jam ?' : 'Quitter la jam en cours ?', text: 'Vous ne pouvez être que dans une jam à la fois.', ok: isHost() ? 'Terminer et rejoindre' : 'Quitter et rejoindre' });
       if (!ok) return;
       await leave(true);
     }
@@ -897,13 +904,13 @@
     raw.pause();
     enter();
     syncButtons();
-    toast(`Tu as rejoint la jam ${code}`);
+    toast(`Vous avez rejoint la jam ${code}`);
   }
   async function leave(silent = false) {
     if (!J) return;
     if (isHost()) {
       if (!silent && J.members.size) {
-        const ok = await window.OndePlaylists?.dialog({ title: 'Terminer la jam ?', text: 'La jam s’arrête pour tous les participants. Ta file d’attente reste telle quelle.', ok: 'Terminer la jam', danger: true });
+        const ok = await window.OndePlaylists?.dialog({ title: 'Terminer la jam ?', text: 'La jam s’arrête pour tous les participants. Votre file d’attente reste telle quelle.', ok: 'Terminer la jam', danger: true });
         if (!ok || !J) return;
       }
       J.ending = true;
@@ -931,12 +938,12 @@
       if (P.cur) { P.restorePos = s.pos || 0; load(false); }
       else {
         OndeEngine.stop();
-        $('#pbTitle').textContent = 'Rien en lecture'; $('#pbArtist').textContent = 'Choisis un album pour commencer'; $('#pbCover').innerHTML = '';
+        $('#pbTitle').textContent = 'Rien en lecture'; $('#pbArtist').textContent = 'Choisissez un film ou un album'; $('#pbCover').innerHTML = '';
       }
       saveQueue();
     } else if (j.role === 'guest') { OndeEngine.stop(); }
     renderQueue(); syncButtons(); paint(); markRows();
-    if (msg !== '') toast(msg || (j.role === 'host' ? 'Jam terminée' : 'Tu as quitté la jam · ta file d’attente est revenue'));
+    if (msg !== '') toast(msg || (j.role === 'host' ? 'Jam terminée' : 'Vous avez quitté la jam · votre file d’attente est revenue'));
   }
 
   /* ───────────────────────── Interface ───────────────────────── */
@@ -972,7 +979,7 @@
     const status = !J.code ? 'Création…' : host ? 'Jam en cours' : J.host ? (J.joined ? 'Jam en cours' : 'Connexion…') : 'Reconnexion…';
     box.className = 'jam-box';
     box.innerHTML = `<div class="jam-head"><span class="jam-live${!host && !J.host ? ' off' : ''}"><i></i>${status}</span>${J.code ? `<span class="jam-code" title="Code de la jam">${esc(J.code)}</span>` : ''}</div>
-      <div class="jam-people">${ps.map((p) => `<div class="jam-p${p.away ? ' away' : ''}">${avatar(p)}<span class="jam-pn">${esc(p.name)}${p.me ? ' <small>(toi)</small>' : ''}</span>${p.host ? '<span class="jam-badge">Hôte</span>' : p.away ? '<span class="jam-badge dim">Reconnexion…</span>' : ''}</div>`).join('')}</div>
+      <div class="jam-people">${ps.map((p) => `<div class="jam-p${p.away ? ' away' : ''}">${avatar(p)}<span class="jam-pn">${esc(p.name)}${p.me ? ' <small>(vous)</small>' : ''}</span>${p.host ? '<span class="jam-badge">Hôte</span>' : p.away ? '<span class="jam-badge dim">Reconnexion…</span>' : ''}</div>`).join('')}</div>
       ${link ? `<div class="jam-share"><span class="jam-url" title="${esc(link)}">${esc(link.replace(/^https:\/\//, ''))}</span><button class="btn-pill sm" data-act="jam-copy">${I.copy}Copier le lien</button></div>` : ''}
       ${host ? seg('control', 'Lecture') + seg('edit', 'Réorganiser')
         : `<p class="jam-note">Lecture : ${J.settings.control === 'all' ? 'tout le monde' : 'l’hôte seulement'} · Réorganiser : ${J.settings.edit === 'all' ? 'tout le monde' : 'l’hôte seulement'}. Tout le monde peut proposer des titres.</p>`}
@@ -1028,9 +1035,9 @@
       w.innerHTML = `<form class="dlg jam-dlg" role="dialog" aria-modal="true" aria-labelledby="jamDlgT" novalidate>
         <div class="jam-dlg-ic">${I.jam}</div>
         <h2 id="jamDlgT">Rejoindre la jam</h2>
-        <p>Tu écouteras la même file que les autres, en même temps. Chacun lit les titres depuis ses propres sources.</p>
+        <p>Vous écouterez la même file que les autres, en même temps. Chacun lit les titres depuis ses propres sources.</p>
         ${code ? `<div class="jam-dlg-code">Code <b>${esc(code)}</b></div>` : '<input class="field" name="code" placeholder="Code ou lien de la jam" maxlength="200" spellcheck="false" autocomplete="off">'}
-        <label class="jam-dlg-l">Ton nom dans la jam</label>
+        <label class="jam-dlg-l">Votre nom dans la jam</label>
         <input class="field" name="name" value="${esc(name)}" placeholder="Invité" maxlength="32" spellcheck="false" autocomplete="off">
         <div class="dlg-actions"><button type="button" class="btn-pill" data-dlg="no">Annuler</button><button type="submit" class="btn-primary">Rejoindre</button></div></form>`;
       document.body.append(w);
@@ -1117,6 +1124,9 @@
   paint();
   window.OndeJam = {
     start, join, leave, parseCode, askJoin, supported: rtcOk,
+    // Recherche d'un titre { title, artist, album?, durationMs? } dans toutes les sources (Plex maison,
+    // amis cochés, Subsonic), hors jam : utilisée par les recommandations (reco.js). → titre | null
+    findTrack: (d) => limited(() => resolveNow({ kind: 'plex', srv: '', rk: '', guid: '', mbid: '', album: '', durationMs: 0, ...d })).catch(() => null),
     // diagnostic / tests
     state: () => (J ? { role: J.role, code: J.code, me: J.me, settings: { ...J.settings }, people: people(), items: (isHost() ? J.items : J.items).map((x) => x?.d?.title),
       cur: isHost() ? P.cur?._jam : J.cur, playing: isHost() ? !audio.paused : J.playing, offset: J.offset, rtt: J.rtt, connected: isHost() || !!J.host, known: [...KNOWN] } : null),
