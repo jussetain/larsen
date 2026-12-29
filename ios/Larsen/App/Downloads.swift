@@ -27,7 +27,19 @@ final class Downloads {
     private(set) var found: [String: Track] = [:]
 
     private let model: AppModel
-    private static let idsKey = "larsen.remote.requests"
+    /// Une liste par service : les numéros de demande sont propres à chacun.
+    private var idsKey: String { "larsen.remote.requests" + (service.isEmpty ? "" : ".\(service)") }
+    @ObservationIgnored private var service = ""
+    /// Le service a changé (source ajoutée, retirée, coupée) : ses demandes remplacent les autres.
+    private func sameService() -> Bool {
+        let now = model.core.remoteSource()
+        guard now != service else { return true }
+        poller?.cancel()
+        poller = nil
+        (requests, found) = ([], [:])
+        service = now
+        return false
+    }
     /// Demandes gardées dans la liste (les plus anciennes, terminées, disparaissent).
     private static let keep = 20
     /// Délai entre deux vérifications pendant qu'une demande avance.
@@ -48,13 +60,15 @@ final class Downloads {
     /// Recharge les demandes enregistrées (lancement, retour dans l'app).
     func resume() {
         guard enabled else { return }
-        let ids = UserDefaults.standard.array(forKey: Self.idsKey) as? [Int64] ?? []
+        _ = sameService()
+        let ids = UserDefaults.standard.array(forKey: idsKey) as? [Int64] ?? []
         guard !ids.isEmpty, poller == nil else { return }
         Task {
             var list: [RemoteRequest] = []
             for id in ids {
                 if let r = try? await model.core.remoteStatus(id: id) { list.append(r) }
             }
+            guard sameService() else { return resume() }
             for r in list where !requests.contains(where: { $0.id == r.id }) { requests.append(r) }
             startPolling()
         }
@@ -82,7 +96,7 @@ final class Downloads {
         poller = nil
         requests = []
         found = [:]
-        UserDefaults.standard.removeObject(forKey: Self.idsKey)
+        UserDefaults.standard.removeObject(forKey: idsKey)
     }
 
     // MARK: Demandes
@@ -107,6 +121,7 @@ final class Downloads {
     }
 
     private func send(browseId: String, videoIds: [String], label: String) async {
+        if !sameService() { resume() }
         do {
             let r = try await model.core.remoteRequest(browseId: browseId, videoIds: videoIds)
             upsert(r, front: true)
@@ -158,7 +173,7 @@ final class Downloads {
             requests.insert(r, at: 0)
         }
         if requests.count > Self.keep { requests.removeLast(requests.count - Self.keep) }
-        UserDefaults.standard.set(requests.map(\.id), forKey: Self.idsKey)
+        UserDefaults.standard.set(requests.map(\.id), forKey: idsKey)
     }
 
     private func refresh(_ id: Int64) async {
@@ -170,6 +185,7 @@ final class Downloads {
         poller = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
+                guard self.sameService() else { return self.resume() }
                 let open = self.requests.filter { !self.settled($0) }
                 if open.isEmpty { break }
                 for r in open where self.needsRefresh(r) {

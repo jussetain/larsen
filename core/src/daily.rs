@@ -47,9 +47,19 @@ async fn get(http: &Client, s: &Service, path: &str) -> Result<Option<Value>, St
     }
 }
 
+/// Playlist du jour ou de la semaine, par les routes d'avant la v0.65 (ancien réglage).
+pub async fn read(http: &Client, s: &Service, weekly: bool) -> Result<Option<Value>, String> {
+    let v = get(http, s, if weekly { "/api/music/playlists?kind=discovery" } else { "/api/music/daily" }).await?;
+    Ok(if weekly { v.as_ref().and_then(latest).cloned() } else { v })
+}
+
 pub async fn keep(http: &Client, s: &Service, id: i64, position: u32, kept: bool) -> Result<(), String> {
+    put_kept(s, http.put(format!("{}/api/music/playlists/{id}/tracks/{position}", s.url)), kept).await
+}
+
+pub async fn put_kept(s: &Service, r: reqwest::RequestBuilder, kept: bool) -> Result<(), String> {
     let r = s
-        .auth(http.put(format!("{}/api/music/playlists/{id}/tracks/{position}", s.url)))
+        .auth(r)
         .json(&json!({ "kept": kept }))
         .timeout(Duration::from_secs(20))
         .send()
@@ -142,10 +152,10 @@ impl LarsenCore {
     }
 
     /// Garde (ou non) un titre de la playlist : le service l'ajoute à la bibliothèque.
-    pub async fn daily_keep(&self, playlist_id: i64, position: u32, kept: bool) -> Res<()> {
+    pub async fn daily_keep(&self, weekly: bool, playlist_id: i64, position: u32, kept: bool) -> Res<()> {
         let i = self.inner.clone();
         on_rt(async move {
-            let s = i.service()?.ok_or("Aucun service musical branché.")?;
+            let s = i.service_for(if weekly { "weekly" } else { "daily" })?.ok_or("Aucun service musical branché.")?;
             keep(&i.http, &s, playlist_id, position, kept).await.map_err(CoreError::from)
         })
         .await
@@ -156,10 +166,7 @@ impl Inner {
     /// Réponse du service ; `None` : rien pour l'instant, service non branché ou option coupée.
     async fn recommended(&self, weekly: bool) -> Res<Option<Value>> {
         // Option coupée : aucun appel, et pas d'erreur de clé non plus.
-        if !self.cfg().wants(if weekly { "weekly" } else { "daily" }) {
-            return Ok(None);
-        }
-        let Some(s) = self.service()? else { return Ok(None) };
+        let Some(s) = self.service_for(if weekly { "weekly" } else { "daily" })? else { return Ok(None) };
         if s.bearer {
             let mut v = self.recommendations(&s).await?[if weekly { "weekly" } else { "daily" }].take();
             if v.is_null() {
@@ -170,8 +177,7 @@ impl Inner {
             }
             return Ok(Some(v));
         }
-        let v = get(&self.http, &s, if weekly { "/api/music/playlists?kind=discovery" } else { "/api/music/daily" }).await?;
-        Ok(if weekly { v.as_ref().and_then(latest).cloned() } else { v })
+        Ok(read(&self.http, &s, weekly).await?)
     }
 
     /// Titres cherchés dans les sources de Larsen ; un titre introuvable reste, sans copie à lire.

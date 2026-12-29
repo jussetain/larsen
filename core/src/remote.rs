@@ -159,7 +159,17 @@ use crate::{on_rt, CoreError, LarsenCore, Res};
 impl LarsenCore {
     /// Vrai si un service musical est branché (adresse et clé) avec la recherche activée.
     pub fn remote_enabled(&self) -> bool {
-        self.inner.cfg().wants("acquire") && self.inner.service().is_ok_and(|s| s.is_some())
+        self.inner.service_for("acquire").is_ok_and(|s| s.is_some())
+    }
+
+    /// Source gregoarr qui reçoit les demandes ; vide : le serveur de l'ancien réglage. Les numéros
+    /// de demande n'ont de sens que chez elle.
+    pub fn remote_source(&self) -> String {
+        let c = self.inner.cfg();
+        if c.side("acquire") != Some(crate::greg::Side::Source) || c.legacy() == crate::greg::Legacy::Same {
+            return String::new();
+        }
+        c.source().map(|(s, _)| s.id.clone()).unwrap_or_default()
     }
 
     /// Recherche chez le fournisseur ; `local` (résultats de la bibliothèque pour la même requête)
@@ -172,7 +182,7 @@ impl LarsenCore {
             if q.chars().count() < 2 {
                 return Ok(RemoteResults::default());
             }
-            let s = i.service()?.ok_or("Aucun service musical branché.")?;
+            let s = i.service_for("acquire")?.ok_or("Aucun service musical branché.")?;
             let path = format!("/api/music/search?q={}", util::enc(&q));
             let v = call(&i.http, &s, Method::GET, &path, None, 20).await?.unwrap_or(Value::Null);
             Ok(parse_search(&v, &local))
@@ -187,7 +197,7 @@ impl LarsenCore {
             if !safe_id(&browse_id) || !video_ids.iter().all(|v| safe_id(v)) {
                 return Err(CoreError::msg("Identifiant invalide."));
             }
-            let s = i.service()?.ok_or("Aucun service musical branché.")?;
+            let s = i.service_for("acquire")?.ok_or("Aucun service musical branché.")?;
             let mut body = json!({ "browseId": browse_id });
             if !video_ids.is_empty() {
                 body["videoIds"] = json!(video_ids);
@@ -202,7 +212,7 @@ impl LarsenCore {
     pub async fn remote_status(&self, id: i64) -> Res<RemoteRequest> {
         let i = self.inner.clone();
         on_rt(async move {
-            let s = i.service()?.ok_or("Aucun service musical branché.")?;
+            let s = i.service_for("acquire")?.ok_or("Aucun service musical branché.")?;
             let v = call(&i.http, &s, Method::GET, &format!("/api/music/albums/{id}"), None, 20).await?.unwrap_or(Value::Null);
             parse_request(&v).ok_or_else(|| CoreError::msg("Réponse du service illisible."))
         })
@@ -213,7 +223,7 @@ impl LarsenCore {
     pub async fn remote_retry(&self, id: i64) -> Res<()> {
         let i = self.inner.clone();
         on_rt(async move {
-            let s = i.service()?.ok_or("Aucun service musical branché.")?;
+            let s = i.service_for("acquire")?.ok_or("Aucun service musical branché.")?;
             call(&i.http, &s, Method::POST, &format!("/api/music/albums/{id}/retry"), None, 20).await?;
             Ok(())
         })

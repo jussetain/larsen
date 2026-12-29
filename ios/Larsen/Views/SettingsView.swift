@@ -11,9 +11,9 @@ enum SettingsPage: Hashable {
 
     /// Où rallumer les découvertes : la source gregoarr, l'ancien réglage, ou la liste des sources.
     @MainActor static func recoSetting(_ model: AppModel) -> [SettingsPage] {
+        if let g = model.sources.first(where: { !model.core.gregoarrSwitches(sourceId: $0.id).isEmpty }) { return [.gregoarr(g.id)] }
         let s = model.core.listensStatus()
-        if s.linked, let g = model.sources.first(where: { !model.core.gregoarrSwitches(sourceId: $0.id).isEmpty }) { return [.gregoarr(g.id)] }
-        return s.linked || s.url.isEmpty ? [] : [.service]
+        return s.hidden || s.url.isEmpty ? [] : [.service]
     }
 }
 
@@ -236,8 +236,8 @@ struct SettingsView: View {
 
                 LastfmSection()
 
-                // Une source gregoarr apporte tout : ce réglage n'a plus lieu d'être.
-                if !model.core.listensStatus().linked { ListensSection() }
+                // Une source gregoarr apporte tout : ce réglage ne reste que s'il vise un autre serveur.
+                if !model.core.listensStatus().hidden { ListensSection() }
 
                 Section { NavigationLink("Recommandations", value: SettingsPage.reco) }
 
@@ -406,7 +406,7 @@ struct ListensSection: View {
         } header: {
             Text("Service musical").auraNote()
         } footer: {
-            Text("Réglage avancé : si votre gregoarr est déjà dans vos sources, tout ceci est automatique et ce réglage disparaît. Il relie Larsen à un logiciel qui trouve et télécharge de la musique (Gregoarr). Recherche et téléchargements : la recherche propose aussi ce qui manque à votre bibliothèque, à télécharger puis écouter. Découvertes : une playlist par jour et une par semaine, sur l'Accueil et parmi les playlists. Envoyer mes écoutes : chaque écoute (artiste, titre, album, durée écoutée) est transmise au service. La clé d'API est gardée dans le trousseau de l'iPhone.").auraNote()
+            Text("Réglage avancé : si votre gregoarr est déjà dans vos sources, tout ceci est automatique et ce réglage disparaît ; il reste s'il vise un autre serveur. Il relie Larsen à un logiciel qui trouve et télécharge de la musique (Gregoarr). Recherche et téléchargements : la recherche propose aussi ce qui manque à votre bibliothèque, à télécharger puis écouter. Découvertes : une playlist par jour et une par semaine, sur l'Accueil et parmi les playlists. Envoyer mes écoutes : chaque écoute (artiste, titre, album, durée écoutée) est transmise au service. La clé d'API est gardée dans le trousseau de l'iPhone.").auraNote()
         }
         .onAppear { refresh(fill: true) }
     }
@@ -461,7 +461,7 @@ struct GregoarrSettingsView: View {
     @Environment(AppModel.self) private var model
     let id: String
     @State private var switches: [GregoarrSwitch] = []
-    @State private var status: ListensStatus?
+    @State private var status: PlaysStatus?
 
     private static let labels = [
         "library": ("Musique", "Ses albums, artistes et playlists dans votre bibliothèque."),
@@ -489,7 +489,7 @@ struct GregoarrSettingsView: View {
                 } header: {
                     Text("Tout ce que ce serveur apporte arrive avec cette connexion. Chaque fonction se coupe séparément.").auraNote()
                 }
-                if let s = status, s.enabled, switches.contains(where: { $0.key == "plays" }) {
+                if let s = status {
                     Section {
                         LabeledContent("Écoutes en attente d'envoi", value: "\(s.pending)")
                         LabeledContent("Écoutes envoyées", value: "\(s.sentTotal)")
@@ -509,7 +509,7 @@ struct GregoarrSettingsView: View {
 
     private func refresh() {
         switches = model.core.gregoarrSwitches(sourceId: id)
-        status = model.core.listensStatus()
+        status = model.core.gregoarrPlays()
     }
 }
 

@@ -87,6 +87,7 @@ pub struct Config {
     pub gregoarr_video: Vec<crate::gvideo::Server>,
     /// Ce que le serveur de chaque source gregoarr propose à ce compte (greg.rs).
     pub gregoarr_features: Vec<crate::greg::Feats>,
+    pub gregoarr_sent: crate::greg::Sent,
     /// Langues préférées des vidéos.
     pub video_languages: crate::model::VideoLanguages,
     /// Paroles de secours LRCLIB (désactivé par défaut).

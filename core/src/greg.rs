@@ -7,11 +7,14 @@
 //! - Chaque fonction se coupe séparément sur la source (`SubCfg::off`), sans autre adresse ni clé.
 //! - Un gregoarr plus ancien ne connaît pas cette route : rien ne change, et l'ancien réglage
 //!   « Service musical » continue de servir.
-//! - Au premier passage, les choix de l'ancien réglage qui visait le même serveur sont repris
-//!   (une fonction coupée le reste) ; tant que la source est là, l'ancien réglage ne sert plus,
-//!   donc les écoutes ne partent qu'une fois.
+//! - L'ancien réglage qui visait le même serveur s'efface devant la source : ses choix sont repris
+//!   une fois (une fonction coupée le reste) et les écoutes ne partent qu'une fois.
+//! - S'il vise un autre serveur, il reste visible et actif, à côté de la source. Une adresse locale
+//!   et un domaine peuvent mener au même serveur : à adresses différentes, c'est son identifiant
+//!   (`server.sid`) qui tranche. Tant qu'on ne sait pas, rien ne part vers l'ancien réglage.
 
 use crate::listens::Cfg;
+use crate::model::Listen;
 use crate::store::{key_subsonic, Config, KEY_LISTENS};
 use crate::subsonic::{SubCfg, REVOKED};
 use crate::{on_rt, Inner, LarsenCore, Res};
@@ -31,6 +34,8 @@ const RECO_FRESH: Duration = Duration::from_secs(20);
 pub struct Feats {
     /// Source (« ss-… ») à laquelle cette réponse correspond.
     pub source: String,
+    /// Identifiant du serveur.
+    pub sid: String,
     pub etag: String,
     /// Fonctions disponibles pour ce compte.
     pub has: BTreeSet<String>,
@@ -54,10 +59,42 @@ pub fn parse(v: &Value, source: &str, etag: &str) -> Option<Feats> {
     ];
     Some(Feats {
         source: source.into(),
+        sid: sid_of(v),
         etag: etag.into(),
         has: has.into_iter().filter(|x| x.1).map(|x| x.0.to_string()).collect(),
         keep: on("music.keep"),
     })
+}
+
+fn sid_of(v: &Value) -> String {
+    v["server"]["sid"].as_str().filter(|s| crate::open::valid_sid(s)).unwrap_or_default().to_string()
+}
+
+/// Écoutes envoyées à la source gregoarr (celles de l'ancien réglage sont dans `listens::Cfg`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Sent {
+    pub last_ok: u64,
+    pub last_error: String,
+    pub total: u64,
+}
+
+/// L'ancien réglage, vu d'une source gregoarr.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Legacy {
+    /// Aucune adresse.
+    Unset,
+    Same,
+    Other,
+    /// Adresse différente, serveur pas encore joint : peut-être le même.
+    Unknown,
+}
+
+/// D'où vient un service : la source gregoarr, ou l'ancien réglage.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Side {
+    Source,
+    Legacy,
 }
 
 /// Service branché, prêt à l'emploi (porte la clé : jamais écrit ni affiché).
@@ -94,17 +131,9 @@ pub fn same_server(a: &str, b: &str) -> bool {
     }
 }
 
-/// Fonctions à couper d'office sur une source, d'après l'ancien réglage quand il était branché sur
-/// le même serveur : ce qui y était coupé le reste. Sinon, tout est actif.
-pub fn adopted_off(legacy: &Cfg, plugged: bool, url: &str) -> Vec<String> {
-    if !plugged || !same_server(&legacy.url, url) {
-        return Vec::new();
-    }
-    [("plays", legacy.enabled), ("daily", legacy.daily), ("weekly", legacy.daily), ("acquire", legacy.acquire)]
-        .into_iter()
-        .filter(|x| !x.1)
-        .map(|x| x.0.to_string())
-        .collect()
+/// Fonctions coupées dans l'ancien réglage.
+fn cuts(l: &Cfg) -> impl Iterator<Item = &'static str> {
+    [("plays", l.enabled), ("daily", l.daily), ("weekly", l.daily), ("acquire", l.acquire)].into_iter().filter(|x| !x.1).map(|x| x.0)
 }
 
 impl Config {
@@ -117,32 +146,55 @@ impl Config {
         self.subsonic.iter().filter(|s| s.auth == "apikey").find_map(|s| Some((s, self.feats(&s.id)?)))
     }
 
+    /// Source qui rend le service : la source liée, ou celle dont l'accès est retiré tant qu'on ne
+    /// s'est pas reconnecté (rien ne reprend derrière elle).
+    pub(crate) fn source(&self) -> Option<(&SubCfg, &Feats)> {
+        self.linked().or_else(|| self.subsonic.iter().filter(|s| s.auth == REVOKED).find_map(|s| Some((s, self.feats(&s.id)?))))
+    }
+
+    fn legacy_from(&self, s: &SubCfg) -> Legacy {
+        let l = &self.listens;
+        if l.url.is_empty() {
+            return Legacy::Unset;
+        }
+        let sid = self.feats(&s.id).map(|f| f.sid.as_str()).unwrap_or_default();
+        match &l.sid {
+            _ if same_server(&l.url, &s.url) => Legacy::Same,
+            None => Legacy::Unknown,
+            Some(x) if !x.is_empty() && x == sid => Legacy::Same,
+            Some(_) => Legacy::Other,
+        }
+    }
+
+    pub(crate) fn legacy(&self) -> Legacy {
+        match self.source() {
+            Some((s, _)) => self.legacy_from(s),
+            None if self.listens.url.is_empty() => Legacy::Unset,
+            None => Legacy::Other,
+        }
+    }
+
     /// La fonction `k` sert-elle sur cette source ? Serveur ancien ou autre logiciel : oui, seul un
     /// choix explicite coupe. Sinon, il faut aussi que le serveur la propose à ce compte.
     pub(crate) fn allows(&self, s: &SubCfg, k: &str) -> bool {
-        !s.off.iter().any(|o| o == k) && self.feats(&s.id).is_none_or(|f| f.has.contains(k))
+        // Peut-être le même serveur que l'ancien réglage : ce qui y est coupé le reste en attendant.
+        let waiting = !s.adopted && self.legacy_from(s) == Legacy::Unknown && cuts(&self.listens).any(|c| c == k);
+        !waiting && !s.off.iter().any(|o| o == k) && self.feats(&s.id).is_none_or(|f| f.has.contains(k))
     }
 
-    /// Source qui remplace l'ancien réglage : la source liée, ou celle dont l'accès est retiré tant
-    /// qu'on ne s'est pas reconnecté (l'ancien réglage du même serveur ne reprend pas derrière).
-    pub(crate) fn replacing(&self) -> Option<(&SubCfg, &Feats)> {
-        self.linked().or_else(|| {
-            let same = |s: &SubCfg| self.listens.url.is_empty() || same_server(&s.url, &self.listens.url);
-            self.subsonic.iter().filter(|s| s.auth == REVOKED && same(s)).find_map(|s| Some((s, self.feats(&s.id)?)))
-        })
+    /// La source rend-elle ce service ?
+    pub(crate) fn from_source(&self, k: &str) -> bool {
+        self.source().is_some_and(|(s, _)| self.allows(s, k))
     }
 
-    /// Une fonction du service est-elle allumée, qu'il vienne d'une source ou de l'ancien réglage ?
-    pub(crate) fn wants(&self, k: &str) -> bool {
-        let l = &self.listens;
-        self.replacing().map_or(
-            match k {
-                "plays" => l.enabled,
-                "acquire" => l.acquire,
-                _ => l.daily,
-            },
-            |(s, _)| self.allows(s, k),
-        )
+    /// L'ancien réglage rend-il ce service, à son compte ?
+    pub(crate) fn from_legacy(&self, k: &str) -> bool {
+        self.legacy() == Legacy::Other && !cuts(&self.listens).any(|c| c == k)
+    }
+
+    /// Qui rend ce service quand il n'en faut qu'un : la source d'abord.
+    pub(crate) fn side(&self, k: &str) -> Option<Side> {
+        if self.from_source(k) { Some(Side::Source) } else { self.from_legacy(k).then_some(Side::Legacy) }
     }
 }
 
@@ -164,6 +216,28 @@ pub struct GregoarrSwitch {
     pub on: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PlaysStatus {
+    pub pending: u32,
+    pub sent_total: u64,
+    pub last_error: String,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Discoveries {
+    /// Un gregoarr est branché (source, ou ancien réglage).
+    pub plugged: bool,
+    /// Le serveur n'en propose aucune à ce compte : rien à expliquer ni à régler.
+    pub unavailable: bool,
+    pub daily: bool,
+    pub weekly: bool,
+    /// « Garder » un titre est possible.
+    pub keep_daily: bool,
+    pub keep_weekly: bool,
+    /// Un second serveur a les siennes : elles sont dans « Pour vous » (reco.rs).
+    pub more: bool,
+}
+
 #[uniffi::export]
 impl LarsenCore {
     /// Interrupteurs d'une source gregoarr, dans l'ordre à afficher ; vide si ce n'en est pas une,
@@ -182,13 +256,38 @@ impl LarsenCore {
             return;
         }
         self.inner.update(|c| {
+            // Choix de l'ancien réglage encore en attente : ils deviennent ceux de la source.
+            let keep: Vec<String> = c.subsonic.iter().find(|s| s.id == source_id && !s.adopted && c.legacy_from(s) == Legacy::Unknown).map(|_| cuts(&c.listens).map(String::from).collect()).unwrap_or_default();
             if let Some(s) = c.subsonic.iter_mut().find(|s| s.id == source_id) {
+                s.adopted = true;
+                s.off.extend(keep);
                 s.off.retain(|k| *k != key);
                 if !on {
                     s.off.push(key);
                 }
             }
         });
+    }
+
+    /// Écoutes envoyées à la source gregoarr ; `None` : elle n'en reçoit pas.
+    pub fn gregoarr_plays(&self) -> Option<PlaysStatus> {
+        let c = self.inner.cfg();
+        c.from_source("plays").then(|| PlaysStatus { pending: self.inner.source_queue.lock().unwrap().len() as u32, sent_total: c.gregoarr_sent.total, last_error: c.gregoarr_sent.last_error })
+    }
+
+    /// Ce que l'app peut montrer des découvertes du jour et de la semaine.
+    pub fn discoveries(&self) -> Discoveries {
+        let c = self.inner.cfg();
+        let keep = |k: &str| c.side(k) != Some(Side::Source) || c.source().is_some_and(|(_, f)| f.keep);
+        Discoveries {
+            plugged: c.source().is_some() || !c.listens.url.is_empty(),
+            unavailable: c.legacy() != Legacy::Other && c.source().is_some_and(|(_, f)| !f.has.contains("daily") && !f.has.contains("weekly")),
+            daily: c.side("daily").is_some(),
+            weekly: c.side("weekly").is_some(),
+            keep_daily: keep("daily"),
+            keep_weekly: keep("weekly"),
+            more: !self.inner.extra_discoveries().is_empty(),
+        }
     }
 
     /// Relit ce que proposent les sources gregoarr (au lancement, après une liaison). Vrai si
@@ -200,6 +299,77 @@ impl LarsenCore {
 }
 
 impl Inner {
+    /// Demande son identifiant au serveur de l'ancien réglage, quand son adresse n'est pas celle de
+    /// la source. Une réponse sans identifiant (serveur plus ancien, clé refusée) vaut « un autre » :
+    /// celui de la source, lui, répond. Redemandé tant qu'on n'a pas d'identifiant.
+    async fn probe_legacy(&self) {
+        let c = self.cfg();
+        let l = &c.listens;
+        if !c.source().is_some_and(|(s, _)| c.legacy_from(s) != Legacy::Same) || l.url.is_empty() || l.sid.as_ref().is_some_and(|s| !s.is_empty()) {
+            return;
+        }
+        let Some(key) = self.secrets.get(KEY_LISTENS) else { return };
+        let r = self.http.get(format!("{}/api/me/features", crate::listens::norm_url(&l.url))).header("X-Api-Key", key).timeout(Duration::from_secs(8)).send().await;
+        let Ok(r) = r else { return };
+        let sid = match r.status().as_u16() {
+            200 => match r.json::<Value>().await {
+                Ok(v) => sid_of(&v),
+                // Page d'un portail Wi-Fi, réponse coupée : on ne sait toujours pas.
+                Err(_) => return,
+            },
+            401 | 403 | 404 | 405 => String::new(),
+            _ => return,
+        };
+        self.update(|c| {
+            if c.listens.url == l.url {
+                c.listens.sid = Some(sid);
+            }
+        });
+    }
+
+    /// Même serveur que l'ancien réglage : ses écoutes en attente passent à la source, sauf celles
+    /// qu'elle a déjà reçues pendant qu'on ne savait pas.
+    fn settle_queue(&self) {
+        let c = self.cfg();
+        if c.legacy() == Legacy::Other && c.listens.held > 0 {
+            self.update(|c| c.listens.held = 0);
+        }
+        if c.source().is_none() || c.legacy() != Legacy::Same {
+            return;
+        }
+        let mut old = std::mem::take(&mut *self.listen_queue.lock().unwrap());
+        old.truncate(old.len().saturating_sub(c.listens.held as usize));
+        if c.listens.held > 0 {
+            self.update(|c| c.listens.held = 0);
+        }
+        if c.from_source("plays") {
+            let mut q = self.source_queue.lock().unwrap();
+            old.append(&mut q);
+            *q = old;
+        }
+        self.save_listen_queues();
+    }
+
+    /// Range une écoute dans la file de chaque serveur qui doit la recevoir.
+    pub(crate) fn queue_listen(&self, l: Listen, source_id: &str) {
+        let c = self.cfg();
+        // Titre lu depuis la source elle-même : le serveur l'a déjà compté (scrobble Subsonic).
+        let counted = c.source().is_some_and(|(s, _)| s.id == source_id);
+        if c.from_source("plays") && !counted {
+            crate::listens::push(&mut self.source_queue.lock().unwrap(), l.clone());
+        }
+        let waiting = c.legacy() == Legacy::Unknown && c.listens.enabled;
+        if c.from_legacy("plays") || waiting {
+            crate::listens::push(&mut self.listen_queue.lock().unwrap(), l);
+            if waiting {
+                self.update(|c| c.listens.held += 1);
+            } else if c.listens.held > 0 {
+                self.update(|c| c.listens.held = 0);
+            }
+        }
+        self.save_listen_queues();
+    }
+
     async fn fetch_features(&self, s: &SubCfg, key: &str, etag: &str) -> Result<Fetched, ()> {
         let mut r = self.http.get(format!("{}/api/me/features", s.url.trim_end_matches('/'))).bearer_auth(key).timeout(Duration::from_secs(8));
         if !etag.is_empty() {
@@ -231,14 +401,10 @@ impl Inner {
             let etag = self.cfg().feats(&s.id).map(|f| f.etag.clone()).unwrap_or_default();
             match self.fetch_features(&s, &key, &etag).await {
                 Ok(Fetched::Fresh(f)) => {
-                    let plugged = self.secrets.get(KEY_LISTENS).is_some();
                     self.update(|c| {
-                        let off = adopted_off(&c.listens, plugged, &s.url);
                         // Source retirée pendant la lecture : rien à garder.
-                        let Some(x) = c.subsonic.iter_mut().find(|x| x.id == s.id) else { return };
-                        if !x.adopted {
-                            x.adopted = true;
-                            x.off.extend(off.into_iter().filter(|k| !s.off.contains(k)));
+                        if !c.subsonic.iter().any(|x| x.id == s.id) {
+                            return;
                         }
                         c.gregoarr_features.retain(|o| o.source != s.id);
                         c.gregoarr_features.push(f);
@@ -250,32 +416,58 @@ impl Inner {
                 _ => {}
             }
         }
+        self.probe_legacy().await;
+        let plugged = self.secrets.get(KEY_LISTENS).is_some();
+        let c = self.cfg();
+        for s in c.subsonic.iter().filter(|s| !s.adopted && c.feats(&s.id).is_some()) {
+            let rel = c.legacy_from(s);
+            if rel == Legacy::Unknown {
+                continue;
+            }
+            let off: Vec<String> = if rel == Legacy::Same && plugged { cuts(&c.listens).map(String::from).collect() } else { Vec::new() };
+            self.update(|c| {
+                if let Some(x) = c.subsonic.iter_mut().find(|x| x.id == s.id && !x.adopted) {
+                    x.adopted = true;
+                    x.off.extend(off);
+                }
+            });
+        }
+        self.settle_queue();
         let has = |l: &[Feats]| l.iter().map(|f| (f.source.clone(), f.has.clone(), f.keep)).collect::<BTreeSet<_>>();
         has(&before) != has(&self.cfg().gregoarr_features)
     }
 
-    /// Service branché, quels que soient les interrupteurs. `Ok(None)` : aucun ; erreur : sa clé
-    /// n'est pas lisible dans le trousseau, ou l'accès a été retiré.
-    pub(crate) fn service(&self) -> Res<Option<Service>> {
+    /// Service prêt à l'emploi, quels que soient les interrupteurs. `Ok(None)` : aucun ; erreur : sa
+    /// clé n'est pas lisible dans le trousseau, ou l'accès a été retiré.
+    pub(crate) fn service(&self, side: Side) -> Res<Option<Service>> {
         let c = self.cfg();
-        if let Some((s, _)) = c.linked() {
-            let key = self.secrets.get(&key_subsonic(&s.id)).ok_or("Clé gregoarr introuvable : reconnectez la source.")?;
-            return Ok(Some(Service { url: s.url.trim_end_matches('/').into(), key, bearer: true, source: s.id.clone() }));
+        if side == Side::Legacy {
+            if c.legacy() != Legacy::Other {
+                return Ok(None);
+            }
+            let key = self.secrets.get(KEY_LISTENS).ok_or("Clé d'API du service musical absente : saisissez-la de nouveau dans les Réglages.")?;
+            return Ok(Some(Service { url: crate::listens::norm_url(&c.listens.url), key, bearer: false, source: String::new() }));
         }
-        if c.replacing().is_some() {
+        let Some((s, _)) = c.source() else { return Ok(None) };
+        if s.auth == REVOKED {
             return Err("gregoarr a retiré l'accès : reconnectez la source dans Réglages › Sources.".into());
         }
-        let l = &c.listens;
-        if l.url.is_empty() {
-            return Ok(None);
-        }
-        let key = self.secrets.get(KEY_LISTENS).ok_or("Clé d'API du service musical absente : saisissez-la de nouveau dans les Réglages.")?;
-        Ok(Some(Service { url: crate::listens::norm_url(&l.url), key, bearer: false, source: String::new() }))
+        let key = self.secrets.get(&key_subsonic(&s.id)).ok_or("Clé gregoarr introuvable : reconnectez la source.")?;
+        Ok(Some(Service { url: s.url.trim_end_matches('/').into(), key, bearer: true, source: s.id.clone() }))
     }
 
-    /// Écoute déjà comptée par le serveur : le titre vient de la source gregoarr elle-même.
-    pub(crate) fn counted_there(&self, source_id: &str) -> bool {
-        self.cfg().linked().is_some_and(|(s, _)| s.id == source_id)
+    /// Service qui rend la fonction `k` ; `None` : aucun, ou coupée.
+    pub(crate) fn service_for(&self, k: &str) -> Res<Option<Service>> {
+        match self.cfg().side(k) {
+            Some(side) => self.service(side),
+            None => Ok(None),
+        }
+    }
+
+    /// Découvertes de l'ancien réglage quand la source gregoarr occupe déjà la place des siennes.
+    pub(crate) fn extra_discoveries(&self) -> Vec<&'static str> {
+        let c = self.cfg();
+        ["daily", "weekly"].into_iter().filter(|k| c.from_source(k) && c.from_legacy(k)).collect()
     }
 
     /// Source retirée : tout ce qu'elle apportait part avec elle, l'ancien réglage du même serveur
@@ -283,7 +475,25 @@ impl Inner {
     pub(crate) fn forget_gregoarr(&self, id: &str) {
         let c = self.cfg();
         let Some(s) = c.subsonic.iter().find(|s| s.id == id) else { return };
-        if c.feats(id).is_some() && same_server(&s.url, &c.listens.url) {
+        if c.source().is_some_and(|(x, _)| x.id == id) {
+            self.source_queue.lock().unwrap().clear();
+            let mut q = self.listen_queue.lock().unwrap();
+            match c.legacy() {
+                Legacy::Same => q.clear(),
+                // Déjà reçues par la source, qui est peut-être le même serveur : pas deux fois.
+                _ => {
+                    let n = q.len().saturating_sub(c.listens.held as usize);
+                    q.truncate(n);
+                }
+            }
+            drop(q);
+            self.save_listen_queues();
+            self.update(|c| {
+                c.gregoarr_sent = Sent::default();
+                c.listens.held = 0;
+            });
+        }
+        if c.feats(id).is_some() && c.legacy_from(s) == Legacy::Same {
             self.secrets.delete(KEY_LISTENS);
             self.update(|c| c.listens = Cfg::default());
         }
@@ -335,7 +545,6 @@ pub struct Recos {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Listen;
     use crate::{runtime, store};
     use serde_json::json;
     use std::io::{Read, Write};
@@ -437,12 +646,12 @@ mod tests {
         let c = core(&url);
         c.inner.secrets.set(KEY_LISTENS, "cle-api").unwrap();
         c.inner.update(|x| x.listens = Cfg { url: url.clone(), enabled: true, daily: true, acquire: false, ..Default::default() });
-        assert!(keys(&c).is_empty() && !c.listens_status().linked, "avant la première lecture : comme avant");
+        assert!(keys(&c).is_empty() && !c.listens_status().hidden, "avant la première lecture : comme avant");
         let rt = runtime();
         assert!(rt.block_on(c.gregoarr_refresh()).unwrap());
         assert_eq!(keys(&c).into_iter().filter(|k| !k.1).map(|k| k.0).collect::<Vec<_>>(), ["acquire"]);
-        let st = c.listens_status();
-        assert!(st.linked && st.enabled && st.daily && st.weekly && !c.remote_enabled());
+        let d = c.discoveries();
+        assert!(c.listens_status().hidden && c.gregoarr_plays().is_some() && d.daily && d.weekly && !d.more && !c.remote_enabled());
 
         log.lock().unwrap().clear();
         rt.block_on(c.listen_add(listen("Ailleurs"), "plex:m".into())).unwrap();
@@ -455,18 +664,18 @@ mod tests {
         c.gregoarr_switch("ss-g".into(), "acquire".into(), true);
         c.gregoarr_switch("ss-g".into(), "plays".into(), false);
         rt.block_on(c.gregoarr_refresh()).unwrap();
-        assert!(c.remote_enabled() && !c.listens_status().enabled);
+        assert!(c.remote_enabled() && c.gregoarr_plays().is_none());
         log.lock().unwrap().clear();
         rt.block_on(c.listen_add(listen("Coupé"), "plex:m".into())).unwrap();
         assert!(log.lock().unwrap().is_empty());
 
         // Accès retiré : l'ancien réglage du même serveur ne reprend pas derrière.
         c.inner.update(|x| x.subsonic[0].auth = REVOKED.into());
-        assert!(c.inner.service().is_err() && c.listens_status().linked);
+        assert!(c.inner.service(Side::Source).is_err() && c.inner.service(Side::Legacy).unwrap().is_none() && c.listens_status().hidden);
         assert!(rt.block_on(c.daily_playlist()).unwrap_err().to_string().contains("reconnectez"));
         // Source retirée : tout part, ancien réglage compris.
         c.remove_source("ss-g".into());
-        assert_eq!((c.listens_status().url, c.listens_status().linked), (String::new(), false));
+        assert_eq!((c.listens_status().url, c.listens_status().hidden), (String::new(), false));
         assert!(c.inner.secrets.get(KEY_LISTENS).is_none() && c.inner.cfg().gregoarr_features.is_empty());
     }
 
@@ -500,7 +709,7 @@ mod tests {
         for code in [401, 403, 404, 405, 502] {
             answer.lock().unwrap().0 = code;
             assert!(!rt.block_on(c.gregoarr_refresh()).unwrap());
-            let s = c.inner.service().unwrap().unwrap();
+            let s = c.inner.service_for("daily").unwrap().unwrap();
             assert!(!s.bearer && s.url == "https://autre.example", "{code} : l'ancien réglage sert");
             assert_eq!(c.inner.cfg().subsonic[0].auth, "apikey", "{code} : jamais de révocation");
             assert_eq!(c.libraries().len(), 1);
@@ -511,7 +720,7 @@ mod tests {
         // En panne, ou clé refusée un instant : ce qu'on savait reste.
         for code in [401, 502] {
             answer.lock().unwrap().0 = code;
-            assert!(!rt.block_on(c.gregoarr_refresh()).unwrap() && c.inner.service().unwrap().unwrap().bearer);
+            assert!(!rt.block_on(c.gregoarr_refresh()).unwrap() && c.inner.service(Side::Source).unwrap().unwrap().bearer);
         }
         // Musique coupée : la bibliothèque disparaît, le reste non.
         c.gregoarr_switch("ss-g".into(), "library".into(), false);
@@ -521,6 +730,115 @@ mod tests {
         assert!(!txt.contains("factice") && !txt.contains("cle-"));
         // L'ancien réglage d'un autre serveur survit au retrait de la source.
         c.remove_source("ss-g".into());
-        assert!(!c.inner.service().unwrap().unwrap().bearer);
+        assert!(!c.inner.service_for("plays").unwrap().unwrap().bearer);
+    }
+
+    fn named(sid: &str) -> Arc<Mutex<(u16, Value)>> {
+        let mut b = body();
+        b["server"]["sid"] = json!(sid);
+        Arc::new(Mutex::new((200, b)))
+    }
+
+    /// Source et ancien réglage (tout allumé sauf les téléchargements), à deux adresses.
+    fn two(a: &str, b: &str) -> Arc<LarsenCore> {
+        let c = core(a);
+        c.inner.secrets.set(KEY_LISTENS, "cle-api").unwrap();
+        c.inner.update(|x| x.listens = Cfg { url: b.into(), enabled: true, daily: true, acquire: false, ..Default::default() });
+        c
+    }
+
+    fn plays(log: &Mutex<Vec<String>>, title: &str) -> usize {
+        log.lock().unwrap().iter().filter(|q| q.contains("POST /api/music/plays") && q.contains(title)).count()
+    }
+
+    /// Ancien réglage sur un autre serveur : il reste visible et actif, à côté de la source.
+    #[test]
+    fn ancien_reglage_ailleurs() {
+        for old in [(200, "s2"), (404, ""), (403, "")] {
+            let (a, la) = serve(named("s1"));
+            let answer = named(old.1);
+            answer.lock().unwrap().0 = old.0;
+            let (b, lb) = serve(answer);
+            let c = two(&a, &b);
+            let rt = runtime();
+            rt.block_on(c.gregoarr_refresh()).unwrap();
+            assert_eq!(c.inner.cfg().legacy(), Legacy::Other, "{old:?}");
+            assert!(!c.listens_status().hidden && keys(&c).iter().all(|k| k.1), "les choix d'un autre serveur ne coupent rien ici");
+            rt.block_on(c.listen_add(listen("Ailleurs"), "plex:m".into())).unwrap();
+            rt.block_on(c.listen_add(listen("DeLaSource"), "ss-g".into())).unwrap();
+            assert_eq!((plays(&la, "Ailleurs"), plays(&lb, "Ailleurs")), (1, 1));
+            assert_eq!((plays(&la, "DeLaSource"), plays(&lb, "DeLaSource")), (0, 1), "compté par la source, pas par l'autre");
+            // Les découvertes des deux serveurs : la source à l'Accueil, l'autre dans « Pour vous ».
+            assert!(c.discoveries().more);
+            let r = rt.block_on(c.reco_playlists());
+            assert!(lb.lock().unwrap().iter().any(|q| q.contains("GET /api/music/daily") && q.contains("x-api-key: cle-api")), "{r:?}");
+            c.gregoarr_switch("ss-g".into(), "daily".into(), false);
+            assert!(c.discoveries().daily && c.inner.cfg().side("daily") == Some(Side::Legacy), "sa place est libre : l'autre la prend");
+            // Demandes : un seul service, la source d'abord.
+            assert_eq!(c.remote_source(), "ss-g");
+            c.gregoarr_switch("ss-g".into(), "acquire".into(), false);
+            assert!(!c.remote_enabled());
+            c.remove_source("ss-g".into());
+            assert!(c.listens_status().url == b && c.inner.secrets.get(KEY_LISTENS).is_some() && !c.listens_status().hidden);
+        }
+    }
+
+    /// Adresse locale et domaine : c'est le même serveur, une seule écoute, choix repris.
+    #[test]
+    fn meme_serveur_a_deux_adresses() {
+        let (a, la) = serve(named("s1"));
+        let (b, lb) = serve(named("s1"));
+        let c = two(&a, &b);
+        let rt = runtime();
+        rt.block_on(c.gregoarr_refresh()).unwrap();
+        assert!(c.inner.cfg().legacy() == Legacy::Same && c.listens_status().hidden && !c.remote_enabled() && !c.discoveries().more);
+        rt.block_on(c.listen_add(listen("Une fois"), "plex:m".into())).unwrap();
+        assert_eq!((plays(&la, "Une fois"), plays(&lb, "Une fois")), (1, 0));
+        c.remove_source("ss-g".into());
+        assert_eq!(c.listens_status().url, "");
+    }
+
+    /// Ancien serveur injoignable à la mise à jour : rien n'y part tant qu'on ne sait pas qui il est.
+    #[test]
+    fn ancien_serveur_pas_encore_joint() {
+        for same in [true, false] {
+            let (a, la) = serve(named("s1"));
+            let answer = named(if same { "s1" } else { "s2" });
+            answer.lock().unwrap().0 = 502;
+            let (b, lb) = serve(answer.clone());
+            let c = two(&a, &b);
+            crate::listens::push(&mut c.inner.listen_queue.lock().unwrap(), listen("Avant"));
+            let rt = runtime();
+            rt.block_on(c.gregoarr_refresh()).unwrap();
+            assert_eq!(c.inner.cfg().legacy(), Legacy::Unknown);
+            assert!(c.listens_status().hidden && !c.remote_enabled(), "coupé là-bas, donc coupé ici en attendant");
+            rt.block_on(c.listen_add(listen("Pendant"), "plex:m".into())).unwrap();
+            assert_eq!((plays(&la, "Pendant"), plays(&lb, "Pendant"), plays(&la, "Avant")), (1, 0, 0));
+            answer.lock().unwrap().0 = 200;
+            rt.block_on(c.gregoarr_refresh()).unwrap();
+            rt.block_on(c.listens_flush());
+            let n = (plays(&la, "Avant"), plays(&la, "Pendant"), plays(&lb, "Avant"), plays(&lb, "Pendant"));
+            assert_eq!(n, if same { (1, 1, 0, 0) } else { (0, 1, 1, 1) });
+            assert_eq!(c.remote_enabled(), !same, "même serveur : le choix coupé reste ; un autre : tout est actif");
+        }
+    }
+
+    /// Source retirée avant qu'on sache : ce qu'elle a reçu ne repart pas vers l'ancien réglage.
+    #[test]
+    fn retiree_avant_de_savoir() {
+        let (a, la) = serve(named("s1"));
+        let answer = named("s1");
+        answer.lock().unwrap().0 = 502;
+        let (b, lb) = serve(answer.clone());
+        let c = two(&a, &b);
+        let rt = runtime();
+        rt.block_on(c.gregoarr_refresh()).unwrap();
+        rt.block_on(c.listen_add(listen("Pendant"), "plex:m".into())).unwrap();
+        c.remove_source("ss-g".into());
+        answer.lock().unwrap().0 = 200;
+        rt.block_on(c.listens_flush());
+        assert_eq!((plays(&la, "Pendant"), plays(&lb, "Pendant")), (1, 0));
+        rt.block_on(c.listen_add(listen("Ensuite"), "plex:m".into())).unwrap();
+        assert_eq!(plays(&lb, "Ensuite"), 1, "l'ancien réglage reprend seul");
     }
 }

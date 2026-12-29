@@ -9,6 +9,7 @@
 //! (daily.rs).
 
 use crate::daily::{hint, Hint};
+use crate::greg::Side;
 use crate::imports::{ext, jspf_items, val_str, val_strs, val_u64, LARSEN_NS};
 use crate::model::{DailyTrack, RecoList, RecoResult, RecoSource};
 use crate::{daily, on_rt, CoreError, Inner, LarsenCore, Res};
@@ -26,6 +27,8 @@ const LB_MAX: usize = 4;
 const LB_GAP: Duration = Duration::from_millis(1100);
 const USER_AGENT: &str = concat!("Larsen/", env!("CARGO_PKG_VERSION"), " ( https://github.com/jussetain/larsen )");
 const LB_NS: &str = "https://musicbrainz.org/doc/jspf#playlist";
+/// Source interne : le second gregoarr de `reco_service`.
+const SERVICE: &str = "service";
 const TIMEOUT: Duration = Duration::from_secs(20);
 const PARALLEL: usize = 8;
 
@@ -277,6 +280,10 @@ impl LarsenCore {
         let i = self.inner.clone();
         on_rt(async move {
             let (id, url) = i.reco.keep.lock().unwrap().get(&(uid, position)).cloned().ok_or("Cette source ne permet pas de garder ce titre.")?;
+            if id == SERVICE {
+                let s = i.service(Side::Legacy)?.ok_or("Ce service est coupé.")?;
+                return Ok(daily::put_kept(&s, i.http.put(url), kept).await?);
+            }
             let s = i.cfg().reco.into_iter().find(|s| s.id == id && s.enabled).ok_or("Cette source est coupée.")?;
             let mut r = i.http.put(url).json(&json!({ "kept": kept })).timeout(TIMEOUT);
             if let Some(v) = i.secrets.get(&key(&id)).filter(|_| !s.header.is_empty()) {
@@ -362,9 +369,38 @@ impl Inner {
         }
     }
 
+    /// Découvertes de l'ancien « Service musical », quand la source gregoarr (un autre serveur) a
+    /// déjà les siennes à l'Accueil.
+    async fn reco_service(&self, src: &RecoSource) -> Result<Vec<Raw>, String> {
+        let Some(s) = self.service(Side::Legacy).map_err(|e| e.to_string())? else { return Ok(Vec::new()) };
+        let mut out = Vec::new();
+        for k in self.extra_discoveries() {
+            let weekly = k == "weekly";
+            let Some(mut v) = daily::read(&self.http, &s, weekly).await? else { continue };
+            if weekly && crate::util::opt(&v, "title").is_none() {
+                v["title"] = "Découvertes de la semaine".into();
+            }
+            let base = format!("{}/api/music/playlists/{}/tracks", s.url, v["id"]);
+            out.extend(native(&v, src).filter(|r| !r.list.tracks.is_empty()).map(|mut r| {
+                r.keep = r.list.tracks.iter().map(|t| Some(format!("{base}/{}", t.position))).collect();
+                r.list.can_keep = true;
+                r
+            }));
+        }
+        Ok(out)
+    }
+
     async fn reco_all(self: &Arc<Self>, lb: &str) -> RecoResult {
-        let sources: Vec<RecoSource> = self.cfg().reco.into_iter().filter(|s| s.enabled).collect();
-        let read = futures::future::join_all(sources.iter().map(|s| self.reco_fetch(s, self.secrets.get(&key(&s.id)), lb))).await;
+        let mut sources: Vec<RecoSource> = self.cfg().reco.into_iter().filter(|s| s.enabled).collect();
+        if !self.extra_discoveries().is_empty() {
+            let url = self.cfg().listens.url;
+            let name = Url::parse(&url).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_else(|| "Service musical".into());
+            sources.insert(0, RecoSource { id: SERVICE.into(), kind: SERVICE.into(), name, enabled: true, url, ..Default::default() });
+        }
+        let read = futures::future::join_all(sources.iter().map(|s| async move {
+            if s.kind == SERVICE { self.reco_service(s).await } else { self.reco_fetch(s, self.secrets.get(&key(&s.id)), lb).await }
+        }))
+        .await;
         let libs: Arc<Vec<String>> = Arc::new(self.libraries().into_iter().map(|l| l.id).collect());
         let mut out = RecoResult::default();
         let mut keep = HashMap::new();

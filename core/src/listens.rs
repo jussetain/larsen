@@ -35,11 +35,16 @@ pub struct Cfg {
     pub last_ok: u64,
     pub last_error: String,
     pub sent_total: u64,
+    /// Identifiant annoncé par ce serveur (greg.rs) ; vide : il n'en a pas ; absent : pas encore demandé.
+    pub sid: Option<String>,
+    /// Dernières écoutes de la file rangées aussi pour la source gregoarr, faute de savoir si c'est
+    /// le même serveur.
+    pub held: u32,
 }
 
 impl Default for Cfg {
     fn default() -> Self {
-        Cfg { kind: KINDS[0].into(), enabled: false, url: String::new(), daily: true, acquire: true, last_ok: 0, last_error: String::new(), sent_total: 0 }
+        Cfg { kind: KINDS[0].into(), enabled: false, url: String::new(), daily: true, acquire: true, last_ok: 0, last_error: String::new(), sent_total: 0, sid: None, held: 0 }
     }
 }
 
@@ -54,6 +59,13 @@ pub fn norm_url(u: &str) -> String {
     } else {
         format!("http://{u}")
     }
+}
+
+/// Ajoute une écoute à une file ; au-delà de la limite, les plus anciennes sont abandonnées.
+pub fn push(q: &mut Vec<Listen>, l: Listen) {
+    q.push(l);
+    let over = q.len().saturating_sub(MAX_QUEUE);
+    q.drain(..over);
 }
 
 /// Corps de la requête : { player, plays: [{ at, artist, title, album?, duration?, listened }] }.

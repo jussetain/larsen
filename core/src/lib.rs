@@ -137,7 +137,9 @@ struct Inner {
     legacy: Mutex<HashSet<String>>,
     /// Sel stable de la session (URL de pochettes Subsonic identiques d'un appel à l'autre).
     salt: String,
+    /// Écoutes en attente : pour l'ancien « Service musical », et pour la source gregoarr.
     listen_queue: Mutex<Vec<Listen>>,
+    source_queue: Mutex<Vec<Listen>>,
     flushing: AtomicBool,
     /// Groupes de doublons connus (uid → toutes les copies), voir multi.rs.
     alts: Mutex<HashMap<String, Arc<Vec<Track>>>>,
@@ -195,6 +197,7 @@ impl LarsenCore {
             cfg.client_id = uuid::Uuid::new_v4().to_string();
         }
         let queue: Vec<Listen> = store::read_json(&dir.join("listens-queue.json")).unwrap_or_default();
+        let source_queue: Vec<Listen> = store::read_json(&dir.join("listens-queue-source.json")).unwrap_or_default();
         let offline = store::read_json(&dir.join("offline.json")).unwrap_or_default();
         let waiting = store::read_json(&dir.join("pending.json")).unwrap_or_default();
         let http = Client::builder()
@@ -211,6 +214,7 @@ impl LarsenCore {
             legacy: Mutex::new(HashSet::new()),
             salt: subsonic::new_salt(),
             listen_queue: Mutex::new(queue),
+            source_queue: Mutex::new(source_queue),
             flushing: AtomicBool::new(false),
             alts: Mutex::new(HashMap::new()),
             sizes: Mutex::new(HashMap::new()),
@@ -966,17 +970,14 @@ impl LarsenCore {
     /* ───────── Écoutes (gregoarr) ───────── */
 
     pub fn listens_status(&self) -> ListensStatus {
-        let cfg = self.inner.cfg();
-        let l = cfg.listens.clone();
-        // Service d'une source gregoarr : ses interrupteurs font foi, sans adresse ni clé à saisir.
+        let c = self.inner.cfg();
+        let hidden = c.source().is_some() && c.legacy() != greg::Legacy::Other;
+        let l = c.listens;
         ListensStatus {
-            enabled: cfg.wants("plays"),
-            daily: cfg.wants("daily"),
-            weekly: cfg.wants("weekly"),
-            acquire: cfg.wants("acquire"),
-            linked: cfg.replacing().is_some(),
-            can_keep: cfg.linked().is_none_or(|(_, f)| f.keep),
-            reco_unavailable: cfg.linked().is_some_and(|(_, f)| !f.has.contains("daily") && !f.has.contains("weekly")),
+            enabled: l.enabled,
+            daily: l.daily,
+            acquire: l.acquire,
+            hidden,
             has_key: self.inner.secrets.get(KEY_LISTENS).is_some(),
             pending: self.inner.listen_queue.lock().unwrap().len() as u32,
             kind: l.kind,
@@ -1001,6 +1002,11 @@ impl LarsenCore {
         }
         let i = self.inner.clone();
         on_rt(async move {
+            let url = listens::norm_url(&url);
+            // Adresse ou clé changée : on ne sait plus quel serveur c'est.
+            if api_key.is_some() || url != i.cfg().listens.url {
+                i.update(|c| c.listens.sid = None);
+            }
             if let Some(k) = api_key {
                 let k = k.trim().to_string();
                 if k.is_empty() {
@@ -1014,11 +1020,12 @@ impl LarsenCore {
                 c.listens.enabled = enabled;
                 c.listens.daily = daily;
                 c.listens.acquire = acquire;
-                c.listens.url = listens::norm_url(&url);
+                c.listens.url = url;
                 if !enabled {
                     c.listens.last_error.clear();
                 }
             });
+            i.refresh_features().await;
             i.flush_listens().await;
             Ok(())
         })
@@ -1044,16 +1051,10 @@ impl LarsenCore {
     pub async fn listen_add(&self, listen: Listen, source_id: String) -> Res<()> {
         let i = self.inner.clone();
         on_rt(async move {
-            if !i.cfg().wants("plays") || !listens::worth(&listen) || i.counted_there(&source_id) {
+            if !listens::worth(&listen) {
                 return Ok(());
             }
-            {
-                let mut q = i.listen_queue.lock().unwrap();
-                q.push(listen);
-                let over = q.len().saturating_sub(listens::MAX_QUEUE);
-                q.drain(..over);
-            }
-            i.save_listen_queue();
+            i.queue_listen(listen, &source_id);
             i.flush_listens().await;
             Ok(())
         })
@@ -1494,51 +1495,70 @@ impl Inner {
 
     /* ───────── Écoutes ───────── */
 
-    fn save_listen_queue(&self) {
-        let q = self.listen_queue.lock().unwrap().clone();
-        store::write_json(&self.dir.join("listens-queue.json"), &q);
+    fn save_listen_queues(&self) {
+        for (q, file) in [(&self.listen_queue, "listens-queue.json"), (&self.source_queue, "listens-queue-source.json")] {
+            let q = q.lock().unwrap().clone();
+            store::write_json(&self.dir.join(file), &q);
+        }
     }
 
-    /// Envoie la file par lots ; rien si l'option est coupée, sans clé, ou si un envoi est en cours.
+    /// Envoie les files par lots, chacune à son serveur ; rien si l'option est coupée ou si un
+    /// envoi est en cours. Un serveur en panne ne retient pas les écoutes de l'autre.
     async fn flush_listens(&self) {
-        if !self.cfg().wants("plays") || self.listen_queue.lock().unwrap().is_empty() {
-            return;
-        }
-        let s = match self.service() {
-            Ok(Some(s)) => s,
-            Ok(None) => return,
-            Err(e) => return self.update(|c| c.listens.last_error = e.to_string()),
-        };
         if self.flushing.swap(true, Ordering::SeqCst) {
             return;
         }
+        self.flush_side(greg::Side::Source).await;
+        self.flush_side(greg::Side::Legacy).await;
+        self.flushing.store(false, Ordering::SeqCst);
+    }
+
+    async fn flush_side(&self, side: greg::Side) {
+        let c = self.cfg();
+        let (queue, on) = match side {
+            greg::Side::Source => (&self.source_queue, c.from_source("plays")),
+            greg::Side::Legacy => (&self.listen_queue, c.from_legacy("plays")),
+        };
+        if !on || queue.lock().unwrap().is_empty() {
+            return;
+        }
+        let failed = |e: String| {
+            self.update(|c| match side {
+                greg::Side::Source => c.gregoarr_sent.last_error = e,
+                greg::Side::Legacy => c.listens.last_error = e,
+            })
+        };
+        let s = match self.service(side) {
+            Ok(Some(s)) => s,
+            Ok(None) => return,
+            Err(e) => return failed(e.to_string()),
+        };
         loop {
-            let batch: Vec<Listen> = self.listen_queue.lock().unwrap().iter().take(listens::BATCH).cloned().collect();
+            let batch: Vec<Listen> = queue.lock().unwrap().iter().take(listens::BATCH).cloned().collect();
             if batch.is_empty() {
-                break;
+                return;
             }
             match listens::post(&self.http, &s, &batch).await {
                 Ok(v) => {
                     {
-                        let mut q = self.listen_queue.lock().unwrap();
+                        let mut q = queue.lock().unwrap();
                         let n = batch.len().min(q.len());
                         q.drain(..n);
                     }
-                    self.save_listen_queue();
+                    self.save_listen_queues();
                     let added = v["added"].as_u64().unwrap_or(0);
-                    self.update(|c| {
-                        c.listens.last_ok = now();
-                        c.listens.last_error.clear();
-                        c.listens.sent_total += added;
+                    self.update(|c| match side {
+                        greg::Side::Source => c.gregoarr_sent = greg::Sent { last_ok: now(), last_error: String::new(), total: c.gregoarr_sent.total + added },
+                        greg::Side::Legacy => {
+                            c.listens.last_ok = now();
+                            c.listens.last_error.clear();
+                            c.listens.sent_total += added;
+                        }
                     });
                 }
-                Err(e) => {
-                    self.update(|c| c.listens.last_error = e);
-                    break;
-                }
+                Err(e) => return failed(e),
             }
         }
-        self.flushing.store(false, Ordering::SeqCst);
     }
 }
 

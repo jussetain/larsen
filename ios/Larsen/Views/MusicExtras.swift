@@ -305,7 +305,7 @@ struct JamView: View {
                         }
                     } footer: {
                         Text(jam.host == nil ? "Vous retrouverez votre file d'avant, en pause."
-                             : "Donnez le code ou le lien à vos amis. Votre file est celle de tous : un titre ajouté n'y entre que si chacun l'a dans ses bibliothèques. Gardez la lecture en cours : en pause et écran éteint, iOS finit par couper la connexion des invités.").auraNote()
+                             : "Donnez le code ou le lien à vos amis. Votre file est celle de tous : un titre ajouté n'y entre que si chacun l'a dans ses bibliothèques. Gardez la lecture en cours : en pause, si vous éteignez l'écran ou quittez l'app, iOS peut couper la session de vos invités.").auraNote()
                     }
                 } else {
                     Section {

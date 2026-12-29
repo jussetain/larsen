@@ -196,7 +196,7 @@ final class AppModel {
     private(set) var recos: [RecoKind: DailyState] = [:]
     func reco(_ kind: RecoKind) -> DailyState { recos[kind] ?? .loading }
     /// « Garder » est possible (droit donné par le serveur).
-    private(set) var canKeepDaily = true
+    private(set) var canKeep: [RecoKind: Bool] = [:]
     @ObservationIgnored private var dailyLoadedAt: Date?
     /// Numéro du dernier chargement : un plus ancien, fini après lui, est ignoré.
     @ObservationIgnored private var dailyRun = 0
@@ -209,9 +209,9 @@ final class AppModel {
             return
         }
         Task { await loadRecoLists(force: force) }
-        let service = core.listensStatus()
-        canKeepDaily = service.canKeep
-        let blocked = DailyState.blocked(service)
+        let found = core.discoveries()
+        canKeep = [.daily: found.keepDaily, .weekly: found.keepWeekly]
+        let blocked = DailyState.blocked(found)
         for (k, s) in blocked { recos[k] = s }
         let kinds = RecoKind.allCases.filter { blocked[$0] == nil }
         guard !kinds.isEmpty else {
@@ -252,7 +252,8 @@ final class AppModel {
     /// Ces playlists changent au plus une fois par jour, et chacun de leurs titres est cherché
     /// partout : sans `force`, pas plus d'une fois par heure.
     func loadRecoLists(force: Bool = false) async {
-        let active = core.recoSources().contains(where: \.enabled)
+        // Un second gregoarr (ancien réglage) y met aussi ses découvertes.
+        let active = core.recoSources().contains(where: \.enabled) || core.discoveries().more
         if active, !force, let t = recoLoadedAt, Date().timeIntervalSince(t) < 3600 { return }
         recoRun += 1
         let run = recoRun
@@ -283,7 +284,7 @@ final class AppModel {
         guard let id = reco(kind).playlist?.id else { return }
         recos[kind]?.setKept(id: id, position: position, kept)
         do {
-            try await core.dailyKeep(playlistId: id, position: position, kept: kept)
+            try await core.dailyKeep(weekly: kind == .weekly, playlistId: id, position: position, kept: kept)
             toast(kept ? "Gardé : ajouté à la bibliothèque" : "Ne sera pas gardé")
         } catch {
             recos[kind]?.setKept(id: id, position: position, !kept)

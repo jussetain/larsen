@@ -36,9 +36,9 @@ enum DailyState: Equatable {
     }
 
     /// Playlists qu'un réglage empêche de charger, et pourquoi.
-    static func blocked(_ s: ListensStatus) -> [RecoKind: DailyState] {
-        if s.recoUnavailable { return [.daily: .off, .weekly: .off] }
-        if !s.linked, s.url.trimmingCharacters(in: .whitespaces).isEmpty { return [.daily: .unlinked, .weekly: .unlinked] }
+    static func blocked(_ s: Discoveries) -> [RecoKind: DailyState] {
+        if s.unavailable { return [.daily: .off, .weekly: .off] }
+        if !s.plugged { return [.daily: .unlinked, .weekly: .unlinked] }
         if !s.daily, !s.weekly { return [.daily: .disabled, .weekly: .disabled] }
         return s.daily ? (s.weekly ? [:] : [.weekly: .off]) : [.daily: .off]
     }
@@ -306,7 +306,7 @@ struct DailyView: View {
                         }
                         .disabled(daily.playable.isEmpty)
                         .padding(.top, 8)
-                        if model.canKeepDaily {
+                        if model.canKeep[kind] != false {
                             Text("Gardez un titre pour l'ajouter à votre bibliothèque\(kind == .daily ? " ; les autres disparaissent au bout de 7 jours" : "").")
                                 .font(.aura(.footnote, .semibold))
                                 .foregroundStyle(Color.auraFaint)
@@ -321,14 +321,14 @@ struct DailyView: View {
                 .listRowSeparator(.hidden)
                 Section {
                     ForEach(daily.tracks, id: \.position) { item in
-                        DailyRow(item: item, keep: model.canKeepDaily ? { Task { await model.setKept(kind, position: item.position, kept: !item.kept) } } : nil) {
+                        DailyRow(item: item, keep: model.canKeep[kind] != false ? { Task { await model.setKept(kind, position: item.position, kept: !item.kept) } } : nil) {
                             guard let t = item.track, let i = daily.playable.firstIndex(where: { $0.uid == t.uid }) else { return }
                             player.play(daily.playable, startAt: i)
                         }
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                         .swipeActions(edge: .leading) {
-                            if model.canKeepDaily {
+                            if model.canKeep[kind] != false {
                                 Button {
                                     Task { await model.setKept(kind, position: item.position, kept: !item.kept) }
                                 } label: {
