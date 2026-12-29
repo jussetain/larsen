@@ -127,6 +127,11 @@
 .sr-cover { position: relative; width: 42px; height: 42px; border-radius: 6px; overflow: hidden; background: rgba(255,255,255,.05); }
 .sr-cover > img { width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .4s; }
 .sr-cover.round { border-radius: 50%; }
+/* Affiche d'un film ou d'une série : proportions gardées, dans la même colonne que les pochettes. */
+.sr-cover.v { width: 30px; margin: 0 6px; border-radius: 4px; }
+.sr-cover.v > img { position: relative; z-index: 1; opacity: 1; }
+.sr-cover.v > .ph { position: absolute; inset: 0; display: grid; place-items: center; color: var(--text-3, rgba(255,255,255,.35)); }
+.sr-cover.v > .ph svg { width: 16px; height: 16px; }
 .sr-txt { min-width: 0; }
 .sr-t { font-weight: 700; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sr-s { color: var(--muted); font-size: 12px; font-weight: 500; margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

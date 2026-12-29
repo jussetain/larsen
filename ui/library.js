@@ -954,6 +954,13 @@
       <div class="sr-txt"><div class="sr-t">${esc(m.title)}</div><div class="sr-s">${best ? `<span class="sr-kind">${KIND_FR[kind]}</span>` : ''}${srvBadge(m)}${esc(best ? subOf(kind, m).replace(/^[^·]+·\s*/, '') : subOf(kind, m).replace(/ ·$/, ''))}</div></div>
       ${canPlay || best ? `<button class="sr-play" data-sr-play="1" title="Lire">${I.play}</button>` : ''}</div>`;
   }
+  // Film ou série du catalogue vidéo (video.js) : même ligne que les autres, affiche en vignette.
+  function srVideo(k, it) {
+    const v = OndeVideo.searchRow(it);
+    return `<div class="sr-item" data-sr="${k}" data-kind="video"><div class="sr-cover v">${v.cover}</div>
+      <div class="sr-txt"><div class="sr-t">${esc(it.title)}</div><div class="sr-s">${esc(v.sub)}</div></div></div>`;
+  }
+  const NONE = (q) => ({ q, pending: 1, artists: [], albums: [], tracks: [], playlists: [], best: null });
   function srRender(r) {
     SR.list = [];
     const add = (kind, m) => { SR.list.push({ kind, m }); return SR.list.length - 1; };
@@ -964,6 +971,10 @@
       const l = list.filter((m) => !isBest(m)).slice(0, n);
       if (l.length) h += `<div class="sr-label">${title}</div>${l.map((m) => srItem(add(kind, m), kind, m)).join('')}`;
     };
+    // Films et séries : sous le meilleur résultat, pour rester visibles sans défiler. Le catalogue
+    // vidéo répond avant la musique (quelques millisecondes) : ils sont en place quand elle arrive.
+    const vids = SR.video?.q === r.q ? SR.video.list.slice(0, 3) : [];
+    if (vids.length) h += `<div class="sr-label">Films et séries</div>${vids.map((it) => srVideo(add('video', it), it)).join('')}`;
     sec('Titres', 'track', r.tracks, 4);
     sec('Artistes', 'artist', r.artists, 3);
     sec('Albums', 'album', r.albums, 3);
@@ -997,6 +1008,7 @@
     if (it.kind === 'recent') { input.value = it.m.title; return srQuery(); }
     srHide();
     if (it.kind === 'all') { pushRecent(q); input.blur(); return go('search', q); }
+    if (it.kind === 'video') { pushRecent(q); input.blur(); const v = OndeVideo.searchRow(it.m); return go(v.view, v.id); }
     pushRecent(q);
     input.blur();
     if (it.kind === 'track') {
@@ -1013,6 +1025,12 @@
     clearTimeout(SR.timer);
     if (!q) { SR.res = null; return srRecent(); }
     const seq = ++SR.seq;
+    // Films et séries : le catalogue répond tout de suite.
+    window.OndeVideo?.searchItems?.(q).then((list) => {
+      if (seq !== SR.seq || document.activeElement !== input) return;
+      SR.video = { q, list };
+      if (list.length) srRender(SR.res?.q === q ? SR.res : NONE(q));
+    });
     SR.timer = setTimeout(async () => {
       try {
         const r = await searchAll(q, 10, (part) => {

@@ -552,6 +552,18 @@
     }
     return TAILS.get(q);
   }
+  // Liste déroulante de la barre du haut : films et séries du catalogue (sans appel au serveur).
+  const ITEMS = new Map(); // requête → Promise<[film ou série, …]>
+  function searchItems(q) {
+    if (!on()) return Promise.resolve([]);
+    if (!ITEMS.has(q)) {
+      if (ITEMS.size > 30) ITEMS.clear();
+      ITEMS.set(q, get('search', { q, local: 1 }).then((r) => [...(r.movies || []), ...(r.shows || [])]).catch(() => { ITEMS.delete(q); return []; }));
+    }
+    return ITEMS.get(q);
+  }
+  // Une ligne de cette liste : vignette, sous-titre, page à ouvrir.
+  const searchRow = (it) => ({ cover: `${pic(it.poster)}<span class="ph">${I[it.type === 'show' ? 'tv' : 'film']}</span>`, sub: [it.type === 'show' ? 'Série' : 'Film', it.year || ''].filter(Boolean).join(' · '), view: it.type === 'show' ? 'show' : 'movie', id: rid(it) });
   const searchHtml = (q) => (on() && FOUND.get(q)?.top) || '';
   const searchTail = (q) => (on() && FOUND.get(q)?.tail) || '';
   function placeSearch(root, q) {
@@ -1352,7 +1364,7 @@
     if (k === 'off') setVideo({ off: b.getAttribute('aria-checked') === 'true' });
     else if (k === 'plex' || k === 'friends') {
       if (k === 'friends' && !ST?.plex?.canShare) return;
-      hasAnime = null; homeHtml = ''; FOUND.clear(); TAILS.clear();
+      hasAnime = null; homeHtml = ''; FOUND.clear(); TAILS.clear(); ITEMS.clear();
       setVideo({ [k]: b.getAttribute('aria-checked') !== 'true' });
     }
     else if (k === 'passthrough') setVideo({ passthrough: b.getAttribute('aria-checked') !== 'true' });
@@ -1389,6 +1401,6 @@
 
   window.OndeVideo = {
     play, ready: () => first, refresh, active: on, hasServer, hasSettings, isView: (name) => VIEW_NAMES.has(name), onRender, sourceRow,
-    play, key, media, playing: () => !!SES, settingsSection, searchHtml, searchTail,
+    play, key, media, playing: () => !!SES, settingsSection, searchHtml, searchTail, searchItems, searchRow,
   };
 })();
