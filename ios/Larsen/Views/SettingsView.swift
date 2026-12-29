@@ -1,12 +1,22 @@
 // Réglages : sources (Plex, Subsonic), bibliothèque, qualité du flux, paroles LRCLIB,
-// historique d'écoute (gregoarr), à propos.
+// service musical (gregoarr : recherche et téléchargements, Découvertes, écoutes), à propos.
 
 import SwiftUI
 
+/// Pages ouvertes depuis les réglages.
+enum SettingsPage: Hashable {
+    case logo, equalizer, home, offline
+}
+
 struct SettingsView: View {
+    @Environment(VideoCatalog.self) private var catalog
     @Environment(AppModel.self) private var model
+    @Environment(Downloads.self) private var downloads
     @Environment(Player.self) private var player
+    private static let bitrates: [UInt32] = [0, 320, 256, 192, 128]
     @State private var addSheet: SourceSheet?
+    /// « Se reconnecter » : source gregoarr dont la clé a été révoquée (adresse reprise).
+    @State private var relink: Relink?
     @State private var pendingRemoval: SourceInfo?
     @State private var confirmSignOut = false
     @AppStorage(AppearanceChoice.key) private var appearance = AppearanceChoice.system.rawValue
@@ -21,12 +31,19 @@ struct SettingsView: View {
                                 .foregroundStyle(.tint)
                                 .frame(width: 28)
                                 .accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 2) {
+                            VStack(alignment: .leading, spacing: 4) {
                                 Text(s.name)
                                 Text(s.detail)
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(s.relinkUrl == nil ? Color.auraMuted : Color.auraDanger)
                                     .lineLimit(2)
+                                if let address = s.relinkUrl {
+                                    Button("Se reconnecter") {
+                                        relink = Relink(url: address)
+                                    }
+                                    .font(.aura(.caption, .bold))
+                                    .buttonStyle(.borderless)
+                                }
                             }
                         }
                         .swipeActions {
@@ -45,7 +62,8 @@ struct SettingsView: View {
                         }
                     }
                     Menu {
-                        if !model.hasPlex {
+                        // Un serveur Plex ajouté à la main n'empêche pas de lier un compte.
+                        if !model.hasPlexAccount {
                             Button {
                                 addSheet = .plex
                             } label: {
@@ -56,6 +74,11 @@ struct SettingsView: View {
                             addSheet = .plexManual
                         } label: {
                             Label("Serveur Plex (adresse et jeton)", systemImage: "link")
+                        }
+                        Button {
+                            addSheet = .gregoarr
+                        } label: {
+                            Label("Se connecter avec gregoarr", systemImage: "person.badge.key")
                         }
                         Button {
                             addSheet = .subsonic
@@ -71,9 +94,9 @@ struct SettingsView: View {
                         Label("Se déconnecter de tous les serveurs", systemImage: "rectangle.portrait.and.arrow.right")
                     }
                 } header: {
-                    Text("Sources")
+                    Text("Sources").auraNote()
                 } footer: {
-                    Text("Balaie une source vers la gauche pour la retirer seule. Les jetons et mots de passe sont rangés dans le trousseau de l'iPhone.")
+                    Text("Balayez une source vers la gauche pour la retirer seule. Les jetons et mots de passe sont rangés dans le trousseau de l'iPhone.").auraNote()
                 }
 
                 Section {
@@ -100,10 +123,10 @@ struct SettingsView: View {
                     }
                     .disabled(model.refreshing)
                 } header: {
-                    Text("Bibliothèque")
+                    Text("Bibliothèque").auraNote()
                 } footer: {
                     if model.hasPlex {
-                        Text("Les bibliothèques musicales que tes amis partagent avec toi sur Plex apparaissent aussi.")
+                        Text("Les bibliothèques musicales que vos amis partagent avec vous sur Plex apparaissent aussi.").auraNote()
                     }
                 }
 
@@ -111,33 +134,57 @@ struct SettingsView: View {
                     Picker("Thème", selection: $appearance) {
                         ForEach(AppearanceChoice.allCases) { Text($0.label).tag($0.rawValue) }
                     }
+                    NavigationLink("Logo", value: SettingsPage.logo)
+                    NavigationLink("Rangées de l'accueil", value: SettingsPage.home)
                 } header: {
-                    Text("Apparence")
+                    Text("Apparence").auraNote()
                 } footer: {
-                    Text("« En lecture » reste sombre, pour laisser toute la place à la pochette.")
+                    Text("« En lecture » reste sombre, pour laisser toute la place à la pochette.").auraNote()
                 }
 
                 Section {
-                    Picker("Qualité du flux", selection: Binding(
+                    Picker("Qualité en Wi-Fi", selection: Binding(
                         get: { model.preferences.maxBitrate },
                         set: { model.setMaxBitrate($0) }
                     )) {
-                        Text("Originale").tag(UInt32(0))
-                        Text("320 kbit/s").tag(UInt32(320))
-                        Text("256 kbit/s").tag(UInt32(256))
-                        Text("192 kbit/s").tag(UInt32(192))
-                        Text("128 kbit/s").tag(UInt32(128))
+                        ForEach(Self.bitrates, id: \.self) { Text($0 == 0 ? "Originale" : "\($0) kbit/s").tag($0) }
                     }
-                    Toggle("Normaliser le volume", isOn: Binding(get: { model.normalize }, set: { model.normalize = $0 }))
-                    Picker("Fondu entre les titres", selection: Binding(get: { player.fadeSeconds }, set: { player.fadeSeconds = $0 })) {
+                    Picker("Qualité en données mobiles", selection: Binding(
+                        get: { model.preferences.maxBitrateCellular },
+                        set: { model.setMaxBitrateCellular($0) }
+                    )) {
+                        Text("Comme en Wi-Fi").tag(UInt32?.none)
+                        ForEach(Self.bitrates, id: \.self) { Text($0 == 0 ? "Originale" : "\($0) kbit/s").tag(UInt32?.some($0)) }
+                    }
+                    Picker("Normaliser le volume", selection: Binding(get: { model.volumeMode }, set: {
+                        model.volumeMode = $0
+                        player.updateNeighbours()
+                    })) {
+                        Text("Désactivé").tag(VolumeMode.off)
+                        Text("Auto").tag(VolumeMode.auto)
+                        Text("Titre").tag(VolumeMode.track)
+                        Text("Album").tag(VolumeMode.album)
+                    }
+                    Picker("Fondu enchaîné", selection: Binding(get: { player.fadeSeconds }, set: { player.fadeSeconds = $0 })) {
                         Text("Aucun").tag(0.0)
                         ForEach([2.0, 4.0, 6.0, 8.0, 10.0, 12.0], id: \.self) { Text("\(Int($0)) s").tag($0) }
                     }
+                    NavigationLink(value: SettingsPage.equalizer) {
+                        LabeledContent("Égaliseur", value: player.equalizerOn ? "Activé" : "Désactivé")
+                    }
+                    Picker("Précharger", selection: Binding(get: { player.prefetch.count }, set: { player.prefetch.count = $0 })) {
+                        ForEach(Prefetcher.choices, id: \.self) { n in
+                            Text(n == 0 ? "Désactivé" : "\(n) titres").tag(n)
+                        }
+                    }
                 } header: {
-                    Text("Lecture")
+                    Text("Lecture").auraNote()
                 } footer: {
-                    Text("« Originale » lit le fichier tel quel (FLAC, ALAC…) ; les formats que l'iPhone ne lit pas sont convertis par le serveur.")
+                    Text("« Originale » lit le fichier tel quel (FLAC, ALAC…) ; les formats que l'iPhone ne lit pas sont convertis par le serveur. Un titre préchargé en Wi-Fi garde sa qualité en déplacement. « Auto » garde les écarts de volume d'un album lu dans l'ordre et égalise les titres sinon. Le fondu enchaîné superpose la fin d'un titre et le début du suivant, sauf entre deux titres d'un même album. « Précharger » télécharge à l'avance les prochains titres de la file : ils se lisent même sans réseau.").auraNote()
                 }
+
+                if catalog.hasVideo { OfflineSettingsSection()
+                VideoSettingsSection() }
 
                 Section {
                     Toggle("Compléter avec LRCLIB", isOn: Binding(
@@ -145,9 +192,9 @@ struct SettingsView: View {
                         set: { model.setLrclib($0) }
                     ))
                 } header: {
-                    Text("Paroles")
+                    Text("Paroles").auraNote()
                 } footer: {
-                    Text("Quand ton serveur n'a pas de paroles synchronisées, Larsen peut demander à LRCLIB (lrclib.net) ; le service reçoit l'artiste, le titre, l'album et la durée du morceau. Désactivé par défaut.")
+                    Text("Quand le serveur n'a pas de paroles synchronisées, Larsen peut demander à LRCLIB (lrclib.net) ; le service reçoit l'artiste, le titre, l'album et la durée du morceau. Désactivé par défaut.").auraNote()
                 }
 
                 CommonLibrarySection()
@@ -156,31 +203,61 @@ struct SettingsView: View {
 
                 ListensSection()
 
-                Section("À propos") {
+                Section {
+                    NavigationLink("Journal de lecture") { PlaybackLogView() }
+                } header: {
+                    Text("Diagnostic").auraNote()
+                } footer: {
+                    Text("Ce que fait le lecteur (chargements, états, erreurs), pour comprendre un blocage. Reste sur l'iPhone ; « Copier » pour le transmettre.").auraNote()
+                }
+
+                Section {
+                    HStack(spacing: 12) {
+                        LarsenMark(size: 48)
+                        Text("Larsen").font(.aura(.headline, .bold))
+                    }
                     LabeledContent("Version", value: appVersion)
                     LabeledContent("Cœur", value: model.core.version())
+                } header: {
+                    Text("À propos").auraNote()
                 }
             }
             .auraFormRow()
         }
         .auraScreen()
         .navigationTitle("Réglages")
+        .navigationDestination(for: SettingsPage.self) { page in
+            switch page {
+            case .logo: LogoSettingsView()
+            case .equalizer: EqualizerView()
+            case .home: HomeSettingsView()
+            case .offline: OfflineView()
+            }
+        }
+        .onAppear { model.refreshSources() }
         .sheet(item: $addSheet) { s in
             NavigationStack {
                 switch s {
                 case .plex: AddPlexView()
                 case .plexManual: AddPlexManualView()
                 case .subsonic: AddSubsonicView()
+                case .gregoarr: AddGregoarrView()
                 }
             }
         }
+        .sheet(item: $relink) { r in
+            NavigationStack { AddGregoarrView(prefill: r.url) }
+        }
         .confirmationDialog("Se déconnecter de tous les serveurs ?", isPresented: $confirmSignOut, titleVisibility: .visible) {
-            Button("Se déconnecter", role: .destructive) {
-                player.stopAndClear()
-                model.signOutAll()
+            if model.offline.entries.contains(where: { !$0.file.isEmpty }) {
+                Button("Se déconnecter et supprimer les fichiers hors ligne", role: .destructive) { signOut(deleteFiles: true) }
+                Button("Se déconnecter et garder les fichiers", role: .destructive) { signOut(deleteFiles: false) }
+            } else {
+                Button("Se déconnecter", role: .destructive) { signOut(deleteFiles: false) }
             }
         } message: {
-            Text("La lecture s'arrête, les identifiants sont effacés du trousseau et l'index local est supprimé. Rien n'est supprimé sur les serveurs.")
+            Text("La lecture s'arrête, les identifiants sont effacés du trousseau et l'index local est supprimé. Rien n'est supprimé sur les serveurs."
+                 + (model.offline.entries.contains { !$0.file.isEmpty } ? " Les fichiers gardés occupent \(formatBytes(model.offline.used)) ; vous les retrouverez après avoir ajouté une source." : ""))
         }
         .confirmationDialog(
             pendingRemoval?.kind == .plex ? "Déconnecter le compte Plex ?" : "Retirer cette source ?",
@@ -188,28 +265,51 @@ struct SettingsView: View {
             titleVisibility: .visible,
             presenting: pendingRemoval
         ) { s in
-            Button(s.kind == .plex ? "Déconnecter" : "Retirer", role: .destructive) {
-                model.removeSource(s)
-                pendingRemoval = nil
+            let verb = s.kind == .plex ? "Déconnecter" : "Retirer"
+            if model.offline.kept(from: s.id).isEmpty {
+                Button(verb, role: .destructive) { remove(s, deleteFiles: false) }
+            } else {
+                Button("\(verb) et supprimer ses fichiers hors ligne", role: .destructive) { remove(s, deleteFiles: true) }
+                Button("\(verb) et garder les fichiers", role: .destructive) { remove(s, deleteFiles: false) }
             }
         } message: { s in
-            Text(s.kind == .plex
-                 ? "Les jetons Plex seront effacés du trousseau. Tu pourras te reconnecter plus tard."
-                 : "« \(s.name) » et son mot de passe seront retirés de cet iPhone (rien n'est supprimé sur le serveur).")
+            let kept = model.offline.kept(from: s.id)
+            Text((kept.isEmpty ? "" : "Hors ligne, cette source a \(kept.count) élément\(kept.count > 1 ? "s" : "") sur l'iPhone (\(formatBytes(kept.reduce(0) { $0 + $1.bytes }))). ") + (s.kind == .plex
+                 ? "Les jetons Plex seront effacés du trousseau. Vous pourrez vous reconnecter plus tard."
+                 : "« \(s.name) » et son mot de passe seront retirés de cet iPhone (rien n'est supprimé sur le serveur)."))
         }
     }
 
-    private var appVersion: String {
-        let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
-        let b = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
-        return "\(v) (\(b))"
+    private func remove(_ s: SourceInfo, deleteFiles: Bool) {
+        model.offline.leaving(s.id, deleteFiles: deleteFiles)
+        model.removeSource(s)
+        pendingRemoval = nil
+    }
+
+    private func signOut(deleteFiles: Bool) {
+        for s in model.sources { model.offline.leaving(s.id, deleteFiles: deleteFiles) }
+        if deleteFiles { model.offline.removeAll() }
+        player.stopAndClear()
+        downloads.clear()
+        model.signOutAll()
     }
 }
 
-/// Historique d'écoute vers un service compatible gregoarr (désactivé par défaut).
+/// « 1.1 (21.3) ».
+var appVersion: String {
+    let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+    let b = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+    return "\(v) (\(b))"
+}
+
+/// Service musical branché (gregoarr ou équivalent) : une adresse et une clé, puis des options
+/// indépendantes (écoutes, Découvertes du jour, recherche et téléchargements).
 struct ListensSection: View {
     @Environment(AppModel.self) private var model
+    @State private var kind = "gregoarr"
     @State private var enabled = false
+    @State private var daily = true
+    @State private var acquire = true
     @State private var url = ""
     @State private var key = ""
     @State private var status: ListensStatus?
@@ -218,12 +318,19 @@ struct ListensSection: View {
 
     var body: some View {
         Section {
-            Toggle("Envoyer mes écoutes", isOn: $enabled)
+            Picker("Logiciel", selection: $kind) {
+                ForEach(model.core.serviceKinds(), id: \.self) { k in
+                    Text(k.prefix(1).uppercased() + k.dropFirst()).tag(k)
+                }
+            }
             TextField("Adresse du service", text: $url)
                 .keyboardType(.URL)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
             SecureField(status?.hasKey == true ? "Clé d'API (enregistrée)" : "Clé d'API", text: $key)
+            Toggle("Recherche et téléchargements", isOn: $acquire)
+            Toggle("Découvertes du jour", isOn: $daily)
+            Toggle("Envoyer mes écoutes", isOn: $enabled)
             HStack {
                 Button("Tester") { test() }
                 Spacer()
@@ -236,22 +343,22 @@ struct ListensSection: View {
             .disabled(busy)
             if let message {
                 Text(message)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .font(.aura(.footnote))
+                    .foregroundStyle(Color.auraMuted)
             }
             if let s = status, s.enabled {
-                LabeledContent("En attente d'envoi", value: "\(s.pending)")
-                LabeledContent("Envoyées", value: "\(s.sentTotal)")
+                LabeledContent("Écoutes en attente d'envoi", value: "\(s.pending)")
+                LabeledContent("Écoutes envoyées", value: "\(s.sentTotal)")
                 if !s.lastError.isEmpty {
                     Text(s.lastError)
-                        .font(.footnote)
-                        .foregroundStyle(.red)
+                        .font(.aura(.footnote))
+                        .foregroundStyle(Color.auraDanger)
                 }
             }
         } header: {
-            Text("Historique d'écoute")
+            Text("Service musical").auraNote()
         } footer: {
-            Text("Envoie chaque écoute (artiste, titre, album, durée écoutée) à un service compatible gregoarr. La clé d'API est gardée dans le trousseau de l'iPhone.")
+            Text("Ce réglage relie Larsen à un logiciel qui trouve et télécharge de la musique (Gregoarr). Recherche et téléchargements : la recherche propose aussi ce qui manque à votre bibliothèque, à télécharger puis écouter. Découvertes du jour : une playlist quotidienne sur l'Accueil. Envoyer mes écoutes : chaque écoute (artiste, titre, album, durée écoutée) est transmise au service. La clé d'API est gardée dans le trousseau de l'iPhone.").auraNote()
         }
         .onAppear { refresh(fill: true) }
     }
@@ -260,7 +367,10 @@ struct ListensSection: View {
         let s = model.core.listensStatus()
         status = s
         if fill {
+            kind = s.kind
             enabled = s.enabled
+            daily = s.daily
+            acquire = s.acquire
             url = s.url
         }
     }
@@ -285,13 +395,48 @@ struct ListensSection: View {
         Task {
             defer { busy = false }
             do {
-                try await model.core.listensConfigure(enabled: enabled, url: url, apiKey: key.isEmpty ? nil : key)
+                try await model.core.listensConfigure(kind: kind, enabled: enabled, daily: daily, acquire: acquire, url: url, apiKey: key.isEmpty ? nil : key)
                 key = ""
                 message = "Enregistré."
+                await model.loadDaily(force: true)
             } catch {
                 message = describe(error)
             }
             refresh(fill: false)
         }
     }
+}
+
+/// Journal de lecture : derniers événements du lecteur, du plus récent au plus ancien.
+struct PlaybackLogView: View {
+    @Environment(Player.self) private var player
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        List {
+            if player.events.isEmpty {
+                Text("Rien pour l'instant : lancez un titre.")
+                    .foregroundStyle(Color.auraMuted)
+            }
+            ForEach(Array(player.events.enumerated().reversed()), id: \.offset) { _, line in
+                Text(line)
+                    .font(.system(.caption, design: .monospaced))
+                    .textSelection(.enabled)
+            }
+        }
+        .navigationTitle("Journal de lecture")
+        .toolbar {
+            Button("Copier") {
+                UIPasteboard.general.string = (["Larsen \(appVersion)"] + player.events).joined(separator: "\n")
+                model.toast("Journal copié")
+            }
+            .disabled(player.events.isEmpty)
+        }
+    }
+}
+
+/// Adresse d'une source à reconnecter (feuille « Se connecter avec gregoarr » pré-remplie).
+private struct Relink: Identifiable {
+    let url: String
+    var id: String { url }
 }

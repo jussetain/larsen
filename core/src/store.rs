@@ -3,7 +3,7 @@
 //! l'app — et secrets (jetons Plex, mots de passe Subsonic, clé d'API gregoarr) dans le
 //! stockage sécurisé fourni par l'app (Keychain iOS), via le rappel [`SecretStore`].
 
-use crate::model::Library;
+use crate::model::{Library, VideoLibrary};
 use crate::{listens, plex, subsonic};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::HashMap;
@@ -78,11 +78,19 @@ pub struct Config {
     pub plex_servers: Vec<plex::Server>,
     /// Bibliothèques musicales Plex de ces serveurs.
     pub plex_libraries: Vec<Library>,
+    /// Bibliothèques de films et de séries Plex de ces serveurs.
+    pub plex_video_libraries: Vec<VideoLibrary>,
     pub subsonic: Vec<subsonic::SubCfg>,
+    /// Ce que servent les sources gregoarr liées (vidéo, identifiant d'instance).
+    pub gregoarr_video: Vec<crate::gvideo::Server>,
+    /// Langues préférées des vidéos.
+    pub video_languages: crate::model::VideoLanguages,
     /// Paroles de secours LRCLIB (désactivé par défaut).
     pub lrclib: bool,
     /// Débit maximal (kbit/s), 0 = original.
     pub max_bitrate: u32,
+    /// Même réglage en données mobiles ; vide : comme en Wi-Fi.
+    pub max_bitrate_cellular: Option<u32>,
     pub listens: listens::Cfg,
     /// Nom d'utilisateur Last.fm connecté (clé, secret et session : dans le trousseau).
     pub lastfm_user: String,

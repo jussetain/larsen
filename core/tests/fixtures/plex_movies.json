@@ -1,0 +1,9 @@
+{ "MediaContainer": { "size": 3, "Metadata": [
+  { "ratingKey": "101", "type": "movie", "title": "La Cité perdue", "year": 1999, "summary": "Résumé.", "thumb": "/library/metadata/101/thumb/1", "art": "/library/metadata/101/art/1",
+    "duration": 8160000, "viewOffset": 1200000, "lastViewedAt": 1766000000, "addedAt": 1700000000,
+    "Guid": [ { "id": "imdb://tt0000101" }, { "id": "tmdb://101" }, { "id": "tvdb://9101" } ] },
+  { "ratingKey": "202", "type": "episode", "title": "Le départ", "grandparentTitle": "Les Voyageurs", "grandparentRatingKey": "200",
+    "grandparentThumb": "/library/metadata/200/thumb/1", "parentIndex": 2, "index": 5, "duration": 2700000, "viewCount": 1, "addedAt": 1700000500 },
+  { "ratingKey": "300", "type": "show", "title": "Les Voyageurs", "originalTitle": "The Travelers", "year": 2017, "leafCount": 20, "viewedLeafCount": 20, "Guid": [ { "id": "tmdb://300" } ] },
+  { "ratingKey": "999", "type": "artist", "title": "Pas une vidéo" }
+] } }

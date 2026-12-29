@@ -34,24 +34,6 @@ func starsLabel(_ halves: Int) -> String {
 }
 
 extension View {
-    /// Bouton Liquid Glass (iOS 26), bouton système encadré sinon.
-    @ViewBuilder
-    func glassButton(prominent: Bool = false) -> some View {
-        if #available(iOS 26.0, *) {
-            if prominent {
-                self.buttonStyle(.glassProminent)
-            } else {
-                self.buttonStyle(.glass)
-            }
-        } else {
-            if prominent {
-                self.buttonStyle(.borderedProminent)
-            } else {
-                self.buttonStyle(.bordered)
-            }
-        }
-    }
-
     /// Destinations de navigation communes à tous les onglets. Tout passe par des valeurs :
     /// mélanger `NavigationLink { vue }` et `NavigationLink(value:)` fait empiler la page
     /// ouverte sous la liste (la playlist s'ouvrait puis disparaissait).
@@ -60,6 +42,7 @@ extension View {
             .navigationDestination(for: LibraryRoute.self) { $0.view }
             .navigationDestination(for: Artist.self) { ArtistView(artist: $0) }
             .navigationDestination(for: Playlist.self) { PlaylistView(playlist: $0) }
+            .navigationDestination(for: VideoEntry.self) { VideoDetailView(entry: $0) }
     }
 
     /// Balayages et menu contextuel d'un titre.
@@ -90,9 +73,8 @@ struct CoverCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ArtworkView(key: artwork, size: 400, cornerRadius: 12, placeholder: placeholder)
-                .auraCardShadow()
-                .padding(.bottom, 10)
+            ArtworkView(key: artwork, size: 400, cornerRadius: AuraRadius.art, placeholder: placeholder)
+                .padding(.bottom, 8)
             Text(title)
                 .font(.aura(.subheadline, .bold))
                 .foregroundStyle(Color.auraText)
@@ -101,14 +83,14 @@ struct CoverCard: View {
                 .font(.aura(.footnote, .semibold))
                 .foregroundStyle(Color.auraMuted)
                 .lineLimit(1)
-                .padding(.top, 2)
+                .padding(.top, 4)
             if let badge {
                 Label(badge, systemImage: "person.2.fill")
                     .labelStyle(.titleAndIcon)
-                    .font(.aura(.caption2, .semibold))
+                    .font(.aura(.caption, .semibold))
                     .foregroundStyle(Color.auraFaint)
                     .lineLimit(1)
-                    .padding(.top, 2)
+                    .padding(.top, 4)
             }
         }
         .accessibilityElement(children: .combine)
@@ -120,9 +102,9 @@ struct AlbumRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            ArtworkView(key: album.artwork, size: 120, cornerRadius: 6, placeholder: "square.stack")
+            ArtworkView(key: album.artwork, size: 120, cornerRadius: AuraRadius.mini, placeholder: "square.stack")
                 .frame(width: 52, height: 52)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(album.title).font(.aura(.body, .bold)).lineLimit(1)
                 Text(album.year > 0 ? "\(album.artist) · \(String(album.year))" : album.artist)
                     .font(.aura(.subheadline, .semibold))
@@ -152,9 +134,9 @@ struct PlaylistRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            ArtworkView(key: playlist.artwork, size: 120, cornerRadius: 6, placeholder: "music.note.list")
+            ArtworkView(key: playlist.artwork, size: 120, cornerRadius: AuraRadius.mini, placeholder: "music.note.list")
                 .frame(width: 52, height: 52)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(playlist.title).font(.aura(.body, .bold)).lineLimit(1)
                 Text(playlist.summary.isEmpty ? "\(playlist.trackCount) titres" : playlist.summary)
                     .font(.aura(.subheadline, .semibold))
@@ -182,7 +164,7 @@ struct TrackRow: View {
         let accent = player.palette.accent
         HStack(spacing: 12) {
             if showArtwork {
-                ArtworkView(key: track.artwork, size: 120, cornerRadius: 8)
+                ArtworkView(key: track.artwork, size: 120)
                     .frame(width: 46, height: 46)
             } else {
                 ZStack {
@@ -196,7 +178,7 @@ struct TrackRow: View {
                 }
                 .frame(minWidth: 24, alignment: .trailing)
             }
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(track.title)
                     .font(.aura(.body, .bold))
                     .foregroundStyle(isCurrent ? accent : Color.auraText)
@@ -240,7 +222,7 @@ struct StarsBadge: View {
             Image(systemName: halves % 2 == 1 && halves < 2 ? "star.leadinghalf.filled" : "star.fill")
             Text(halves % 2 == 0 ? "\(halves / 2)" : String(format: "%.1f", Double(halves) / 2).replacingOccurrences(of: ".", with: ","))
         }
-        .font(.aura(.caption2, .heavy))
+        .font(.aura(.caption, .bold))
         .foregroundStyle(.tint)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Note : \(starsLabel(halves))")
@@ -267,8 +249,7 @@ struct RatingStars: View {
             ForEach(1...5, id: \.self) { k in
                 Image(systemName: symbol(k))
                     .font(.system(size: size))
-                    .foregroundStyle(halves >= 2 * k - 1 ? color : Color.auraTrack)
-                    .shadow(color: halves >= 2 * k - 1 ? color.opacity(0.5) : .clear, radius: 6)
+                    .foregroundStyle(halves >= 2 * k - 1 ? color : Color.auraFaint)
                     .symbolEffect(.bounce, value: halves >= 2 * k - 1)
                     .frame(width: size + 8, height: max(44, size + 8))
                     .contentShape(Rectangle())
@@ -307,7 +288,7 @@ struct TrackActions: ViewModifier {
                 } label: {
                     Label("Lire ensuite", systemImage: "text.line.first.and.arrowtriangle.forward")
                 }
-                .tint(.indigo)
+                .tint(.auraSwipe)
             }
             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                 Button {
@@ -315,7 +296,7 @@ struct TrackActions: ViewModifier {
                 } label: {
                     Label("À la file", systemImage: "text.append")
                 }
-                .tint(.orange)
+                .tint(.auraSwipe)
             }
             .contextMenu {
                 TrackMenuItems(track: track)
@@ -324,6 +305,7 @@ struct TrackActions: ViewModifier {
 }
 
 struct TrackMenuItems: View {
+    @Environment(Navigator.self) private var navigator
     @Environment(Player.self) private var player
     @Environment(AppModel.self) private var model
     let track: Track
@@ -335,6 +317,7 @@ struct TrackMenuItems: View {
         } label: {
             Label("Lire", systemImage: "play")
         }
+        if track.sourceId != Player.absent { openItems }
         Button {
             player.playNext([track])
         } label: {
@@ -355,6 +338,7 @@ struct TrackMenuItems: View {
         } label: {
             Label("Ajouter à une playlist…", systemImage: "text.badge.plus")
         }
+        if track.sourceId != Player.absent { OfflineButton(target: .track(track)) }
         Button {
             model.detailsTrack = track
         } label: {
@@ -368,6 +352,23 @@ struct TrackMenuItems: View {
         }
         RatingMenu(current: Int(state.rating), allowHalves: track.isPlex) { h in
             Task { await model.rate(track, halves: h) }
+        }
+    }
+
+    @ViewBuilder private var openItems: some View {
+        if track.albumId != nil {
+            Button {
+                navigator.openAlbum(of: track)
+            } label: {
+                Label("Voir l'album", systemImage: "square.stack")
+            }
+        }
+        if track.artistId != nil {
+            Button {
+                navigator.openArtist(of: track)
+            } label: {
+                Label("Voir l'artiste", systemImage: "music.mic")
+            }
         }
     }
 }
@@ -413,6 +414,7 @@ struct AlbumMenuItems: View {
         } label: {
             Label("Ajouter à une playlist…", systemImage: "text.badge.plus")
         }
+        OfflineButton(target: .album(album))
         Divider()
         Button {
             Task { await model.toggleLike(album) }
@@ -490,7 +492,7 @@ struct ToastView: View {
             .font(.aura(.subheadline, .bold))
             .multilineTextAlignment(.center)
             .padding(.horizontal, 16)
-            .padding(.vertical, 10)
+            .padding(.vertical, 8)
             .background(.regularMaterial, in: Capsule())
             .padding(.horizontal, 24)
             .accessibilityAddTraits(.isStaticText)
@@ -500,7 +502,7 @@ struct ToastView: View {
 /// Écrans de liste ouverts depuis la Bibliothèque, l'Accueil ou Explorer.
 enum LibraryRoute: Hashable {
     case albums(title: String = "Albums", filter: AlbumFilter = AlbumFilter())
-    case artists, playlists, liked, tracks, explore
+    case artists, playlists, liked, tracks, explore, daily, offline
     case allAlbums, allArtists, allTracks
 
     @ViewBuilder var view: some View {
@@ -511,6 +513,8 @@ enum LibraryRoute: Hashable {
         case .liked: LikedTracksView()
         case .tracks: TracksListView()
         case .explore: ExploreView()
+        case .daily: DailyView()
+        case .offline: OfflineView()
         case .allAlbums: AllAlbumsView()
         case .allArtists: AllArtistsView()
         case .allTracks: AllTracksView()

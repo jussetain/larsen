@@ -292,7 +292,7 @@ async fn lrclib_get(http: &Client, params: &[(&str, String)]) -> Result<Option<V
         .timeout(Duration::from_secs(8))
         .send()
         .await
-        .map_err(|e| format!("LRCLIB injoignable : {e}"))?;
+        .map_err(|e| format!("LRCLIB injoignable : {}", e.without_url()))?;
     if r.status().as_u16() == 404 {
         return Ok(None);
     }
@@ -310,7 +310,7 @@ async fn lrclib_search(http: &Client, title: &str, artist: &str) -> Result<Vec<V
         .timeout(Duration::from_secs(8))
         .send()
         .await
-        .map_err(|e| format!("LRCLIB injoignable : {e}"))?;
+        .map_err(|e| format!("LRCLIB injoignable : {}", e.without_url()))?;
     if !r.status().is_success() {
         return Ok(vec![]);
     }

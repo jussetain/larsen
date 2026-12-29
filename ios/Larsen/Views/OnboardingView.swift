@@ -5,7 +5,7 @@ import WebKit
 import SwiftUI
 
 enum SourceSheet: String, Identifiable {
-    case plex, plexManual, subsonic
+    case plex, plexManual, subsonic, gregoarr
     var id: String { rawValue }
 }
 
@@ -14,42 +14,56 @@ struct OnboardingView: View {
     @State private var appeared = false
 
     var body: some View {
-        VStack(spacing: 24) {
-            Spacer()
-            LarsenMark(size: 84)
-                .scaleEffect(appeared ? 1 : 0.6)
-                .rotationEffect(.degrees(appeared ? 0 : -25))
-                .animation(.spring(response: 0.7, dampingFraction: 0.55), value: appeared)
-            VStack(spacing: 10) {
-                Text("Larsen")
-                    .auraTitle(.largeTitle)
-                Text("Ta musique, depuis ton serveur Plex ou Subsonic.")
-                    .font(.aura(.title3, .semibold))
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(Color.auraMuted)
-            }
-            Spacer()
-            VStack(spacing: 12) {
-                Button {
-                    sheet = .plex
-                } label: {
-                    Label("Se connecter à Plex", systemImage: "play.square.stack")
+        // Défile si l'écran est trop bas (plié, à l'horizontale) ; sinon occupe toute la hauteur.
+        GeometryReader { geo in
+            ScrollView {
+                VStack(spacing: 24) {
+                    Spacer()
+                    LarsenMark(size: 84)
+                        .scaleEffect(appeared ? 1 : 0.6)
+                        .rotationEffect(.degrees(appeared ? 0 : -25))
+                        .animation(.spring(response: 0.7, dampingFraction: 0.55), value: appeared)
+                    VStack(spacing: 12) {
+                        Text("Larsen")
+                            .auraTitle(.largeTitle)
+                        Text("Musique et films, chez vous.")
+                            .font(.aura(.title3, .semibold))
+                            .multilineTextAlignment(.center)
+                            .foregroundStyle(Color.auraMuted)
+                    }
+                    Spacer()
+                    VStack(spacing: 12) {
+                        Button {
+                            sheet = .plex
+                        } label: {
+                            Label("Se connecter à Plex", systemImage: "play.square.stack")
+                        }
+                        .buttonStyle(AuraPrimaryButtonStyle())
+                        Button {
+                            sheet = .subsonic
+                        } label: {
+                            Label("Ajouter un serveur Subsonic", systemImage: "server.rack")
+                        }
+                        .buttonStyle(AuraSecondaryButtonStyle())
+                        Button {
+                            sheet = .gregoarr
+                        } label: {
+                            Label("Se connecter avec gregoarr", systemImage: "person.badge.key")
+                        }
+                        .buttonStyle(AuraSecondaryButtonStyle())
+                        Text("Plex et Subsonic sont facultatifs : vous pouvez en ajouter un, l'autre ou les deux.")
+                            .font(.aura(.footnote, .semibold))
+                            .foregroundStyle(Color.auraFaint)
+                            .padding(.top, 4)
+                            .multilineTextAlignment(.center)
+                    }
                 }
-                .buttonStyle(AuraPrimaryButtonStyle(palette: .rest))
-                Button {
-                    sheet = .subsonic
-                } label: {
-                    Label("Ajouter un serveur Subsonic", systemImage: "server.rack")
-                }
-                .buttonStyle(AuraSecondaryButtonStyle())
-                Text("Plex et Subsonic sont facultatifs : tu peux en ajouter un, l'autre ou les deux.")
-                    .font(.aura(.footnote, .semibold))
-                    .foregroundStyle(Color.auraFaint)
-                    .padding(.top, 4)
-                    .multilineTextAlignment(.center)
+                .padding(24)
+                .frame(maxWidth: 520, minHeight: geo.size.height)
+                .frame(maxWidth: .infinity)
             }
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .padding(24)
         .background(AuraBackground(palette: .rest, intensity: 1.4))
         .onAppear { appeared = true }
         .sheet(item: $sheet) { s in
@@ -58,6 +72,7 @@ struct OnboardingView: View {
                 case .plex: AddPlexView()
                 case .plexManual: AddPlexManualView()
                 case .subsonic: AddSubsonicView()
+                case .gregoarr: AddGregoarrView()
                 }
             }
         }
@@ -116,7 +131,7 @@ final class WebAuth: NSObject, WKNavigationDelegate, WKUIDelegate, UIAdaptivePre
     /// Bandeau « Ton code : ABCD » au-dessus de la page, à saisir une fois connecté.
     private static func withCodeBanner(_ web: WKWebView, code: String) -> UIView {
         let hint = UILabel()
-        hint.text = "Connecte-toi, puis saisis ce code :"
+        hint.text = "Connectez-vous, puis saisissez ce code :"
         hint.font = .preferredFont(forTextStyle: .subheadline)
         hint.textColor = .secondaryLabel
         hint.adjustsFontForContentSizeCategory = true
@@ -182,8 +197,8 @@ struct AddPlexView: View {
     var body: some View {
         Form {
             Section {
-                Text("Connecte ton compte Plex : Larsen trouve tes serveurs et ceux que tes amis partagent avec toi.")
-                    .foregroundStyle(.secondary)
+                Text("Connectez votre compte Plex : Larsen trouve vos serveurs et ceux que vos amis partagent avec vous.")
+                    .foregroundStyle(Color.auraMuted)
             }
             Section {
                 Button {
@@ -199,7 +214,7 @@ struct AddPlexView: View {
             }
             .disabled(busy)
             if let code {
-                Section("Code à saisir") {
+                Section {
                     Text(code)
                         .font(.system(.largeTitle, design: .monospaced).bold())
                         .frame(maxWidth: .infinity)
@@ -212,22 +227,24 @@ struct AddPlexView: View {
                             Label("Ouvrir plex.tv/link", systemImage: "safari")
                         }
                     }
-                    HStack(spacing: 10) {
+                    HStack(spacing: 12) {
                         ProgressView()
-                        Text("En attente de validation…").foregroundStyle(.secondary)
+                        Text("En attente de validation…").foregroundStyle(Color.auraMuted)
                     }
+                } header: {
+                    Text("Code à saisir").auraNote()
                 }
             } else if busy {
                 Section {
-                    HStack(spacing: 10) {
+                    HStack(spacing: 12) {
                         ProgressView()
-                        Text("Connexion à Plex…").foregroundStyle(.secondary)
+                        Text("Connexion à Plex…").foregroundStyle(Color.auraMuted)
                     }
                 }
             }
             if let errorText {
                 Section {
-                    Text(errorText).foregroundStyle(.red)
+                    Text(errorText).foregroundStyle(Color.auraDanger)
                 }
             }
         }
@@ -278,7 +295,7 @@ struct AddPlexView: View {
                     dismiss()
                 } else {
                     code = nil
-                    errorText = "Connexion non confirmée. Réessaie."
+                    errorText = "Connexion non confirmée. Réessayez."
                 }
             } catch is CancellationError {
             } catch {
@@ -329,16 +346,18 @@ struct AddSubsonicView: View {
                     .autocorrectionDisabled()
                     .privacySensitive()
             } header: {
-                Text("Serveur")
+                Text("Serveur").auraNote()
             } footer: {
-                Text("Navidrome, Gonic, Airsonic… Le mot de passe est gardé dans le trousseau de l'iPhone ; il n'est jamais envoyé en clair (jeton salé).")
+                Text("Navidrome, Gonic, Airsonic… Le mot de passe est gardé dans le trousseau de l'iPhone ; il n'est jamais envoyé en clair (jeton salé).").auraNote()
             }
-            Section("Nom affiché (facultatif)") {
+            Section {
                 TextField("Salon", text: $name)
+            } header: {
+                Text("Nom affiché (facultatif)").auraNote()
             }
             if let errorText {
                 Section {
-                    Text(errorText).foregroundStyle(.red)
+                    Text(errorText).foregroundStyle(Color.auraDanger)
                 }
             }
         }

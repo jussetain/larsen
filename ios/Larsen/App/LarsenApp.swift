@@ -8,13 +8,26 @@ import SwiftUI
 
 @main
 struct LarsenApp: App {
+    @UIApplicationDelegateAdaptor(LarsenAppDelegate.self) private var appDelegate
     @State private var model: AppModel
     @State private var player: Player
+    @State private var downloads: Downloads
+    @State private var video: VideoPlayback
+    @State private var catalog: VideoCatalog
+    @State private var logo = LogoModel()
+    @State private var navigator = Navigator()
+    @State private var jam: Jam
 
     init() {
         let model = AppModel()
         _model = State(initialValue: model)
         _player = State(initialValue: Player(model: model))
+        _downloads = State(initialValue: Downloads(model: model))
+        let player = _player.wrappedValue
+        _jam = State(initialValue: Jam(model: model, player: player))
+        let catalog = VideoCatalog(model: model)
+        _catalog = State(initialValue: catalog)
+        _video = State(initialValue: VideoPlayback(model: model, music: player, catalog: catalog))
         AuraAppearance.install()
     }
 
@@ -26,6 +39,15 @@ struct LarsenApp: App {
             RootView()
                 .environment(model)
                 .environment(player)
+                .environment(downloads)
+                .environment(video)
+                .environment(catalog)
+                .environment(logo)
+                .environment(navigator)
+                .environment(jam)
+                .environment(model.offline)
+                .task { downloads.resume() }
+                .onAppear { logo.refresh() }
                 .font(.aura(.body))
                 .tint(player.palette.accent)
                 .preferredColorScheme(AppearanceChoice(rawValue: appearance)?.scheme)

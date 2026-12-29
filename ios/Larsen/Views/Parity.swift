@@ -109,7 +109,7 @@ struct TrackDetailsSheet: View {
                     LabeledContent("Durée", value: formatDuration(ms: track.durationMs))
                 }
                 if let d = details {
-                    Section("Fichier") {
+                    Section {
                         row("Codec", d.codec?.uppercased())
                         row("Conteneur", d.container?.uppercased())
                         row("Débit", d.bitrate.map { "\($0) kbit/s" })
@@ -117,18 +117,22 @@ struct TrackDetailsSheet: View {
                         row("Profondeur", d.bitDepth.map { "\($0) bits" })
                         row("Canaux", d.channelLayout ?? d.channels.map { $0 == 2 ? "Stéréo" : $0 == 1 ? "Mono" : "\($0) canaux" })
                         row("Taille", d.sizeBytes.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) })
+                    } header: {
+                        Text("Fichier").auraNote()
                     }
-                    Section("Volume") {
+                    Section {
                         row("Gain du titre", d.gainDb.map { String(format: "%+.1f dB", $0) })
                         row("Gain de l'album", d.albumGainDb.map { String(format: "%+.1f dB", $0) })
                         row("Crête", d.peak.map { String(format: "%.3f", $0) })
                         row("Intensité", d.loudnessLufs.map { String(format: "%.1f LUFS", $0) })
+                    } header: {
+                        Text("Volume").auraNote()
                     }
                     if let n = d.playCount {
                         Section { LabeledContent("Écoutes", value: "\(n)") }
                     }
                 } else if let errorText {
-                    Text(errorText).foregroundStyle(.secondary)
+                    Text(errorText).foregroundStyle(Color.auraMuted)
                 } else {
                     ProgressView().frame(maxWidth: .infinity)
                 }
@@ -158,19 +162,43 @@ struct ExploreView: View {
     @Environment(Player.self) private var player
     @State private var genres: [Tag] = []
     @State private var decades: [Tag] = []
+    @State private var moods: [Tag] = []
     @State private var loading = false
-    private let columns = [GridItem(.adaptive(minimum: 140), spacing: 10)]
+    private let columns = [GridItem(.adaptive(minimum: 140), spacing: 12)]
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
+            VStack(alignment: .leading, spacing: 24) {
+                if let lib = model.selectedLibrary {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Radios").auraTitle().accessibilityAddTraits(.isHeader)
+                        Text("Une sélection au hasard qui se prolonge tant que vous l'écoutez.")
+                            .font(.aura(.subheadline, .semibold))
+                            .foregroundStyle(Color.auraMuted)
+                        LazyVGrid(columns: columns, spacing: 12) {
+                            Button {
+                                Task { await player.startLibraryRadio(lib) }
+                            } label: {
+                                TagChip(title: model.commonLibraryIDs == nil ? lib.title : "Toutes les bibliothèques", symbol: "dot.radiowaves.left.and.right")
+                            }
+                            ForEach(moods, id: \.id) { m in
+                                Button {
+                                    Task { await radio(m, .mood) }
+                                } label: {
+                                    TagChip(title: m.title, symbol: "sparkles")
+                                }
+                                .accessibilityHint("Lance la radio de cette ambiance")
+                            }
+                        }
+                    }
+                }
                 if !decades.isEmpty {
                     VStack(alignment: .leading, spacing: 12) {
                         Text("Voyage dans le temps").auraTitle().accessibilityAddTraits(.isHeader)
-                        Text("Un mix au hasard d'une décennie de ta bibliothèque.")
+                        Text("Un mix au hasard d'une décennie de votre bibliothèque.")
                             .font(.aura(.subheadline, .semibold))
                             .foregroundStyle(Color.auraMuted)
-                        LazyVGrid(columns: columns, spacing: 10) {
+                        LazyVGrid(columns: columns, spacing: 12) {
                             ForEach(decades, id: \.id) { d in
                                 Menu {
                                     Button {
@@ -191,9 +219,18 @@ struct ExploreView: View {
                 if !genres.isEmpty {
                     VStack(alignment: .leading, spacing: 12) {
                         Text("Genres").auraTitle().accessibilityAddTraits(.isHeader)
-                        LazyVGrid(columns: columns, spacing: 10) {
+                        LazyVGrid(columns: columns, spacing: 12) {
                             ForEach(genres, id: \.id) { g in
-                                NavigationLink(value: LibraryRoute.albums(title: g.title, filter: AlbumFilter(genre: g.id, decade: nil, unplayed: false, rated: false))) {
+                                Menu {
+                                    Button {
+                                        Task { await radio(g, .genre) }
+                                    } label: {
+                                        Label("Lancer la radio", systemImage: "dot.radiowaves.left.and.right")
+                                    }
+                                    NavigationLink(value: LibraryRoute.albums(title: g.title, filter: AlbumFilter(genre: g.id, decade: nil, unplayed: false, rated: false))) {
+                                        Label("Voir les albums", systemImage: "square.stack")
+                                    }
+                                } label: {
                                     TagChip(title: g.title, symbol: "guitars")
                                 }
                             }
@@ -207,9 +244,9 @@ struct ExploreView: View {
         .auraScreen()
         .overlay {
             if loading && genres.isEmpty && decades.isEmpty {
-                ProgressView()
-            } else if !loading && genres.isEmpty && decades.isEmpty {
-                ContentUnavailableView("Rien à explorer", systemImage: "safari", description: Text("Ton serveur ne fournit ni genres ni décennies pour cette bibliothèque."))
+                AuraSkeleton(shape: .rows).page()
+            } else if model.selectedLibrary == nil {
+                AuraEmptyView("Rien à explorer", systemImage: "safari", message: "Ajoutez une source dans les Réglages.")
             }
         }
         .navigationTitle("Explorer")
@@ -222,8 +259,16 @@ struct ExploreView: View {
         defer { loading = false }
         async let g = try? model.core.genres(libraryId: lib.id)
         async let d = try? model.core.decades(libraryId: lib.id)
+        async let m = try? model.core.radioTags(libraryId: lib.id, kind: .mood)
         genres = await g ?? []
         decades = await d ?? []
+        moods = await m ?? []
+    }
+
+    private func radio(_ t: Tag, _ kind: RadioKind) async {
+        guard let lib = model.selectedLibrary else { return }
+        let core = model.core
+        await player.startRadio { try await core.radioForTag(libraryId: lib.id, kind: kind, tag: t.id) }
     }
 
     private func travel(_ d: Tag) async {
@@ -253,10 +298,10 @@ private struct TagChip: View {
                 .lineLimit(1)
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 12)
         .frame(minHeight: 48)
-        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .auraGlass(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: AuraRadius.card, style: .continuous))
+        .auraGlass(RoundedRectangle(cornerRadius: AuraRadius.card, style: .continuous))
     }
 }
 
@@ -291,11 +336,11 @@ struct TracksListView: View {
         .auraScreen()
         .overlay {
             if tracks.isEmpty && loading {
-                ProgressView()
+                AuraSkeleton(shape: .rows).page()
             } else if tracks.isEmpty, let errorText {
-                ContentUnavailableView("Titres indisponibles", systemImage: "wifi.exclamationmark", description: Text(errorText))
+                AuraErrorView("Titres indisponibles", errorText) { await reload() }
             } else if tracks.isEmpty && !loading {
-                ContentUnavailableView("Aucun titre", systemImage: "music.note", description: Text("Ce tri n'est pas proposé par ton serveur."))
+                AuraEmptyView("Aucun titre", systemImage: "music.note", message: "Ce tri n'est pas proposé par ce serveur.")
             }
         }
         .navigationTitle("Titres")
@@ -368,7 +413,6 @@ struct SimilarArtistsShelf: View {
                                     VStack(spacing: 8) {
                                         ArtworkView(key: a.artwork, size: 200, cornerRadius: 60, placeholder: "music.mic")
                                             .frame(width: 110, height: 110)
-                                            .auraCardShadow()
                                         Text(a.name)
                                             .font(.aura(.footnote, .bold))
                                             .foregroundStyle(Color.auraText)
@@ -382,7 +426,7 @@ struct SimilarArtistsShelf: View {
                         }
                         .padding(.horizontal)
                     }
-                    .scrollClipDisabled()
+                    .auraShelfClip()
                 }
             }
         }
@@ -411,7 +455,7 @@ struct CommonLibrarySection: View {
                         }
                     } label: {
                         HStack {
-                            VStack(alignment: .leading, spacing: 2) {
+                            VStack(alignment: .leading, spacing: 4) {
                                 Text(lib.title).foregroundStyle(Color.auraText)
                                 Text(lib.serverName).font(.caption).foregroundStyle(Color.auraMuted)
                             }
@@ -425,12 +469,19 @@ struct CommonLibrarySection: View {
                 }
             }
         } header: {
-            Text("Bibliothèque commune")
+            Text("Bibliothèque commune").auraNote()
         } footer: {
-            Text("La recherche et les mix aléatoires réunissent les bibliothèques cochées (les tiennes, celles de tes amis et tes serveurs Subsonic). Les doublons sont fusionnés, et si un serveur est hors ligne, Larsen lit la copie d'un autre.")
+            Text("La recherche et les mix aléatoires réunissent les bibliothèques cochées (les vôtres, celles de vos amis et vos serveurs Subsonic). Les doublons sont fusionnés, et si un serveur est hors ligne, Larsen lit la copie d'un autre.").auraNote()
         }
         if model.commonEnabled {
             IndexSection()
+        }
+        Section {
+            Toggle("Recherche instantanée", isOn: $model.searchCatalog)
+        } header: {
+            Text("Recherche").auraNote()
+        } footer: {
+            Text("Larsen garde sur l'iPhone la liste des titres, albums, artistes et épisodes, jamais les fichiers. La recherche répond à chaque lettre et accepte les fautes de frappe. Mise à jour une fois par jour au plus, en Wi-Fi.").auraNote()
         }
     }
 }
@@ -466,13 +517,13 @@ struct LastfmSection: View {
                 }
                 .disabled(busy || apiKey.isEmpty || secret.isEmpty)
                 if let errorText {
-                    Text(errorText).foregroundStyle(.red)
+                    Text(errorText).foregroundStyle(Color.auraDanger)
                 }
             }
         } header: {
-            Text("Last.fm")
+            Text("Last.fm").auraNote()
         } footer: {
-            Text("Scrobble à la moitié du titre (ou après 4 minutes). Crée une clé sur last.fm/api/account/create ; clé, secret et session restent dans le trousseau de l'iPhone. Si ton compte Plex est déjà relié à Last.fm, délie-le pour éviter les doublons.")
+            Text("Scrobble à la moitié du titre (ou après 4 minutes). Créez une clé sur last.fm/api/account/create ; clé, secret et session restent dans le trousseau de l'iPhone. Si votre compte Plex est déjà relié à Last.fm, déliez-le pour éviter les doublons.").auraNote()
         }
     }
 
@@ -515,10 +566,10 @@ struct AddPlexManualView: View {
                     .autocorrectionDisabled()
                 SecureField("Jeton X-Plex-Token", text: $token)
             } footer: {
-                Text("Pour un serveur que la connexion plex.tv ne trouve pas. Le jeton reste dans le trousseau de l'iPhone.")
+                Text("Pour un serveur que la connexion plex.tv ne trouve pas. Le jeton reste dans le trousseau de l'iPhone.").auraNote()
             }
             if let errorText {
-                Section { Text(errorText).foregroundStyle(.red) }
+                Section { Text(errorText).foregroundStyle(Color.auraDanger) }
             }
         }
         .navigationTitle("Serveur Plex")

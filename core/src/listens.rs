@@ -17,15 +17,33 @@ pub const BATCH: usize = 1000;
 /// Au-delà, les plus anciennes écoutes en attente sont abandonnées.
 pub const MAX_QUEUE: usize = 20_000;
 
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+/// Service musical branché (gregoarr ou équivalent) : une adresse et une clé, puis des options
+/// indépendantes (écoutes, Découvertes du jour, recherche et téléchargements).
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Cfg {
+    /// Logiciel du service (« gregoarr » ; d'autres pourront s'ajouter).
+    pub kind: String,
+    /// Envoyer les écoutes.
     pub enabled: bool,
     pub url: String,
+    /// Afficher les Découvertes du jour.
+    pub daily: bool,
+    /// Chercher hors de la bibliothèque et demander des téléchargements.
+    pub acquire: bool,
     pub last_ok: u64,
     pub last_error: String,
     pub sent_total: u64,
 }
+
+impl Default for Cfg {
+    fn default() -> Self {
+        Cfg { kind: KINDS[0].into(), enabled: false, url: String::new(), daily: true, acquire: true, last_ok: 0, last_error: String::new(), sent_total: 0 }
+    }
+}
+
+/// Logiciels de service musical pris en charge.
+pub const KINDS: &[&str] = &["gregoarr"];
 
 pub fn norm_url(u: &str) -> String {
     let u = u.trim().trim_end_matches('/');
@@ -50,7 +68,7 @@ pub fn worth(l: &Listen) -> bool {
 pub async fn post(http: &Client, url: &str, key: &str, plays: &[Listen]) -> Result<Value, String> {
     let base = norm_url(url);
     if base.is_empty() {
-        return Err("Saisis l'adresse du service.".into());
+        return Err("Saisissez l'adresse du service.".into());
     }
     let r = http
         .post(format!("{base}/api/music/plays"))
@@ -59,7 +77,7 @@ pub async fn post(http: &Client, url: &str, key: &str, plays: &[Listen]) -> Resu
         .timeout(Duration::from_secs(20))
         .send()
         .await
-        .map_err(|e| format!("Service injoignable : {e}"))?;
+        .map_err(|e| format!("Service injoignable : {}", e.without_url()))?;
     match r.status().as_u16() {
         200..=299 => Ok(r.json::<Value>().await.unwrap_or_else(|_| json!({}))),
         401 | 403 => Err("Clé d'API refusée.".into()),

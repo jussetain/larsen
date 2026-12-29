@@ -4,6 +4,7 @@
 //! Clé, secret et session vont dans le trousseau, jamais dans config.json.
 
 use crate::model::{LastfmAuth, Track};
+use crate::pending::What;
 use crate::{on_rt, CoreError, Inner, LarsenCore, Res};
 use reqwest::Client;
 use serde_json::Value;
@@ -89,7 +90,7 @@ pub async fn call(http: &Client, mut params: Params, secret: &str, post: bool) -
     .timeout(Duration::from_secs(15))
     .send()
     .await
-    .map_err(|e| format!("Last.fm injoignable : {e}"))?;
+    .map_err(|e| format!("Last.fm injoignable : {}", e.without_url()))?;
     let v: Value = r.json().await.map_err(|e| format!("Réponse Last.fm illisible : {e}"))?;
     if v.get("error").is_some() {
         return Err(format!("Last.fm : {}", v["message"].as_str().unwrap_or("erreur")));
@@ -119,7 +120,7 @@ impl LarsenCore {
     pub async fn lastfm_finish(&self, token: String) -> Res<String> {
         let i = self.inner.clone();
         on_rt(async move {
-            let (key, secret) = i.lastfm_keys().ok_or("Recommence la connexion à Last.fm.")?;
+            let (key, secret) = i.lastfm_keys().ok_or("Recommencez la connexion à Last.fm.")?;
             let mut p = base("auth.getSession", &key);
             p.insert("token".into(), token.trim().to_string());
             let v = call(&i.http, p, &secret, false).await.map_err(|e| CoreError::msg(format!("Autorisation non confirmée : {e}")))?;
@@ -150,17 +151,19 @@ impl LarsenCore {
     pub async fn lastfm_now_playing(&self, track: Track) {
         let i = self.inner.clone();
         let _ = on_rt(async move {
-            i.lastfm_send("track.updateNowPlaying", &track, None).await;
+            let _ = i.lastfm_send("track.updateNowPlaying", &track, None).await;
             Ok(())
         })
         .await;
     }
 
-    /// Écoute comptée (`started_at_unix` : début de l'écoute, secondes Unix). Erreurs ignorées.
+    /// Écoute comptée (`started_at_unix` : début de l'écoute, secondes Unix). Gardée pour plus tard en cas d'échec.
     pub async fn lastfm_scrobble(&self, track: Track, started_at_unix: i64) {
         let i = self.inner.clone();
         let _ = on_rt(async move {
-            i.lastfm_send("track.scrobble", &track, Some(started_at_unix)).await;
+            if i.lastfm_send("track.scrobble", &track, Some(started_at_unix)).await.is_err() {
+                i.keep_track_for_later(What::Lastfm, &track, started_at_unix.max(0) as u64);
+            }
             Ok(())
         })
         .await;
@@ -178,11 +181,13 @@ impl Inner {
         Some((k, s, self.secrets.get(KEY_SESSION)?))
     }
 
-    async fn lastfm_send(&self, method: &str, t: &Track, timestamp: Option<i64>) {
-        let Some((key, secret, sk)) = self.lastfm_session() else { return };
+    /// Sans effet (Ok) si aucun compte n'est connecté.
+    pub(crate) async fn lastfm_send(&self, method: &str, t: &Track, timestamp: Option<i64>) -> Result<(), String> {
+        let Some((key, secret, sk)) = self.lastfm_session() else { return Ok(()) };
         if let Some(p) = track_params(method, &key, &sk, t, timestamp) {
-            let _ = call(&self.http, p, &secret, true).await;
+            call(&self.http, p, &secret, true).await?;
         }
+        Ok(())
     }
 }
 

@@ -9,11 +9,13 @@ import SwiftUI
 @Observable
 final class AppModel {
     let core: LarsenCore
+    /// Titres et vidéos gardés sur l'iPhone.
+    let offline: Offline
 
     private(set) var sources: [SourceInfo] = []
     private(set) var libraries: [Library] = []
     private(set) var selectedLibraryID: String?
-    private(set) var preferences = Preferences(lrclib: false, maxBitrate: 0)
+    private(set) var preferences = Preferences(lrclib: false, maxBitrate: 0, maxBitrateCellular: nil)
     private(set) var refreshing = false
     /// Incrémenté au retour dans l'app après une absence : les écrans rechargent leurs données
     /// (équivalent du temps réel du bureau, sans connexion permanente qui viderait la batterie).
@@ -62,28 +64,63 @@ final class AppModel {
 
     func refreshIndexStatus() { indexStatus = core.indexStatus() }
 
+    /// Catalogue de la recherche (titres, artistes, albums, épisodes ; jamais l'audio) : c'est lui
+    /// qui répond à chaque lettre et malgré les fautes de frappe, ce que les serveurs ne font pas.
+    var searchCatalog = UserDefaults.standard.object(forKey: "larsen.search.catalog") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(searchCatalog, forKey: "larsen.search.catalog")
+            lastAutoSync = nil
+            autoSyncIndex()
+        }
+    }
+    @ObservationIgnored private var lastAutoSync: Date?
+
+    /// Bibliothèques musicales où l'on cherche.
+    var searchedLibraryIDs: [String] { commonLibraryIDs ?? [selectedLibrary?.id].compactMap { $0 } }
+    /// Séries Plex dont les épisodes se cherchent.
+    var searchedShowIDs: [String] { core.videoLibraries().filter { $0.kind == .show && $0.id.hasPrefix("plex:") }.map(\.id) }
+
+    /// Ce que l'index peut garder : tant que la recherche s'en sert, changer de bibliothèque
+    /// n'efface pas la précédente.
+    private var keptInIndex: [String] { searchCatalog ? libraries.map(\.id) + searchedShowIDs : indexLibraryIDs }
+
     func startIndexSync() {
         do {
-            try core.indexSync(libraryIds: indexLibraryIDs)
+            try core.indexSync(libraryIds: indexLibraryIDs + (searchCatalog ? searchedShowIDs : []), keepIds: keptInIndex)
         } catch {
             toast(describe(error))
         }
         refreshIndexStatus()
     }
 
-    /// Au lancement : index à jour si l'utilisateur l'a demandé.
-    private func autoSyncIndex() {
+    /// Au lancement, au retour dans l'app et au changement de bibliothèque : ce qui manque ou date
+    /// (6 h pour la bibliothèque commune, un jour pour la recherche seule) est relu, en Wi-Fi.
+    func autoSyncIndex() {
         refreshIndexStatus()
-        guard commonEnabled, indexEnabled, indexAuto, indexStatus?.running == false else { return }
-        let last = indexStatus?.lastSync.map { Date(timeIntervalSince1970: TimeInterval($0)) } ?? .distantPast
-        if Date().timeIntervalSince(last) > 6 * 3600 { startIndexSync() }
+        guard indexStatus?.running != true, NetworkKind.shared.known, !NetworkKind.shared.cellular, NetworkKind.shared.online else { return }
+        var due: [String] = []
+        if commonEnabled, indexEnabled, indexAuto { due = core.indexDue(libraryIds: indexLibraryIDs, maxAgeSecs: 6 * 3600) }
+        if searchCatalog { due += core.indexDue(libraryIds: searchedLibraryIDs + searchedShowIDs, maxAgeSecs: 24 * 3600).filter { !due.contains($0) } }
+        // Un serveur éteint reste « à relire » : pas plus d'un essai par quart d'heure pour les mêmes.
+        if let t = lastAutoSync, Date().timeIntervalSince(t) < 900, due == lastDue { return }
+        guard !due.isEmpty else { return }
+        lastAutoSync = Date()
+        lastDue = due
+        try? core.indexSync(libraryIds: due, keepIds: keptInIndex)
+        refreshIndexStatus()
     }
+    @ObservationIgnored private var lastDue: [String] = []
 
     // MARK: Lecture
 
-    /// Normalisation du volume (ReplayGain) : on atténue les titres trop forts.
-    var normalize = UserDefaults.standard.object(forKey: "larsen.normalize") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(normalize, forKey: "larsen.normalize") }
+    /// Normalisation du volume (ReplayGain) : on atténue les titres trop forts. Auto par défaut ;
+    /// qui avait coupé l'ancien interrupteur garde « Désactivé ».
+    var volumeMode: VolumeMode = {
+        let d = UserDefaults.standard
+        if let s = d.string(forKey: "larsen.volume") { return VolumeMode(stored: s) }
+        return d.object(forKey: "larsen.normalize") as? Bool == false ? .off : .auto
+    }() {
+        didSet { UserDefaults.standard.set(volumeMode.stored, forKey: "larsen.volume") }
     }
 
     /// Compte Last.fm connecté (nom d'utilisateur), lu dans le cœur.
@@ -99,12 +136,12 @@ final class AppModel {
 
     /// Retour au premier plan : après plus de 2 minutes d'absence, on relit serveurs et écrans.
     func didBecomeActive() {
+        Task { await loadDaily() }
         guard let t = backgroundedAt else { return }
         backgroundedAt = nil
         guard Date().timeIntervalSince(t) > 120, hasSources else { return }
         Task {
             await refreshLibraries(quiet: true)
-            revision += 1
         }
     }
     /// Message éphémère affiché en haut de l'écran.
@@ -115,6 +152,8 @@ final class AppModel {
     @ObservationIgnored private var toastTask: Task<Void, Never>?
 
     var hasSources: Bool { !sources.isEmpty }
+    /// Compte plex.tv lié (un serveur ajouté à la main ne compte pas).
+    var hasPlexAccount: Bool { sources.contains { $0.id == "plex" } }
     var hasPlex: Bool { sources.contains { $0.kind == .plex } }
 
     var selectedLibrary: Library? {
@@ -135,11 +174,55 @@ final class AppModel {
         UserDefaults.standard.set(true, forKey: "larsen.installed")
         core = LarsenCore(dataDir: dir.path, secrets: secrets)
         ArtworkLoader.shared.core = core
+        offline = Offline(core: core)
         selectedLibraryID = UserDefaults.standard.string(forKey: "larsen.library")
         reload()
         if hasSources {
-            Task { await refreshLibraries(quiet: true) }
+            Task {
+                await refreshLibraries(quiet: true)
+                await loadDaily(force: true)
+            }
         }
+    }
+
+    // MARK: Découvertes du jour (service compatible gregoarr, optionnel)
+
+    /// Playlist du jour, titres déjà cherchés dans les sources ; nil sans service ou sans playlist.
+    private(set) var daily: DailyPlaylist?
+    @ObservationIgnored private var dailyLoadedAt: Date?
+
+    /// Recharge la playlist (au lancement, au retour dans l'app, après un réglage). Sans `force`,
+    /// pas plus d'une fois toutes les 5 minutes : chaque chargement interroge tous les serveurs.
+    func loadDaily(force: Bool = false) async {
+        guard hasSources, core.dailyEnabled() else {
+            daily = nil
+            return
+        }
+        if !force, let t = dailyLoadedAt, Date().timeIntervalSince(t) < 300 { return }
+        dailyLoadedAt = Date()
+        do {
+            daily = try await core.dailyPlaylist()
+        } catch {
+            dailyLoadedAt = nil // réessai au prochain retour dans l'app ; playlist connue gardée
+        }
+    }
+
+    /// « Garder » un titre : le service l'ajoute à la bibliothèque (affichage immédiat, annulé en cas d'échec).
+    func setDailyKept(position: UInt32, kept: Bool) async {
+        guard let id = daily?.id, let i = daily?.tracks.firstIndex(where: { $0.position == position }) else { return }
+        daily?.tracks[i].kept = kept
+        do {
+            try await core.dailyKeep(playlistId: id, position: position, kept: kept)
+            toast(kept ? "Gardé : ajouté à la bibliothèque" : "Ne sera pas gardé")
+        } catch {
+            if daily?.id == id { daily?.tracks[i].kept = !kept }
+            toast(describe(error))
+        }
+    }
+
+    /// Relit l'état des sources (sans réseau) : une clé révoquée affiche « Se reconnecter ».
+    func refreshSources() {
+        sources = core.sources()
     }
 
     /// Relit l'état du cœur (sans réseau).
@@ -148,10 +231,10 @@ final class AppModel {
         libraries = core.libraries()
         preferences = core.preferences()
         refreshLastfm()
-        if !libraries.isEmpty { autoSyncIndex() }
         if selectedLibraryID == nil || !libraries.contains(where: { $0.id == selectedLibraryID }) {
             selectedLibraryID = libraries.first?.id
         }
+        if hasSources { autoSyncIndex() }
     }
 
     /// Redécouvre les serveurs Plex (adresses, partages) et leurs bibliothèques.
@@ -164,11 +247,15 @@ final class AppModel {
             if !quiet { toast(describe(error)) }
         }
         reload()
+        // Écrans à relire, dont les films et séries : les bibliothèques vidéo d'un serveur ne sont
+        // connues qu'après cette découverte (au lancement, elle finit souvent après le 1er affichage).
+        revision += 1
     }
 
     func selectLibrary(id: String) {
         selectedLibraryID = id
         UserDefaults.standard.set(id, forKey: "larsen.library")
+        autoSyncIndex()
     }
 
     func removeSource(_ source: SourceInfo) {
@@ -187,6 +274,7 @@ final class AppModel {
         selectedLibraryID = nil
         UserDefaults.standard.removeObject(forKey: "larsen.library")
         ratings = [:]
+        daily = nil
         reload()
         toast("Déconnecté")
     }
@@ -198,6 +286,11 @@ final class AppModel {
 
     func setMaxBitrate(_ kbps: UInt32) {
         core.setMaxBitrate(kbps: kbps)
+        preferences = core.preferences()
+    }
+
+    func setMaxBitrateCellular(_ kbps: UInt32?) {
+        core.setMaxBitrateCellular(kbps: kbps)
         preferences = core.preferences()
     }
 
@@ -279,4 +372,23 @@ func describe(_ error: Error) -> String {
 struct PlaylistRequest: Identifiable {
     let id = UUID()
     let tracks: [Track]
+}
+
+extension VolumeMode {
+    init(stored: String) {
+        switch stored {
+        case "off": self = .off
+        case "track": self = .track
+        case "album": self = .album
+        default: self = .auto
+        }
+    }
+    var stored: String {
+        switch self {
+        case .off: "off"
+        case .auto: "auto"
+        case .track: "track"
+        case .album: "album"
+        }
+    }
 }

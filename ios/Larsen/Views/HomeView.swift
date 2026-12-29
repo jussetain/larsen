@@ -1,4 +1,4 @@
-// Accueil : rangées d'albums (ajoutés / écoutés récemment, plus écoutés, mieux notés, à
+// Accueil : films et séries à reprendre ou ajoutés récemment, puis rangées d'albums (ajoutés / écoutés récemment, plus écoutés, mieux notés, à
 // découvrir) et playlists de la bibliothèque choisie.
 
 import SwiftUI
@@ -6,26 +6,41 @@ import SwiftUI
 struct HomeView: View {
     @Environment(AppModel.self) private var model
     @Environment(Player.self) private var player
+    @Environment(VideoCatalog.self) private var catalog
+    @AppStorage(HomeRow.key) private var hidden = ""
     @State private var shelves: [Shelf] = []
     @State private var playlists: [Playlist] = []
     @State private var loading = false
     @State private var errorText: String?
+    @State private var showSettings = false
+    /// Page ouverte dans les réglages : gardée ici, car iOS reconstruit la feuille quand on tourne,
+    /// plie ou déplie.
+    @State private var settingsPath: [SettingsPage] = []
+    @Environment(LogoModel.self) private var logo
 
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 32) {
+                if !NetworkKind.shared.online {
+                    NavigationLink(value: LibraryRoute.offline) {
+                        Label("Pas de réseau · Voir le hors ligne", systemImage: "arrow.down.circle")
+                    }
+                    .buttonStyle(AuraSecondaryButtonStyle())
+                    .padding(.horizontal)
+                }
+                VideoHomeShelves()
                 if let lib = model.selectedLibrary {
-                    VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 12) {
                         Text("\(greeting) · \(lib.title)")
                             .auraKicker(player.palette.accent)
                             .lineLimit(1)
-                        HStack(spacing: 12) {
+                        AuraButtonRow {
                             Button {
                                 Task { await player.shuffleLibrary(lib) }
                             } label: {
                                 Label("Aléatoire", systemImage: "shuffle")
                             }
-                            .buttonStyle(AuraPrimaryButtonStyle(palette: player.palette))
+                            .buttonStyle(AuraPrimaryButtonStyle())
                             NavigationLink(value: LibraryRoute.liked) {
                                 Label("Titres aimés", systemImage: "heart.fill")
                             }
@@ -34,17 +49,28 @@ struct HomeView: View {
                     }
                     .padding(.horizontal)
                 }
-                ForEach(shelves, id: \.id) { shelf in
+                if let daily = model.daily, !daily.tracks.isEmpty, HomeRow.shown("daily", hidden) {
+                    DailyCard(daily: daily)
+                }
+                // Dans la page, et non par-dessus : le reste de l'Accueil peut déjà être affiché.
+                if model.selectedLibrary != nil, shelves.isEmpty {
+                    if loading {
+                        AuraSkeleton(shape: .covers, count: 4).padding(.horizontal)
+                    } else if let errorText {
+                        AuraErrorView("Connexion impossible", errorText) { await load() }
+                    }
+                }
+                ForEach(shelves.filter { HomeRow.shown($0.id, hidden) }, id: \.id) { shelf in
                     ShelfView(shelf: shelf)
                 }
-                if !playlists.isEmpty {
-                    VStack(alignment: .leading, spacing: 10) {
+                if !playlists.isEmpty, HomeRow.shown("playlists", hidden) {
+                    VStack(alignment: .leading, spacing: 12) {
                         Text("Playlists")
                             .auraTitle()
                             .padding(.horizontal)
                             .accessibilityAddTraits(.isHeader)
                         ScrollView(.horizontal, showsIndicators: false) {
-                            LazyHStack(alignment: .top, spacing: 14) {
+                            LazyHStack(alignment: .top, spacing: 12) {
                                 ForEach(playlists, id: \.uid) { p in
                                     NavigationLink(value: p) {
                                         CoverCard(artwork: p.artwork, title: p.title, subtitle: "\(p.trackCount) titres", placeholder: "music.note.list")
@@ -69,7 +95,7 @@ struct HomeView: View {
                         }
                         .contentMargins(.horizontal, 16, for: .scrollContent)
                         .scrollTargetBehavior(.viewAligned)
-            .scrollClipDisabled() // ombres des pochettes non rognées
+            .auraShelfClip()
                     }
                 }
             }
@@ -78,33 +104,53 @@ struct HomeView: View {
         }
         .auraScreen()
         .overlay {
-            if model.selectedLibrary == nil {
-                ContentUnavailableView(
+            if model.selectedLibrary == nil && !catalog.hasVideo {
+                AuraEmptyView(
                     "Aucune bibliothèque",
                     systemImage: "music.note.house",
-                    description: Text("Aucun serveur ne répond pour l'instant. Tire vers le bas pour réessayer, ou ajoute une source dans les Réglages.")
-                )
-            } else if shelves.isEmpty && loading {
-                ProgressView()
-            } else if shelves.isEmpty, let errorText {
-                ContentUnavailableView {
-                    Label("Connexion impossible", systemImage: "wifi.exclamationmark")
-                } description: {
-                    Text(errorText)
-                } actions: {
-                    Button("Réessayer") { Task { await load() } }
+                    message: "Aucun serveur ne répond pour l'instant. Tirez vers le bas pour réessayer, ou ajoutez une source dans les Réglages.",
+                    actionTitle: "Réessayer"
+                ) {
+                    await model.refreshLibraries()
+                    await load()
                 }
             }
         }
         .navigationTitle("Accueil")
         .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button {
+                    showSettings = true
+                } label: {
+                    Image(systemName: "gearshape")
+                }
+                .accessibilityLabel("Réglages")
+            }
             ToolbarItem(placement: .topBarTrailing) { LibraryPicker() }
+        }
+        .onChange(of: settingsPath.isEmpty) { _, left in
+            if left { logo.draft = nil }
+        }
+        .sheet(isPresented: $showSettings, onDismiss: { settingsPath = [] }) {
+            NavigationStack(path: $settingsPath) {
+                SettingsView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("OK") { showSettings = false }
+                        }
+                    }
+            }
         }
         .refreshable {
             if model.selectedLibrary == nil { await model.refreshLibraries() }
+            async let d: Void = model.loadDaily(force: true)
             await load()
+            await d
+            await catalog.load(force: true)
         }
         .task(id: model.libraryTaskID) { await load() }
+        // Ici et non sur les rangées vidéo : tant qu'elles sont vides, leur tâche ne partirait pas.
+        .task(id: model.revision) { await catalog.load() }
     }
 
     /// Salutation selon l'heure, en kicker.
@@ -140,13 +186,13 @@ struct ShelfView: View {
     let shelf: Shelf
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             Text(shelf.title)
                 .auraTitle()
                 .padding(.horizontal)
                 .accessibilityAddTraits(.isHeader)
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 14) {
+                LazyHStack(alignment: .top, spacing: 12) {
                     ForEach(shelf.albums, id: \.uid) { album in
                         NavigationLink(value: album) {
                             AlbumCard(album: album).frame(width: 150)
@@ -159,7 +205,7 @@ struct ShelfView: View {
             }
             .contentMargins(.horizontal, 16, for: .scrollContent)
             .scrollTargetBehavior(.viewAligned)
-            .scrollClipDisabled() // ombres des pochettes non rognées
+            .auraShelfClip()
         }
     }
 }

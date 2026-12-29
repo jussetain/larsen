@@ -24,7 +24,7 @@ const CHUNK: usize = 100;
 fn check_title(title: &str) -> Res<String> {
     let t = title.trim();
     if t.is_empty() {
-        return Err(CoreError::msg("Indique un nom de playlist."));
+        return Err(CoreError::msg("Indiquez un nom de playlist."));
     }
     Ok(t.chars().take(200).collect())
 }
@@ -37,7 +37,7 @@ fn editable(p: &Playlist) -> Res<&str> {
 }
 
 fn item_id(t: &Track) -> Res<&str> {
-    let id = t.playlist_item_id.as_deref().ok_or("Position du titre dans la playlist inconnue : recharge la playlist.")?;
+    let id = t.playlist_item_id.as_deref().ok_or("Position du titre dans la playlist inconnue : rechargez la playlist.")?;
     check_id(id)
 }
 
@@ -53,7 +53,7 @@ impl LarsenCore {
                     let machine = plex::machine_of(&source).ok_or("Source Plex invalide.")?.to_string();
                     let ids = i.ids_on(&source, &tracks);
                     let mut chunks = ids.chunks(CHUNK);
-                    let first = chunks.next().ok_or("Ajoute au moins un titre de ce serveur à la playlist.")?;
+                    let first = chunks.next().ok_or("Ajoutez au moins un titre de ce serveur à la playlist.")?;
                     let path = format!("/playlists?type=audio&title={}&smart=0&uri={}", enc(&title), enc(&plex::items_uri(&machine, first)));
                     let v = i.plex_send(&source, Method::POST, &path).await?;
                     let mut p = match plex::items(&v).first() {
@@ -61,7 +61,7 @@ impl LarsenCore {
                         None => plex::playlists_of(&i.plex_get(&source, "/playlists?playlistType=audio").await?, &source)
                             .into_iter()
                             .find(|p| p.title == title)
-                            .ok_or("Playlist créée mais introuvable : actualise la liste.")?,
+                            .ok_or("Playlist créée mais introuvable : actualisez la liste.")?,
                     };
                     for c in chunks {
                         i.plex_send(&source, Method::PUT, &format!("/playlists/{}/items?uri={}", check_id(&p.id)?, enc(&plex::items_uri(&machine, c)))).await?;
@@ -83,7 +83,7 @@ impl LarsenCore {
                         .map(|p| subsonic::playlist(p, &source))
                         .filter(|p| p.title == title)
                         .last()
-                        .ok_or_else(|| CoreError::msg("Playlist créée mais introuvable : actualise la liste."))
+                        .ok_or_else(|| CoreError::msg("Playlist créée mais introuvable : actualisez la liste."))
                 }
             }
         })
@@ -151,7 +151,7 @@ impl LarsenCore {
             let to = after_item.map(|a| a.parse::<usize>().map_err(|_| "Position invalide.")).transpose()?;
             let stale = ids.get(from) != Some(&track.id) || after.as_ref().zip(to).is_some_and(|(a, k)| ids.get(k) != Some(&a.id));
             if stale {
-                return Err(CoreError::msg("La playlist a changé entre-temps : recharge-la."));
+                return Err(CoreError::msg("La playlist a changé entre-temps : rechargez-la."));
             }
             let order = subsonic::reorder(&ids, from, to).ok_or("Déplacement impossible.")?;
             let mut p = vec![("playlistId", id.to_string())];

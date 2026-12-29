@@ -18,30 +18,45 @@
 uniffi::setup_scaffolding!();
 
 mod browse;
+mod daily;
 mod discover;
 pub mod error;
+mod gvideo;
+mod imports;
 mod index;
+mod jam;
 mod lastfm;
+mod link;
 mod listens;
 mod lyrics;
 pub mod model;
 mod multi;
+mod offline;
+mod open;
+mod opus;
+mod pending;
 mod playlists;
+mod remote;
+mod rules;
 mod plex;
 mod store;
 mod subsonic;
 mod util;
+mod video;
+mod video_info;
 
 pub use error::CoreError;
+pub use offline::offline_space;
+pub use rules::*;
 pub use model::*;
 pub use store::SecretStore;
 
 use reqwest::{Client, Method};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use store::{key_plex_server, key_subsonic, Config, Secrets, KEY_LISTENS, KEY_PLEX_ACCOUNT};
@@ -90,6 +105,13 @@ fn parse_library(id: &str) -> Res<Lib> {
     Err(CoreError::msg("Bibliothèque inconnue."))
 }
 
+/// Bibliothèques vidéo d'un serveur Plex à partir de ses sections.
+fn video_libraries_of(secs: &[(String, String, VideoKind)], src: &str, server: &str, owned: bool) -> Vec<VideoLibrary> {
+    secs.iter()
+        .map(|(k, t, kind)| VideoLibrary { id: format!("{src}/{k}"), source_id: src.to_string(), kind: *kind, title: t.clone(), server_name: server.to_string(), owned })
+        .collect()
+}
+
 fn is_plex(source_id: &str) -> bool {
     source_id.starts_with("plex:")
 }
@@ -117,8 +139,28 @@ struct Inner {
     alts: Mutex<HashMap<String, Arc<Vec<Track>>>>,
     /// Nombre de titres par bibliothèque (mix au prorata), avec l'heure de la mesure.
     sizes: Mutex<HashMap<String, (u64, Instant)>>,
+    /// Temps de réponse par source, en ms (choix d'une copie à égalité de serveur).
+    latency: Mutex<HashMap<String, u32>>,
     /// Index local de la bibliothèque commune (index.rs).
     index: index::IndexState,
+    /// Connexions Plex vérifiées récemment (serveur → heure) : le flux confié au lecteur part
+    /// sur une adresse qui répond (l'adresse locale enregistrée en Wi-Fi est morte en 4G).
+    live: Mutex<HashMap<String, Instant>>,
+    /// Dernier essai de remplacement d'une adresse publique ou d'un relais, par serveur.
+    upgraded: Mutex<HashMap<String, Instant>>,
+    /// Liaison « Se connecter avec gregoarr » en cours (link.rs).
+    link: Mutex<Option<link::Pending>>,
+    /// En données mobiles (annoncé par l'app).
+    cellular: AtomicBool,
+    /// Éléments gardés hors ligne (offline.rs), conversion en cours et son avancement.
+    offline: Mutex<Vec<OfflineEntry>>,
+    offline_turn: AtomicU64,
+    offline_progress: Mutex<HashMap<String, OfflineProgress>>,
+    /// Positions et écoutes à envoyer au retour du réseau (pending.rs).
+    pending: Mutex<Vec<pending::Pending>>,
+    pending_flushing: AtomicBool,
+    /// Session de lecture gregoarr de chaque vidéo (uid), pour compter une lecture une seule fois.
+    gregoarr_sessions: Mutex<HashMap<String, String>>,
 }
 
 /// Cœur de Larsen, un seul par application.
@@ -139,6 +181,8 @@ impl LarsenCore {
             cfg.client_id = uuid::Uuid::new_v4().to_string();
         }
         let queue: Vec<Listen> = store::read_json(&dir.join("listens-queue.json")).unwrap_or_default();
+        let offline = store::read_json(&dir.join("offline.json")).unwrap_or_default();
+        let waiting = store::read_json(&dir.join("pending.json")).unwrap_or_default();
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(8))
             .user_agent(concat!("Larsen/", env!("CARGO_PKG_VERSION"), " (iOS)"))
@@ -155,7 +199,18 @@ impl LarsenCore {
             flushing: AtomicBool::new(false),
             alts: Mutex::new(HashMap::new()),
             sizes: Mutex::new(HashMap::new()),
+            latency: Mutex::new(HashMap::new()),
+            live: Mutex::new(HashMap::new()),
+            upgraded: Mutex::new(HashMap::new()),
+            link: Mutex::new(None),
             index: Default::default(),
+            cellular: AtomicBool::new(false),
+            offline: Mutex::new(offline),
+            offline_turn: AtomicU64::new(0),
+            offline_progress: Mutex::new(HashMap::new()),
+            pending: Mutex::new(waiting),
+            pending_flushing: AtomicBool::new(false),
+            gregoarr_sessions: Mutex::default(),
         });
         if fresh {
             inner.save();
@@ -180,18 +235,21 @@ impl LarsenCore {
                 kind: SourceKind::Plex,
                 name: "Plex".into(),
                 detail: if names.is_empty() { "Aucun serveur joint".into() } else { names.join(", ") },
+                relink_url: None,
             });
         }
         // Serveurs Plex ajoutés à la main (adresse + jeton), sans compte plex.tv.
         for s in c.plex_servers.iter().filter(|s| s.kind == "manual") {
-            out.push(SourceInfo { id: plex::source_id(&s.machine_id), kind: SourceKind::Plex, name: s.name.clone(), detail: s.uri.clone() });
+            out.push(SourceInfo { id: plex::source_id(&s.machine_id), kind: SourceKind::Plex, name: s.name.clone(), detail: s.uri.clone(), relink_url: None });
         }
         for s in &c.subsonic {
+            let revoked = s.auth == subsonic::REVOKED;
             out.push(SourceInfo {
                 id: s.id.clone(),
                 kind: SourceKind::Subsonic,
                 name: s.name.clone(),
-                detail: format!("{} · {}", s.url, s.username),
+                detail: if revoked { "Accès révoqué : reconnectez-vous".into() } else { format!("{} · {}", s.url, s.username) },
+                relink_url: revoked.then(|| s.url.clone()),
             });
         }
         out
@@ -211,9 +269,11 @@ impl LarsenCore {
     pub async fn refresh_libraries(&self) -> Res<Vec<Library>> {
         let i = self.inner.clone();
         on_rt(async move {
-            if i.cfg().plex_signed_in {
-                i.discover_plex().await?;
-            }
+            // Plex injoignable n'empêche pas de relire gregoarr.
+            let signed_in = i.cfg().plex_signed_in;
+            let plex = async { if signed_in { i.discover_plex().await.map(|_| ()) } else { Ok(()) } };
+            let (plex, ()) = futures::future::join(plex, i.refresh_gregoarr_video()).await;
+            plex?;
             Ok(i.libraries())
         })
         .await
@@ -259,6 +319,7 @@ impl LarsenCore {
             c.plex_signed_in = false;
             c.plex_servers.retain(|s| s.kind == "manual");
             c.plex_libraries.retain(|l| manual.contains(&l.source_id));
+            c.plex_video_libraries.retain(|l| manual.contains(&l.source_id));
         });
     }
 
@@ -270,13 +331,15 @@ impl LarsenCore {
             let uri = plex::normalize_url(&url)?;
             let token = token.trim().to_string();
             if token.is_empty() {
-                return Err(CoreError::msg("Indique le jeton X-Plex-Token."));
+                return Err(CoreError::msg("Indiquez le jeton X-Plex-Token."));
             }
             let cid = i.cfg().client_id;
             let srv = plex::identify(&i.http, &cid, &uri, &token).await?;
             let conn = plex::Conn { machine_id: srv.machine_id.clone(), uri: srv.uri.clone(), token: token.clone() };
-            let secs = plex::parse_sections(&plex::send(&i.http, &cid, &conn, Method::GET, "/library/sections").await?);
+            let sections = plex::send(&i.http, &cid, &conn, Method::GET, "/library/sections").await?;
+            let secs = plex::parse_sections(&sections);
             let src = plex::source_id(&srv.machine_id);
+            let vlibs = video_libraries_of(&plex::parse_video_sections(&sections), &src, &srv.name, true);
             let libs: Vec<Library> = secs
                 .iter()
                 .map(|(k, t)| Library { id: format!("{src}/{k}"), source_id: src.clone(), kind: SourceKind::Plex, title: t.clone(), server_name: srv.name.clone(), owned: true })
@@ -288,6 +351,8 @@ impl LarsenCore {
                 c.plex_servers.push(srv);
                 c.plex_libraries.retain(|l| l.source_id != src);
                 c.plex_libraries.extend(saved);
+                c.plex_video_libraries.retain(|l| l.source_id != src);
+                c.plex_video_libraries.extend(vlibs);
             });
             Ok(out)
         })
@@ -307,29 +372,109 @@ impl LarsenCore {
             let user = username.trim().to_string();
             let key = api_key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
             if key.is_none() && user.is_empty() {
-                return Err(CoreError::msg("Indique le nom d'utilisateur."));
+                return Err(CoreError::msg("Indiquez le nom d'utilisateur."));
             }
             if key.is_none() && password.is_empty() {
-                return Err(CoreError::msg("Indique le mot de passe."));
+                return Err(CoreError::msg("Indiquez le mot de passe."));
             }
             let apikey = key.is_some();
             let secret = key.unwrap_or(password);
-            let id = format!("ss-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
-            let conn = subsonic::Conn { id: id.clone(), base: base.clone(), user: user.clone(), secret: secret.clone(), legacy: false, salt: i.salt.clone(), apikey };
-            let ping = i.ss_call_with(conn, "ping", &[]).await?;
-            let cfg = subsonic::SubCfg {
-                id: id.clone(),
-                name: subsonic::display_name(&name, &base, &util::s(&ping, "type")),
-                url: base,
-                username: user,
-                auth: if apikey { "apikey".into() } else { String::new() },
-            };
-            i.secrets.set(&key_subsonic(&id), &secret)?;
-            let saved = cfg.clone();
-            i.update(move |c| c.subsonic.push(saved));
-            Ok(SourceInfo { id: cfg.id, kind: SourceKind::Subsonic, detail: format!("{} · {}", cfg.url, cfg.username), name: cfg.name })
+            i.save_subsonic(base, user, secret, name, apikey, false).await
         })
         .await
+    }
+
+    /* ───────── Se connecter avec gregoarr (link.rs) ───────── */
+
+    /// Commence la liaison : vérifie que l'adresse est un gregoarr, puis demande un code.
+    /// `device` : nom de l'appareil, affiché dans gregoarr › Appareils connectés.
+    pub async fn gregoarr_link_start(&self, url: String, device: String) -> Res<GregoarrLink> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            let base = subsonic::normalize_url(&url)?;
+            *i.link.lock().unwrap() = None;
+            let ping_url = format!("{base}/rest/ping?f=json&v=1.16.1&c={}", subsonic::CLIENT);
+            let ping: Value = match i.http.get(&ping_url).timeout(Duration::from_secs(15)).send().await {
+                Ok(r) => r.json().await.unwrap_or(Value::Null),
+                Err(e) => return Err(CoreError::msg(format!("Serveur injoignable : {e}"))),
+            };
+            if !link::is_gregoarr(&ping) {
+                return Err(CoreError::msg("Ce serveur ne s'annonce pas comme gregoarr (vérifiez l'adresse, préfixe compris)."));
+            }
+            let device: String = device.trim().chars().take(60).collect();
+            let device = if device.is_empty() { "iPhone".to_string() } else { device };
+            let body = json!({ "client": subsonic::CLIENT, "device": device, "platform": "ios" });
+            let (status, v) = i.link_post(&base, "/api/device/start", body).await?;
+            if status != 200 {
+                return Err(CoreError::msg(link::error_message(status, &v)));
+            }
+            let device_code = util::s(&v, "deviceCode");
+            let user_code = util::s(&v, "userCode");
+            if !link::device_code_ok(&device_code) || !link::user_code_ok(&user_code) {
+                return Err(CoreError::msg("Réponse du service inattendue (code de connexion)."));
+            }
+            let verification_url = link::verification_url(&base, &util::s(&v, "verificationPath"))?;
+            let expires_in = (util::n(&v, "expiresIn").clamp(30, 3600)) as u32;
+            let interval = (util::n(&v, "interval").clamp(1, 30)) as u32;
+            *i.link.lock().unwrap() = Some(link::Pending {
+                base: base.clone(),
+                device_code,
+                interval: Duration::from_secs(interval as u64),
+                deadline: Instant::now() + Duration::from_secs(expires_in as u64),
+            });
+            Ok(GregoarrLink { user_code, verification_url, manual_url: format!("{}/link", link::origin(&base)?), expires_in, interval })
+        })
+        .await
+    }
+
+    /// Vérifie la liaison en cours. Validée : la source Subsonic est créée avec la clé de
+    /// l'appareil (ou la source révoquée de même adresse reprend vie).
+    pub async fn gregoarr_link_poll(&self) -> Res<GregoarrLinkState> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            let (base, code, interval, deadline) = {
+                let g = i.link.lock().unwrap();
+                let p = g.as_ref().ok_or("Aucune connexion en cours.")?;
+                (p.base.clone(), p.device_code.clone(), p.interval, p.deadline)
+            };
+            if Instant::now() >= deadline {
+                *i.link.lock().unwrap() = None;
+                return Ok(GregoarrLinkState::Expired);
+            }
+            let (status, v) = i.link_post(&base, "/api/device/poll", json!({ "deviceCode": code })).await?;
+            let pending = |d: Duration| GregoarrLinkState::Pending { interval: d.as_secs() as u32 };
+            match link::parse_poll(status, &v) {
+                link::Poll::Pending => Ok(pending(interval)),
+                link::Poll::SlowDown => {
+                    let slower = interval + Duration::from_secs(2);
+                    if let Some(p) = i.link.lock().unwrap().as_mut() {
+                        p.interval = slower;
+                    }
+                    Ok(pending(slower))
+                }
+                link::Poll::Denied => {
+                    *i.link.lock().unwrap() = None;
+                    Ok(GregoarrLinkState::Denied)
+                }
+                link::Poll::Expired => {
+                    *i.link.lock().unwrap() = None;
+                    Ok(GregoarrLinkState::Expired)
+                }
+                link::Poll::Error(m) => Err(CoreError::msg(m)),
+                link::Poll::Granted { username, key } => {
+                    // Clé rendue une seule fois : la liaison est terminée quoi qu'il arrive.
+                    *i.link.lock().unwrap() = None;
+                    let source = i.save_subsonic(base, username, key, String::new(), true, true).await?;
+                    Ok(GregoarrLinkState::Linked { source })
+                }
+            }
+        })
+        .await
+    }
+
+    /// Abandonne la liaison en cours.
+    pub fn gregoarr_link_cancel(&self) {
+        *self.inner.link.lock().unwrap() = None;
     }
 
     /// Retire une source Subsonic (« plex » : déconnecte le compte Plex).
@@ -345,6 +490,7 @@ impl LarsenCore {
                 c.plex_servers.retain(|s| !(s.machine_id == m && s.kind == "manual"));
                 if !c.plex_servers.iter().any(|s| s.machine_id == m) {
                     c.plex_libraries.retain(|l| l.source_id != id);
+                    c.plex_video_libraries.retain(|l| l.source_id != id);
                 }
             });
         }
@@ -453,7 +599,7 @@ impl LarsenCore {
             if q.is_empty() {
                 return Ok(SearchResults::default());
             }
-            i.search(&library_id, &q).await
+            i.search(&library_id, &q, Some(&larsen_index::matching::Query::new(&q))).await
         })
         .await
     }
@@ -473,8 +619,18 @@ impl LarsenCore {
         on_rt(async move {
             match parse_library(&library_id)? {
                 Lib::Plex { source, section } => {
-                    let path = format!("/library/sections/{section}/all?type=10&userRating%3E%3E=9&sort=lastViewedAt:desc&includeGuids=1&{}", plex::page(0, 500));
-                    Ok(plex::tracks_of(&i.plex_get(&source, &path).await?, &source))
+                    // Toutes les pages : la liste doit contenir tous les cœurs pleins, et eux seuls.
+                    let mut out: Vec<Track> = Vec::new();
+                    for page in 0..20 {
+                        let path = format!("/library/sections/{section}/all?type=10&userRating%3E%3E=9&sort=lastViewedAt:desc&includeGuids=1&{}", plex::page(page * 500, 500));
+                        let tracks = plex::tracks_of(&i.plex_get(&source, &path).await?, &source);
+                        let last = tracks.len() < 500;
+                        out.extend(tracks.into_iter().filter(|t| t.liked));
+                        if last {
+                            break;
+                        }
+                    }
+                    Ok(out)
                 }
                 Lib::Subsonic { source } => {
                     let r = i.ss_call(&source, "getStarred2", &[]).await?;
@@ -550,9 +706,9 @@ impl LarsenCore {
     pub async fn stream(&self, track: Track) -> Res<StreamInfo> {
         let i = self.inner.clone();
         on_rt(async move {
-            let br = i.cfg().max_bitrate;
+            let br = i.bitrate();
             if let Some(m) = plex::machine_of(&track.source_id) {
-                let c = i.plex_conn(m)?;
+                let c = i.plex_live(m).await?;
                 let session = uuid::Uuid::new_v4().to_string();
                 Ok(plex::stream(&c, &i.cfg().client_id, &track, br, &session)?)
             } else {
@@ -562,16 +718,73 @@ impl LarsenCore {
         .await
     }
 
+    /// Fichier à précharger pour lire sans réseau : URL, en-têtes, et `transcoded` si le serveur
+    /// le convertit (MP3). Fichier d'origine si possible : l'Opus (Ogg) arrive tel quel et l'app le
+    /// recopie sans perte dans un CAF (`ogg_opus_to_caf`). Plex : jamais du HLS.
+    pub async fn download_source(&self, track: Track) -> Res<StreamInfo> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            let br = i.bitrate();
+            if let Some(m) = plex::machine_of(&track.source_id) {
+                let c = i.plex_live(m).await?;
+                let cid = i.cfg().client_id;
+                let session = uuid::Uuid::new_v4().to_string();
+                let d = plex::download(&c, &cid, &track, br, &session)?;
+                // Conversion : Plex veut la décision de la même session juste avant (une session
+                // par fichier, jamais réutilisée).
+                if let Some(path) = plex::decision_path(&d.url) {
+                    plex::send(&i.http, &cid, &c, Method::GET, &path).await?;
+                }
+                Ok(d)
+            } else {
+                Ok(subsonic::download(&i.ss_conn(&track.source_id)?, &track, br)?)
+            }
+        })
+        .await
+    }
+
+    /// Le préchargement de ce titre demanderait-il une conversion Plex ? (Alors on ne précharge
+    /// pas le titre en cours : deux conversions du même titre se gênent.)
+    pub fn download_converts(&self, track: Track) -> bool {
+        plex::machine_of(&track.source_id).is_some() && plex::download_converts(&track, self.inner.bitrate())
+    }
+
+    /// Ferme une conversion Plex que le lecteur abandonne (titre passé, remplacé, rechargé).
+    /// Sans effet pour un flux direct ou Subsonic ; les erreurs sont ignorées.
+    pub async fn stream_stop(&self, source_id: String, session: String) {
+        let i = self.inner.clone();
+        let _ = on_rt(async move {
+            let Some(m) = plex::machine_of(&source_id) else { return Ok(()) };
+            let Some(path) = plex::stop_path(&session) else { return Ok(()) };
+            let c = i.plex_conn(m)?;
+            let cid = i.cfg().client_id;
+            let _ = tokio::time::timeout(Duration::from_secs(4), plex::send(&i.http, &cid, &c, Method::GET, &path)).await;
+            Ok(())
+        })
+        .await;
+    }
+
+    /// Réseau changé (Wi-Fi ↔ données mobiles) ou lecture en échec : les adresses Plex seront
+    /// revérifiées avant le prochain flux.
+    pub fn network_changed(&self) {
+        self.inner.live.lock().unwrap().clear();
+        // Nouveau réseau : une meilleure adresse peut être joignable tout de suite.
+        self.inner.upgraded.lock().unwrap().clear();
+    }
+
     /// Pochette (octets JPEG/PNG) d'une clé `artwork`, carrée, `size` pixels de côté.
     pub async fn artwork(&self, key: String, size: u32) -> Res<Vec<u8>> {
         let i = self.inner.clone();
         on_rt(async move {
             let (src, path) = key.split_once('|').ok_or("Pochette invalide.")?;
             let url = if let Some(m) = plex::machine_of(src) {
-                if !path.starts_with('/') {
+                // Photos des acteurs : adresse publique, chargée et réduite par le serveur Plex.
+                if !path.starts_with('/') && !path.starts_with("https://") {
                     return Err(CoreError::msg("Pochette invalide."));
                 }
-                plex::photo_url(&i.plex_conn(m)?, path, size)
+                plex::photo_url(&i.plex_live(m).await?, path, size)
+            } else if path.starts_with('/') {
+                i.gregoarr_image(src, path)?
             } else {
                 subsonic::cover_url(&i.ss_conn(src)?, check_id(path)?, size)?
             };
@@ -579,7 +792,7 @@ impl LarsenCore {
             // suivantes attendent au lieu de saturer le serveur et la connexion.
             static ART_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(6);
             let _slot = ART_SLOTS.acquire().await.map_err(|_| CoreError::msg("Pochette indisponible."))?;
-            let r = i.http.get(url).timeout(Duration::from_secs(20)).send().await.map_err(|e| CoreError::msg(format!("Pochette injoignable : {e}")))?;
+            let r = i.http.get(url).timeout(Duration::from_secs(20)).send().await.map_err(|e| CoreError::msg(format!("Pochette injoignable : {}", e.without_url())))?;
             if !r.status().is_success() {
                 return Err(CoreError::msg(format!("Pochette : le serveur a répondu {}", r.status())));
             }
@@ -606,15 +819,19 @@ impl LarsenCore {
         .await
     }
 
-    /// Écoute terminée : compteur de lecture du serveur (Plex /:/scrobble, Subsonic scrobble).
+    /// Écoute terminée : compteur de lecture du serveur (Plex /:/scrobble, Subsonic scrobble) ;
+    /// serveur injoignable : envoyée plus tard.
     pub async fn scrobble(&self, track: Track) -> Res<()> {
         let i = self.inner.clone();
         on_rt(async move {
-            if is_plex(&track.source_id) {
-                i.plex_get(&track.source_id, &plex::scrobble_path(&track.id)).await?;
+            let r = if is_plex(&track.source_id) {
+                i.plex_get(&track.source_id, &plex::scrobble_path(&track.id)).await
             } else {
                 let at = (now() * 1000).to_string();
-                i.ss_call(&track.source_id, "scrobble", &[("id", track.id.clone()), ("submission", "true".into()), ("time", at)]).await?;
+                i.ss_call(&track.source_id, "scrobble", &[("id", track.id.clone()), ("submission", "true".into()), ("time", at)]).await
+            };
+            if r.is_err() {
+                i.keep_track_for_later(pending::What::Scrobble, &track, now());
             }
             Ok(())
         })
@@ -683,7 +900,7 @@ impl LarsenCore {
 
     pub fn preferences(&self) -> Preferences {
         let c = self.inner.cfg();
-        Preferences { lrclib: c.lrclib, max_bitrate: c.max_bitrate }
+        Preferences { lrclib: c.lrclib, max_bitrate: c.max_bitrate, max_bitrate_cellular: c.max_bitrate_cellular }
     }
 
     pub fn set_lrclib(&self, enabled: bool) {
@@ -696,12 +913,31 @@ impl LarsenCore {
         self.inner.update(|c| c.max_bitrate = v);
     }
 
+    /// Même réglage pour les données mobiles ; vide : comme en Wi-Fi.
+    pub fn set_max_bitrate_cellular(&self, kbps: Option<u32>) {
+        let v = kbps.map(|k| if k == 0 { 0 } else { k.clamp(64, 320) });
+        self.inner.update(|c| c.max_bitrate_cellular = v);
+    }
+
+    /// L'appareil est-il en données mobiles ? (Choisit le débit des prochains flux.)
+    pub fn set_cellular(&self, on: bool) {
+        self.inner.cellular.store(on, Ordering::Relaxed);
+    }
+
+    /// Débit maximal qui s'applique au réseau en cours.
+    pub fn active_bitrate(&self) -> u32 {
+        self.inner.bitrate()
+    }
+
     /* ───────── Écoutes (gregoarr) ───────── */
 
     pub fn listens_status(&self) -> ListensStatus {
         let c = self.inner.cfg().listens;
         ListensStatus {
+            kind: c.kind,
             enabled: c.enabled,
+            daily: c.daily,
+            acquire: c.acquire,
             has_key: self.inner.secrets.get(KEY_LISTENS).is_some(),
             pending: self.inner.listen_queue.lock().unwrap().len() as u32,
             url: c.url,
@@ -711,8 +947,18 @@ impl LarsenCore {
         }
     }
 
-    /// Enregistre l'adresse et l'état ; `api_key` : nouvelle clé (vide : supprimée, absente : inchangée).
-    pub async fn listens_configure(&self, enabled: bool, url: String, api_key: Option<String>) -> Res<()> {
+    /// Logiciels de service musical proposés (« gregoarr »…).
+    pub fn service_kinds(&self) -> Vec<String> {
+        listens::KINDS.iter().map(|k| k.to_string()).collect()
+    }
+
+    /// Service musical : logiciel, adresse, options ; `api_key` : nouvelle clé (vide : supprimée,
+    /// absente : inchangée). `enabled` : envoyer les écoutes.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn listens_configure(&self, kind: String, enabled: bool, daily: bool, acquire: bool, url: String, api_key: Option<String>) -> Res<()> {
+        if !listens::KINDS.contains(&kind.as_str()) {
+            return Err(CoreError::msg("Logiciel de service inconnu."));
+        }
         let i = self.inner.clone();
         on_rt(async move {
             if let Some(k) = api_key {
@@ -724,7 +970,10 @@ impl LarsenCore {
                 }
             }
             i.update(|c| {
+                c.listens.kind = kind;
                 c.listens.enabled = enabled;
+                c.listens.daily = daily;
+                c.listens.acquire = acquire;
                 c.listens.url = listens::norm_url(&url);
                 if !enabled {
                     c.listens.last_error.clear();
@@ -742,7 +991,7 @@ impl LarsenCore {
         on_rt(async move {
             let key = match api_key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty()) {
                 Some(k) => k,
-                None => i.secrets.get(KEY_LISTENS).ok_or("Saisis la clé d'API.")?,
+                None => i.secrets.get(KEY_LISTENS).ok_or("Saisissez la clé d'API.")?,
             };
             listens::post(&i.http, &url, &key, &[]).await?;
             Ok(())
@@ -770,11 +1019,12 @@ impl LarsenCore {
         .await
     }
 
-    /// Renvoie les écoutes restées en file (au retour au premier plan, par exemple).
+    /// Renvoie les écoutes et les positions restées en file (retour au premier plan, du réseau).
     pub async fn listens_flush(&self) {
         let i = self.inner.clone();
         let _ = on_rt(async move {
             i.flush_listens().await;
+            i.flush_pending().await;
             Ok(())
         })
         .await;
@@ -782,6 +1032,11 @@ impl LarsenCore {
 }
 
 impl Inner {
+    fn bitrate(&self) -> u32 {
+        let c = self.cfg();
+        c.max_bitrate_cellular.filter(|_| self.cellular.load(Ordering::Relaxed)).unwrap_or(c.max_bitrate)
+    }
+
     fn cfg(&self) -> Config {
         self.cfg.lock().unwrap().clone()
     }
@@ -819,7 +1074,7 @@ impl Inner {
     /// Un serveur injoignable garde ses bibliothèques connues (il reviendra).
     async fn discover_plex(&self) -> Res<()> {
         let cid = self.cfg().client_id;
-        let tok = self.secrets.get(KEY_PLEX_ACCOUNT).ok_or("Session Plex absente : reconnecte-toi.")?;
+        let tok = self.secrets.get(KEY_PLEX_ACCOUNT).ok_or("Session Plex absente : reconnectez-vous.")?;
         let res = plex::resources(&self.http, &cid, &tok).await?;
         let http = &self.http;
         let jobs = res.iter().map(|r| {
@@ -827,7 +1082,8 @@ impl Inner {
             async move {
                 let (srv, token) = plex::connect(http, cid, r).await?;
                 let conn = plex::Conn { machine_id: srv.machine_id.clone(), uri: srv.uri.clone(), token: token.clone() };
-                let secs = plex::send(http, cid, &conn, Method::GET, "/library/sections").await.ok().map(|v| plex::parse_sections(&v));
+                let sections = plex::send(http, cid, &conn, Method::GET, "/library/sections").await.ok();
+                let secs = sections.as_ref().map(|v| (plex::parse_sections(v), plex::parse_video_sections(v)));
                 Some((srv, token, secs))
             }
         });
@@ -835,6 +1091,8 @@ impl Inner {
         let old = self.cfg();
         let mut servers: Vec<plex::Server> = Vec::new();
         let mut libs: Vec<Library> = Vec::new();
+        let mut vlibs: Vec<VideoLibrary> = Vec::new();
+        let old_video = |src: &str| old.plex_video_libraries.iter().filter(|l| l.source_id == src).cloned().collect::<Vec<_>>();
         for r in &res {
             let src = plex::source_id(&r.client_identifier);
             match found.iter().find(|(s, _, _)| s.machine_id == r.client_identifier) {
@@ -842,15 +1100,21 @@ impl Inner {
                     self.secrets.set(&key_plex_server(&srv.machine_id), token)?;
                     servers.push(srv.clone());
                     match secs {
-                        Some(secs) => libs.extend(secs.iter().map(|(k, t)| Library {
+                        Some((secs, video)) => {
+                            vlibs.extend(video_libraries_of(video, &src, &srv.name, srv.owned));
+                            libs.extend(secs.iter().map(|(k, t)| Library {
                             id: format!("{src}/{k}"),
                             source_id: src.clone(),
                             kind: SourceKind::Plex,
                             title: t.clone(),
                             server_name: srv.name.clone(),
                             owned: srv.owned,
-                        })),
-                        None => libs.extend(old.plex_libraries.iter().filter(|l| l.source_id == src).cloned()),
+                        }));
+                        }
+                        None => {
+                            libs.extend(old.plex_libraries.iter().filter(|l| l.source_id == src).cloned());
+                            vlibs.extend(old_video(&src));
+                        }
                     }
                 }
                 None => {
@@ -858,6 +1122,7 @@ impl Inner {
                     if let Some(s) = old.plex_servers.iter().find(|s| s.machine_id == r.client_identifier) {
                         servers.push(s.clone());
                         libs.extend(old.plex_libraries.iter().filter(|l| l.source_id == src).cloned());
+                        vlibs.extend(old_video(&src));
                     }
                 }
             }
@@ -866,6 +1131,7 @@ impl Inner {
         let kept: Vec<plex::Server> = old.plex_servers.iter().filter(|s| s.kind == "manual" && !servers.iter().any(|n| n.machine_id == s.machine_id)).cloned().collect();
         for s in kept {
             libs.extend(old.plex_libraries.iter().filter(|l| l.source_id == plex::source_id(&s.machine_id)).cloned());
+            vlibs.extend(old_video(&plex::source_id(&s.machine_id)));
             servers.push(s);
         }
         // Serveurs disparus du compte (partage retiré) : jetons effacés.
@@ -877,6 +1143,7 @@ impl Inner {
         self.update(|c| {
             c.plex_servers = servers;
             c.plex_libraries = libs;
+            c.plex_video_libraries = vlibs;
         });
         Ok(())
     }
@@ -886,9 +1153,34 @@ impl Inner {
             let c = self.cfg.lock().unwrap();
             c.plex_servers.iter().find(|s| s.machine_id == machine).cloned()
         }
-        .ok_or("Serveur Plex inconnu : actualise les bibliothèques.")?;
-        let token = self.secrets.get(&key_plex_server(machine)).ok_or("Jeton du serveur introuvable : reconnecte-toi à Plex.")?;
+        .ok_or("Serveur Plex inconnu : actualisez les bibliothèques.")?;
+        let token = self.secrets.get(&key_plex_server(machine)).ok_or("Jeton du serveur introuvable : reconnectez-vous à Plex.")?;
         Ok(plex::Conn { machine_id: srv.machine_id, uri: srv.uri, token })
+    }
+
+    /// Connexion dont l'adresse répond, vérifiée au plus toutes les 30 s ; sinon nouvelle
+    /// découverte (distante ou relais quand l'adresse locale ne répond plus). Pour les URL confiées
+    /// à AVPlayer, qui ne repasse pas par `plex_send` et ses reconnexions.
+    async fn plex_live(&self, machine: &str) -> Res<plex::Conn> {
+        let c = self.plex_conn(machine)?;
+        let fresh = self.live.lock().unwrap().get(machine).is_some_and(|t| t.elapsed() < Duration::from_secs(30));
+        if fresh {
+            return Ok(c);
+        }
+        // Adresse publique ou relais (choisis faute de mieux à un moment) : on retente la
+        // découverte, qui préfère l'adresse locale, au plus toutes les 2 minutes.
+        let kind = self.cfg().plex_servers.iter().find(|s| s.machine_id == machine).map(|s| s.kind.clone()).unwrap_or_default();
+        let last = self.upgraded.lock().unwrap().get(machine).map(|t| t.elapsed());
+        if plex::upgrade_due(&kind, last) {
+            self.upgraded.lock().unwrap().insert(machine.to_string(), Instant::now());
+            if let Ok(better) = self.reconnect(machine).await {
+                self.live.lock().unwrap().insert(machine.to_string(), Instant::now());
+                return Ok(better);
+            }
+        }
+        let c = if plex::probe(&self.http, &self.cfg().client_id, &c.uri, &c.token).await { c } else { self.reconnect(machine).await? };
+        self.live.lock().unwrap().insert(machine.to_string(), Instant::now());
+        Ok(c)
     }
 
     /// L'adresse du serveur a changé (ou il était hors ligne) : nouvelle découverte de ses connexions.
@@ -911,8 +1203,12 @@ impl Inner {
         let m = plex::machine_of(source_id).ok_or("Source Plex invalide.")?;
         let cid = self.cfg().client_id;
         let c = self.plex_conn(m)?;
+        let t = Instant::now();
         match plex::send(&self.http, &cid, &c, method.clone(), path).await {
-            Ok(v) => Ok(v),
+            Ok(v) => {
+                self.note_latency(source_id, t);
+                Ok(v)
+            }
             Err(f) if f.net => {
                 let c = self.reconnect(m).await.map_err(|_| CoreError::msg(f.msg.clone()))?;
                 Ok(plex::send(&self.http, &cid, &c, method, path).await?)
@@ -944,14 +1240,22 @@ impl Inner {
             c.subsonic.iter().find(|s| s.id == id).cloned()
         }
         .ok_or("Source Subsonic inconnue.")?;
-        let secret = self.secrets.get(&key_subsonic(id)).ok_or("Mot de passe introuvable dans le trousseau : ajoute la source à nouveau.")?;
+        if s.auth == subsonic::REVOKED {
+            return Err(CoreError::msg("Accès révoqué par le serveur : reconnectez la source (Réglages › Sources)."));
+        }
+        let secret = self.secrets.get(&key_subsonic(id)).ok_or("Mot de passe introuvable dans le trousseau : ajoutez la source à nouveau.")?;
         let legacy = self.legacy.lock().unwrap().contains(&s.url);
         Ok(subsonic::Conn { id: s.id, base: s.url, user: s.username, secret, legacy, salt: self.salt.clone(), apikey: s.auth == "apikey" })
     }
 
     async fn ss_call(&self, id: &str, endpoint: &str, extra: &[(&str, String)]) -> Res<Value> {
         let c = self.ss_conn(id)?;
-        self.ss_call_with(c, endpoint, extra).await
+        let t = Instant::now();
+        let r = self.ss_call_with(c, endpoint, extra).await;
+        if r.is_ok() {
+            self.note_latency(id, t);
+        }
+        r
     }
 
     /// Appel avec repli « mot de passe hexadécimal » si le serveur refuse le jeton (erreur 41).
@@ -962,8 +1266,67 @@ impl Inner {
                 let c = subsonic::Conn { legacy: true, ..c };
                 Ok(subsonic::call(&self.http, &c, endpoint, extra).await?)
             }
+            // Clé d'API révoquée (gregoarr › Appareils connectés) : on l'efface du trousseau et
+            // la source propose « Se reconnecter ».
+            Err(f) if f.code == 44 && c.apikey => {
+                self.revoke_subsonic(&c.id);
+                Err(CoreError::msg("Accès révoqué par le serveur : reconnectez la source (Réglages › Sources)."))
+            }
             r => Ok(r?),
         }
+    }
+
+    fn revoke_subsonic(&self, id: &str) {
+        if !self.cfg().subsonic.iter().any(|s| s.id == id) {
+            return;
+        }
+        self.secrets.delete(&key_subsonic(id));
+        self.update(|c| {
+            if let Some(s) = c.subsonic.iter_mut().find(|s| s.id == id) {
+                s.auth = subsonic::REVOKED.into();
+            }
+        });
+    }
+
+    /// Enregistre une source Subsonic après un test (ping) : secret dans le trousseau, le reste
+    /// dans la config. `relink` : une source révoquée de même adresse est reprise (même
+    /// identifiant, donc mêmes bibliothèques) au lieu d'en créer une seconde.
+    async fn save_subsonic(&self, base: String, user: String, secret: String, name: String, apikey: bool, relink: bool) -> Res<SourceInfo> {
+        let existing = relink.then(|| self.cfg().subsonic.into_iter().find(|s| s.url == base && s.auth == subsonic::REVOKED)).flatten();
+        let id = existing.as_ref().map(|s| s.id.clone()).unwrap_or_else(|| format!("ss-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+        let conn = subsonic::Conn { id: id.clone(), base: base.clone(), user: user.clone(), secret: secret.clone(), legacy: false, salt: self.salt.clone(), apikey };
+        let ping = self.ss_call_with(conn, "ping", &[]).await?;
+        let cfg = subsonic::SubCfg {
+            id: id.clone(),
+            name: match &existing {
+                Some(s) => s.name.clone(),
+                None => subsonic::display_name(&name, &base, &util::s(&ping, "type")),
+            },
+            url: base,
+            username: user,
+            auth: if apikey { "apikey".into() } else { String::new() },
+        };
+        self.secrets.set(&key_subsonic(&id), &secret)?;
+        let saved = cfg.clone();
+        self.update(move |c| match c.subsonic.iter_mut().find(|s| s.id == saved.id) {
+            Some(s) => *s = saved,
+            None => c.subsonic.push(saved),
+        });
+        Ok(SourceInfo { id: cfg.id, kind: SourceKind::Subsonic, detail: format!("{} · {}", cfg.url, cfg.username), name: cfg.name, relink_url: None })
+    }
+
+    /// POST JSON vers le service gregoarr (sans cookie) : statut HTTP et corps.
+    async fn link_post(&self, base: &str, path: &str, body: Value) -> Res<(u16, Value)> {
+        let r = self
+            .http
+            .post(format!("{base}{path}"))
+            .json(&body)
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await
+            .map_err(|e| CoreError::msg(format!("Service injoignable : {}", e.without_url())))?;
+        let status = r.status().as_u16();
+        Ok((status, r.json().await.unwrap_or(Value::Null)))
     }
 
     /* ───────── Vues ───────── */
@@ -973,7 +1336,7 @@ impl Inner {
             Lib::Plex { source, section } => {
                 // (id, titre, tri, champ qui doit être non nul)
                 let specs: [(&str, &str, &str, Option<&str>); 5] = [
-                    ("recent-added", "Ajoutés récemment", "addedAt:desc", None),
+                    ("recent-added", "Ajouts récents", "addedAt:desc", None),
                     ("recent-played", "Écoutés récemment", "lastViewedAt:desc", Some("lastViewedAt")),
                     ("most-played", "Les plus écoutés", "viewCount:desc", Some("viewCount")),
                     ("top-rated", "Les mieux notés", "userRating:desc", Some("userRating")),
@@ -996,7 +1359,7 @@ impl Inner {
             }
             Lib::Subsonic { source } => {
                 let specs = [
-                    ("recent-added", "Ajoutés récemment", "newest"),
+                    ("recent-added", "Ajouts récents", "newest"),
                     ("recent-played", "Écoutés récemment", "recent"),
                     ("most-played", "Les plus écoutés", "frequent"),
                     ("liked", "Albums aimés", "starred"),
@@ -1164,6 +1527,26 @@ mod tests {
     }
 
     #[test]
+    fn revoked_api_key() {
+        let dir = temp_dir("revoked");
+        let core = LarsenCore::new(dir.to_string_lossy().into(), Arc::new(MemStore::default()));
+        core.inner.secrets.set(&key_subsonic("ss-g"), "abcdefghijklmnopqrstuv23").unwrap();
+        core.inner.update(|c| c.subsonic.push(subsonic::SubCfg { id: "ss-g".into(), name: "gregoarr".into(), url: "https://music.example.com".into(), username: "alice".into(), auth: "apikey".into() }));
+        assert_eq!(core.sources()[0].relink_url, None);
+        assert!(core.inner.ss_conn("ss-g").unwrap().apikey);
+
+        // Erreur Subsonic 44 : clé effacée du trousseau, source à reconnecter (même adresse).
+        core.inner.revoke_subsonic("ss-g");
+        assert_eq!(core.inner.secrets.get(&key_subsonic("ss-g")), None);
+        let s = &core.sources()[0];
+        assert_eq!(s.relink_url.as_deref(), Some("https://music.example.com"));
+        assert!(s.detail.contains("révoqué"));
+        assert!(core.inner.ss_conn("ss-g").is_err());
+        core.inner.revoke_subsonic("inconnue");
+        assert_eq!(core.sources().len(), 1);
+    }
+
+    #[test]
     fn persistence_without_secrets_on_disk() {
         let dir = temp_dir("persist");
         let mem = Arc::new(MemStore::default());
@@ -1177,7 +1560,13 @@ mod tests {
         core.inner.update(|c| c.subsonic.push(subsonic::SubCfg { id: "ss-1".into(), name: "Salon".into(), url: "http://nas:4533".into(), username: "alice".into(), auth: String::new() }));
         core.set_lrclib(true);
         core.set_max_bitrate(1000);
-        assert_eq!(core.preferences(), Preferences { lrclib: true, max_bitrate: 320 });
+        assert_eq!(core.preferences(), Preferences { lrclib: true, max_bitrate: 320, max_bitrate_cellular: None });
+        core.set_cellular(true);
+        assert_eq!(core.active_bitrate(), 320, "sans réglage propre, comme en Wi-Fi");
+        core.set_max_bitrate_cellular(Some(128));
+        assert_eq!(core.active_bitrate(), 128);
+        core.set_cellular(false);
+        assert_eq!(core.active_bitrate(), 320);
         assert_eq!(core.libraries().len(), 1);
         assert_eq!(core.sources()[0].kind, SourceKind::Subsonic);
 
@@ -1216,7 +1605,7 @@ mod tests {
         runtime().block_on(core.listen_add(l.clone())).unwrap();
         assert_eq!(core.listens_status().pending, 0, "option coupée : rien n'est gardé");
         // Option active mais adresse injoignable (port fermé) : l'écoute reste en file.
-        runtime().block_on(core.listens_configure(true, "http://127.0.0.1:9".into(), Some("cle".into()))).unwrap();
+        runtime().block_on(core.listens_configure("gregoarr".into(), true, true, true, "http://127.0.0.1:9".into(), Some("cle".into()))).unwrap();
         runtime().block_on(core.listen_add(l)).unwrap();
         let st = core.listens_status();
         assert!(st.enabled && st.has_key);

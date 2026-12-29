@@ -5,6 +5,7 @@
 //! Chaque serveur est interrogé avec SON jeton d'accès (`accessToken` de plex.tv) : le jeton du
 //! compte plex.tv ne part jamais vers un serveur, et le jeton d'un serveur ne part que vers lui.
 
+use larsen_index::matching::{pick, Query};
 use crate::model::*;
 use crate::util::{arr, enc, f, fopt, n, norm, opt, pos, s, truthy, u32_of};
 use futures::future::join_all;
@@ -17,6 +18,11 @@ use std::time::Duration;
 pub const PRODUCT: &str = "Larsen";
 pub const LIBRARY_ID: &str = "com.plexapp.plugins.library";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
+/// Second essai, plus patient, des adresses locales avant de se rabattre sur un relais Plex
+/// (un Wi-Fi qui vient de se réveiller peut rater le premier essai).
+const LOCAL_RETRY_TIMEOUT: Duration = Duration::from_secs(8);
+/// Adresse publique ou relais : on retente une meilleure adresse au plus à ce rythme.
+pub const UPGRADE_EVERY: Duration = Duration::from_secs(120);
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Serveur Plex mémorisé (config.json). Le jeton est dans le trousseau, pas ici.
@@ -123,7 +129,7 @@ pub async fn check_pin(http: &Client, cid: &str, id: u64) -> Result<Option<Strin
     let url = format!("https://plex.tv/api/v2/pins/{id}");
     let r = req(http, Method::GET, &url, cid, None).timeout(TIMEOUT).send().await.map_err(|e| e.to_string())?;
     if r.status().as_u16() == 404 {
-        return Err("Code expiré : recommence la connexion.".into());
+        return Err("Code expiré : recommencez la connexion.".into());
     }
     if !r.status().is_success() {
         return Err(format!("plex.tv a répondu {}", r.status()));
@@ -181,7 +187,7 @@ pub async fn resources(http: &Client, cid: &str, account_token: &str) -> Result<
     .await
     .map_err(|e| format!("Impossible de joindre plex.tv : {e}"))?;
     if r.status().as_u16() == 401 {
-        return Err("Session Plex expirée, reconnecte-toi.".into());
+        return Err("Session Plex expirée, reconnectez-vous.".into());
     }
     if !r.status().is_success() {
         return Err(format!("plex.tv a répondu {}", r.status()));
@@ -190,8 +196,12 @@ pub async fn resources(http: &Client, cid: &str, account_token: &str) -> Result<
     parse_resources(&b)
 }
 
-async fn probe(http: &Client, cid: &str, uri: &str, token: &str) -> bool {
-    match req(http, Method::GET, &format!("{uri}/identity"), cid, Some(token)).timeout(PROBE_TIMEOUT).send().await {
+pub async fn probe(http: &Client, cid: &str, uri: &str, token: &str) -> bool {
+    probe_within(http, cid, uri, token, PROBE_TIMEOUT).await
+}
+
+async fn probe_within(http: &Client, cid: &str, uri: &str, token: &str, timeout: Duration) -> bool {
+    match req(http, Method::GET, &format!("{uri}/identity"), cid, Some(token)).timeout(timeout).send().await {
         Ok(r) => r.status().is_success(),
         Err(_) => false,
     }
@@ -202,17 +212,42 @@ pub fn sort_connections(conns: &mut [ResConn]) {
     conns.sort_by_key(|c| (c.relay, !c.local, !c.uri.starts_with("https")));
 }
 
+/// Meilleure connexion qui a répondu (`ok` suit l'ordre de `conns`, déjà triées).
+pub fn best(ok: &[bool]) -> Option<usize> {
+    ok.iter().position(|&b| b)
+}
+
+/// Adresses locales à réessayer plus longtemps : seulement si rien n'a répondu ou si la
+/// meilleure réponse vient d'un relais (lent, et qui ne sert pas les conversions HLS).
+pub fn local_retries(conns: &[ResConn], winner: Option<usize>) -> Vec<usize> {
+    if winner.is_some_and(|w| !conns[w].relay) {
+        return Vec::new();
+    }
+    conns.iter().enumerate().filter(|(i, c)| c.local && !c.relay && Some(*i) != winner).map(|(i, _)| i).collect()
+}
+
+/// Adresse enregistrée à remplacer si possible : publique (« remote ») ou relais, et dernier
+/// essai de remplacement absent ou plus vieux que `UPGRADE_EVERY`.
+pub fn upgrade_due(kind: &str, since_last_try: Option<Duration>) -> bool {
+    matches!(kind, "remote" | "relay") && since_last_try.map_or(true, |d| d >= UPGRADE_EVERY)
+}
+
 /// Teste toutes les connexions d'un serveur en parallèle et garde la meilleure qui répond.
 /// Jamais le jeton du compte : sans jeton propre au serveur, on n'y va pas.
 pub async fn connect(http: &Client, cid: &str, res: &Resource) -> Option<(Server, String)> {
     let token = res.access_token.clone().filter(|t| !t.is_empty())?;
     let mut conns = res.connections.clone();
     sort_connections(&mut conns);
-    let checks = conns.iter().map(|c| {
-        let token = token.as_str();
-        async move { probe(http, cid, &c.uri, token).await.then(|| c.clone()) }
-    });
-    let c = join_all(checks).await.into_iter().flatten().next()?;
+    let ok = join_all(conns.iter().map(|c| probe(http, cid, &c.uri, &token))).await;
+    let mut winner = best(&ok);
+    let retry = local_retries(&conns, winner);
+    if !retry.is_empty() {
+        let again = join_all(retry.iter().map(|&i| probe_within(http, cid, &conns[i].uri, &token, LOCAL_RETRY_TIMEOUT))).await;
+        if let Some(k) = best(&again) {
+            winner = Some(retry[k]);
+        }
+    }
+    let c = conns[winner?].clone();
     let kind = if c.relay { "relay" } else if c.local { "local" } else { "remote" };
     Some((
         Server { machine_id: res.client_identifier.clone(), name: res.name.clone(), uri: c.uri, owned: res.owned, kind: kind.into() },
@@ -228,10 +263,10 @@ pub async fn send(http: &Client, cid: &str, c: &Conn, method: Method, path: &str
         .timeout(TIMEOUT)
         .send()
         .await
-        .map_err(|e| Fail { net: true, msg: format!("Serveur Plex injoignable : {e}") })?;
+        .map_err(|e| Fail { net: true, msg: format!("Serveur Plex injoignable : {}", e.without_url()) })?;
     let st = r.status();
     if st.as_u16() == 401 {
-        return Err(Fail { net: false, msg: "Accès refusé par le serveur Plex (reconnecte-toi).".into() });
+        return Err(Fail { net: false, msg: "Accès refusé par le serveur Plex (reconnectez-vous).".into() });
     }
     if !st.is_success() {
         return Err(Fail { net: false, msg: format!("Plex a répondu {st}") });
@@ -250,7 +285,7 @@ pub async fn get_text(http: &Client, cid: &str, c: &Conn, path: &str) -> Result<
         .timeout(TIMEOUT)
         .send()
         .await
-        .map_err(|e| Fail { net: true, msg: format!("Serveur Plex injoignable : {e}") })?;
+        .map_err(|e| Fail { net: true, msg: format!("Serveur Plex injoignable : {}", e.without_url()) })?;
     if !r.status().is_success() {
         return Err(Fail { net: false, msg: format!("Plex a répondu {}", r.status()) });
     }
@@ -264,6 +299,22 @@ pub fn parse_sections(v: &Value) -> Vec<(String, String)> {
         .filter(|d| d["type"].as_str() == Some("artist"))
         .map(|d| (s(d, "key"), s(d, "title")))
         .filter(|(k, _)| !k.is_empty())
+        .collect()
+}
+
+/// Sections de films (« movie ») et de séries (« show ») : (clé, titre, nature).
+pub fn parse_video_sections(v: &Value) -> Vec<(String, String, VideoKind)> {
+    arr(&v["MediaContainer"], "Directory")
+        .iter()
+        .filter_map(|d| {
+            let kind = match d["type"].as_str() {
+                Some("movie") => VideoKind::Movie,
+                Some("show") => VideoKind::Show,
+                _ => return None,
+            };
+            Some((s(d, "key"), s(d, "title"), kind))
+        })
+        .filter(|(k, _, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric()))
         .collect()
 }
 
@@ -392,6 +443,8 @@ pub fn album(v: &Value, src: &str) -> Album {
         rating,
         liked: rating >= 10,
         kind: album_kind(v),
+        guid: opt(v, "guid").filter(|g| g.starts_with("plex://")),
+        mbid: mbid_of(v),
         id,
     }
 }
@@ -405,6 +458,8 @@ pub fn artist(v: &Value, src: &str) -> Artist {
         artwork: art(src, opt(v, "thumb")),
         album_count: u32_of(v, "childCount"),
         liked: rating_of(v) >= 10,
+        guid: opt(v, "guid").filter(|g| g.starts_with("plex://")),
+        mbid: mbid_of(v),
         id,
     }
 }
@@ -445,20 +500,17 @@ pub fn playlists_of(v: &Value, src: &str) -> Vec<Playlist> {
         .collect()
 }
 
-/// Résultats de /hubs/search, regroupés par type.
-pub fn search_results(v: &Value, src: &str) -> SearchResults {
-    let mut out = SearchResults::default();
-    for hub in arr(&v["MediaContainer"], "Hub") {
-        for m in arr(hub, "Metadata") {
-            match m["type"].as_str() {
-                Some("artist") => out.artists.push(artist(m, src)),
-                Some("album") => out.albums.push(album(m, src)),
-                Some("track") => out.tracks.push(track(m, src)),
-                _ => {}
-            }
-        }
+/// Résultats de /hubs/search, regroupés par type. Plex y met des mots voisins (« Pen » pour
+/// « Ben ») : `q` ne garde que ce qui répond à la recherche.
+pub fn search_results(v: &Value, src: &str, q: Option<&Query>) -> SearchResults {
+    let of = |kind: &str| -> Vec<&Value> {
+        arr(&v["MediaContainer"], "Hub").iter().flat_map(|h| arr(h, "Metadata")).filter(|m| m["type"].as_str() == Some(kind)).collect()
+    };
+    SearchResults {
+        artists: pick(q, &of("artist"), &["title", "titleSort"], |m| artist(m, src)),
+        albums: pick(q, &of("album"), &["title", "parentTitle", "titleSort"], |m| album(m, src)),
+        tracks: pick(q, &of("track"), &["title", "originalTitle", "grandparentTitle", "parentTitle", "titleSort"], |m| track(m, src)),
     }
-    out
 }
 
 /// Albums d'un artiste : ceux d'un autre artiste principal sont des « apparitions ».
@@ -485,6 +537,11 @@ pub fn tags_of(v: &Value) -> Vec<Tag> {
 pub fn total_size(v: &Value) -> u64 {
     let mc = &v["MediaContainer"];
     n(mc, "totalSize").max(n(mc, "size")).max(0) as u64
+}
+
+/// Albums de /library/metadata/{id}/related.
+pub fn related_albums(v: &Value, src: &str) -> Vec<Album> {
+    arr(&v["MediaContainer"], "Hub").iter().flat_map(|h| arr(h, "Metadata")).filter(|m| m["type"].as_str() == Some("album")).map(|m| album(m, src)).collect()
 }
 
 /// Artistes de /library/metadata/{id}/related (hubs non soniques, ceux-là viennent de /nearest).
@@ -536,7 +593,7 @@ pub async fn identify(http: &Client, cid: &str, uri: &str, token: &str) -> Resul
         .timeout(PROBE_TIMEOUT * 2)
         .send()
         .await
-        .map_err(|e| format!("Serveur Plex injoignable : {e}"))?;
+        .map_err(|e| format!("Serveur Plex injoignable : {}", e.without_url()))?;
     if r.status().as_u16() == 401 {
         return Err("Jeton refusé par le serveur Plex.".into());
     }
@@ -560,7 +617,7 @@ pub fn parse_identity(v: &Value, uri: &str) -> Result<Server, String> {
 pub fn normalize_url(u: &str) -> Result<String, String> {
     let mut x = u.trim().trim_end_matches('/').to_string();
     if x.is_empty() {
-        return Err("Indique l'adresse du serveur Plex.".into());
+        return Err("Indiquez l'adresse du serveur Plex.".into());
     }
     if !x.contains("://") {
         x = format!("http://{x}");
@@ -639,11 +696,56 @@ pub fn native_codec(codec: &str) -> bool {
     matches!(codec.to_ascii_lowercase().as_str(), "" | "mp3" | "aac" | "alac" | "flac" | "wav" | "pcm" | "aiff" | "aif" | "m4a" | "mp4")
 }
 
+/// Codecs que le préchargement prend tels quels même si AVPlayer ne les lit pas : l'Opus, recopié
+/// sans perte dans un fichier CAF sur l'appareil (opus.rs).
+pub fn remux_codec(codec: &str) -> bool {
+    codec.eq_ignore_ascii_case("opus")
+}
+
+/// Cible de transcodage pour le préchargement : un fichier MP3 entier, en HTTP simple.
+pub const FILE_PROFILE_EXTRA: &str =
+    "add-transcode-target(type=musicProfile&context=streaming&protocol=http&container=mp3&audioCodec=mp3)";
+
 /// Flux Plex. Lecture directe : le fichier. Transcodage : HLS (start.m3u8), le format que lit le
 /// mieux AVPlayer. Le jeton est dans l'URL ET dans les en-têtes : AVFoundation ne transmet pas
 /// toujours les en-têtes personnalisés aux segments HLS.
 pub fn stream(c: &Conn, cid: &str, t: &Track, max_bitrate: u32, session: &str) -> Result<StreamInfo, String> {
-    let direct = t.part_key.as_deref().filter(|_| max_bitrate == 0 && native_codec(&t.codec));
+    media(c, cid, t, max_bitrate, session, false)
+}
+
+/// Fichier à précharger : le fichier d'origine s'il est lisible tel quel ou s'il est en Opus
+/// (recopié ensuite dans un CAF, sans perte), sinon un MP3 entier converti par le serveur (le HLS, découpé en segments, ne s'enregistre pas en un fichier).
+pub fn download(c: &Conn, cid: &str, t: &Track, max_bitrate: u32, session: &str) -> Result<StreamInfo, String> {
+    media(c, cid, t, max_bitrate, session, true)
+}
+
+/// Chemin de la décision de conversion qui doit précéder un MP3 entier (`download`) : sans elle,
+/// Arrêt d'une conversion abandonnée : sans lui, Plex la garde ouverte, et une nouvelle
+/// conversion du même titre pour le même client échoue (« ressource indisponible »).
+pub fn stop_path(session: &str) -> Option<String> {
+    let ok = !session.is_empty() && session.len() <= 64 && session.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    ok.then(|| format!("/music/:/transcode/universal/stop?session={session}"))
+}
+
+/// Plex refuse le start.mp3 (« session lacking decision for transcode ») sauf au tout premier appel.
+pub fn decision_path(start_url: &str) -> Option<String> {
+    let u = reqwest::Url::parse(start_url).ok()?;
+    u.path().ends_with("/start.mp3").then(|| format!("/music/:/transcode/universal/decision?{}", u.query().unwrap_or_default()))
+}
+
+/// Fichier d'origine servi tel quel (sans conversion) ? `file` : préchargement (l'Opus est
+/// alors recopié sur l'iPhone), sinon flux.
+fn direct_part(t: &Track, max_bitrate: u32, file: bool) -> Option<&str> {
+    t.part_key.as_deref().filter(|_| max_bitrate == 0 && (native_codec(&t.codec) || (file && remux_codec(&t.codec))))
+}
+
+/// Le préchargement de ce titre demanderait-il une conversion au serveur ?
+pub fn download_converts(t: &Track, max_bitrate: u32) -> bool {
+    direct_part(t, max_bitrate, true).is_none()
+}
+
+fn media(c: &Conn, cid: &str, t: &Track, max_bitrate: u32, session: &str, file: bool) -> Result<StreamInfo, String> {
+    let direct = direct_part(t, max_bitrate, file);
     let mut url = match direct {
         Some(key) => reqwest::Url::parse(&format!("{}{}", c.uri, key)).map_err(|e| e.to_string())?,
         None => {
@@ -651,19 +753,20 @@ pub fn stream(c: &Conn, cid: &str, t: &Track, max_bitrate: u32, session: &str) -
                 return Err("Titre Plex invalide.".into());
             }
             let br = if max_bitrate == 0 { 320 } else { max_bitrate.clamp(64, 320) };
-            let mut u = reqwest::Url::parse(&format!("{}/music/:/transcode/universal/start.m3u8", c.uri)).map_err(|e| e.to_string())?;
+            let (ext, protocol, extra) = if file { ("mp3", "http", FILE_PROFILE_EXTRA) } else { ("m3u8", "hls", HLS_PROFILE_EXTRA) };
+            let mut u = reqwest::Url::parse(&format!("{}/music/:/transcode/universal/start.{ext}", c.uri)).map_err(|e| e.to_string())?;
             u.query_pairs_mut()
                 .append_pair("path", &format!("/library/metadata/{}", t.id))
                 .append_pair("mediaIndex", "0")
                 .append_pair("partIndex", "0")
-                .append_pair("protocol", "hls")
+                .append_pair("protocol", protocol)
                 .append_pair("directPlay", "0")
                 .append_pair("directStream", "0")
                 .append_pair("musicBitrate", &br.to_string())
                 .append_pair("hasMDE", "1")
                 // Sans profil client connu (« Larsen » n'en a pas chez Plex), le serveur refuse toute
                 // conversion (start.m3u8 → HTTP 400) : on déclare la cible HLS / MPEG-TS / AAC.
-                .append_pair("X-Plex-Client-Profile-Extra", HLS_PROFILE_EXTRA)
+                .append_pair("X-Plex-Client-Profile-Extra", extra)
                 .append_pair("session", session)
                 .append_pair("X-Plex-Session-Identifier", session);
             u
@@ -683,11 +786,16 @@ pub fn stream(c: &Conn, cid: &str, t: &Track, max_bitrate: u32, session: &str) -
     .iter()
     .map(|(k, v)| (k.to_string(), v.to_string()))
     .collect();
-    Ok(StreamInfo { url: url.to_string(), headers, transcoded: direct.is_none() })
+    Ok(StreamInfo { url: url.to_string(), headers, transcoded: direct.is_none(), session: direct.is_none().then(|| session.to_string()), h264_instead: false })
 }
 
 /// /:/timeline : « en cours de lecture » dans Plex.
 pub fn timeline_path(t: &Track, state: PlaybackState, position_ms: u64) -> String {
+    timeline_for(&t.id, t.duration_ms, state, position_ms)
+}
+
+/// /:/timeline d'un élément quelconque (titre, film, épisode).
+pub fn timeline_for(id: &str, duration_ms: u64, state: PlaybackState, position_ms: u64) -> String {
     let st = match state {
         PlaybackState::Playing => "playing",
         PlaybackState::Paused => "paused",
@@ -695,10 +803,20 @@ pub fn timeline_path(t: &Track, state: PlaybackState, position_ms: u64) -> Strin
     };
     format!(
         "/:/timeline?ratingKey={id}&key={key}&state={st}&time={position_ms}&duration={d}&identifier={LIBRARY_ID}",
-        id = enc(&t.id),
-        key = enc(&format!("/library/metadata/{}", t.id)),
-        d = t.duration_ms
+        id = enc(id),
+        key = enc(&format!("/library/metadata/{id}")),
+        d = duration_ms
     )
+}
+
+/// /:/progress : position de reprise d'un élément, sans le lire (autres copies d'une œuvre).
+pub fn progress_path(id: &str, position_ms: u64) -> String {
+    format!("/:/progress?key={}&identifier={LIBRARY_ID}&time={position_ms}&state=stopped", enc(id))
+}
+
+/// /:/unscrobble : « pas vu ».
+pub fn unscrobble_path(id: &str) -> String {
+    format!("/:/unscrobble?identifier={LIBRARY_ID}&key={}", enc(id))
 }
 
 pub fn scrobble_path(id: &str) -> String {
@@ -711,9 +829,374 @@ pub fn rate_path(id: &str, halves: u8) -> String {
     format!("/:/rate?key={}&identifier={LIBRARY_ID}&rating={r}", enc(id))
 }
 
+/* ───────────────────────── Vidéo ───────────────────────── */
+
+/// Ce qu'on demande au serveur pour AVPlayer, en HLS ; l'image est copiée quand c'est possible, le
+/// son en AAC, AC-3 ou E-AC-3.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VideoTarget {
+    /// Source H.264 : MPEG-TS.
+    Ts,
+    /// Source HEVC : Apple ne lit le HEVC en HLS qu'en MP4 fragmenté.
+    Fmp4,
+    /// Repli lisible partout : H.264 en MPEG-TS, quitte à réencoder.
+    H264,
+}
+
+impl VideoTarget {
+    fn profile(self) -> String {
+        let (container, video) = match self {
+            VideoTarget::Ts | VideoTarget::H264 => ("mpegts", "h264"),
+            VideoTarget::Fmp4 => ("mp4", "hevc,h264"),
+        };
+        format!("add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container={container}&videoCodec={video}&audioCodec=aac,ac3,eac3&replace=true)")
+    }
+}
+
+/// Arrêt d'une conversion vidéo.
+pub fn video_stop_path(session: &str) -> Option<String> {
+    let ok = !session.is_empty() && session.len() <= 64 && session.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    ok.then(|| format!("/video/:/transcode/universal/stop?session={session}"))
+}
+
+/// Audio et sous-titres d'un fichier (PUT) ; `subtitle` 0 : sans sous-titres.
+pub fn part_select_path(part_id: i64, audio: Option<i64>, subtitle: Option<i64>) -> String {
+    let mut p = format!("/library/parts/{part_id}?allParts=1");
+    if let Some(a) = audio {
+        p.push_str(&format!("&audioStreamID={a}"));
+    }
+    if let Some(s) = subtitle {
+        p.push_str(&format!("&subtitleStreamID={s}"));
+    }
+    p
+}
+
+/// Flux HLS d'un film ou d'un épisode (fichier `media_index`), à partir de `offset_ms`.
+pub fn video_stream(c: &Conn, cid: &str, id: &str, media_index: u32, offset_ms: u64, cap: Option<(u32, &str)>, session: &str, target: VideoTarget) -> Result<StreamInfo, String> {
+    if id.is_empty() || !id.chars().all(|x| x.is_ascii_digit()) {
+        return Err("Vidéo Plex invalide.".into());
+    }
+    let mut u = reqwest::Url::parse(&format!("{}/video/:/transcode/universal/start.m3u8", c.uri)).map_err(|e| e.to_string())?;
+    u.query_pairs_mut()
+        .append_pair("path", &format!("/library/metadata/{id}"))
+        .append_pair("mediaIndex", &media_index.to_string())
+        .append_pair("partIndex", "0")
+        .append_pair("protocol", "hls")
+        .append_pair("fastSeek", "1")
+        .append_pair("directPlay", "0")
+        .append_pair("directStream", "1")
+        .append_pair("directStreamAudio", "1")
+        .append_pair("videoQuality", "100")
+        .append_pair("subtitles", "burn")
+        .append_pair("offset", &(offset_ms / 1000).to_string())
+        .append_pair("X-Plex-Client-Profile-Extra", &target.profile());
+    // Plafond choisi : Plex ne réencode que si le fichier le dépasse. Sans plafond : l'original.
+    if let Some((kbps, size)) = cap {
+        u.query_pairs_mut().append_pair("maxVideoBitrate", &kbps.to_string()).append_pair("videoResolution", size);
+    }
+    u.query_pairs_mut()
+        .append_pair("session", session)
+        .append_pair("X-Plex-Session-Identifier", session)
+        .append_pair("X-Plex-Client-Identifier", cid)
+        .append_pair("X-Plex-Product", PRODUCT)
+        .append_pair("X-Plex-Platform", "iOS")
+        .append_pair("X-Plex-Token", &c.token);
+    let headers: HashMap<String, String> = [("X-Plex-Token", c.token.as_str()), ("X-Plex-Client-Identifier", cid), ("X-Plex-Product", PRODUCT), ("X-Plex-Platform", "iOS")]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    Ok(StreamInfo { url: u.to_string(), headers, transcoded: true, session: Some(session.to_string()), h264_instead: false })
+}
+
+/// Fichier qu'AVPlayer lit sans conversion : MP4 ou MOV, H.264 ou HEVC (étiqueté « hvc1 » : il
+/// refuse « hev1 »), et chaque piste audio dans un codec d'Apple.
+fn native_video(media: &Value, part: &Value, streams: &[Value]) -> bool {
+    let container = Some(s(part, "container")).filter(|c| !c.is_empty()).unwrap_or_else(|| s(media, "container"));
+    matches!(container.as_str(), "mp4" | "mov" | "m4v")
+        && matches!(s(media, "videoCodec").as_str(), "h264" | "hevc")
+        && streams.iter().all(|st| match n(st, "streamType") {
+            1 => s(st, "codecID") != "hev1",
+            2 => matches!(s(st, "codec").as_str(), "aac" | "ac3" | "eac3" | "mp3" | "alac"),
+            _ => true,
+        })
+}
+
+/// Cible de conversion pour un téléchargement : un seul fichier MP4, image copiée quand c'est possible.
+const DOWNLOAD_PROFILE_EXTRA: &str = "add-transcode-target(type=videoProfile&context=streaming&protocol=http&container=mp4&videoCodec=h264,hevc&audioCodec=aac,ac3,eac3&replace=true)";
+
+/// File de téléchargement du serveur (PMS 1.41.9 et plus ; https://developer.plex.tv/pms/) : il
+/// convertit de son côté, sans que l'app soit ouverte, puis sert le résultat comme un fichier.
+pub fn queue_add_path(queue: i64, id: &str, media_index: u32, burn: bool, cap: Option<(u32, &str)>) -> String {
+    let mut p = format!(
+        "/downloadQueue/{queue}/add?keys={}&mediaIndex={media_index}&partIndex=0&protocol=http&directPlay=0&directStream=1&directStreamAudio=1&subtitles={}",
+        enc(&format!("/library/metadata/{id}")),
+        if burn { "burn" } else { "none" }
+    );
+    if let Some((kbps, size)) = cap {
+        p.push_str(&format!("&videoBitrate={kbps}&videoResolution={size}"));
+    }
+    p + "&X-Plex-Client-Profile-Extra=" + &enc(DOWNLOAD_PROFILE_EXTRA)
+}
+
+/// Fichier converti d'un élément de la file ; 503 et `Retry-After` tant qu'il n'est pas prêt.
+pub fn queue_media(c: &Conn, cid: &str, queue: i64, item: i64) -> StreamInfo {
+    let headers = [("X-Plex-Token", c.token.as_str()), ("X-Plex-Client-Identifier", cid), ("X-Plex-Product", PRODUCT)];
+    StreamInfo {
+        url: format!("{}/downloadQueue/{queue}/item/{item}/media", c.uri),
+        headers: headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        transcoded: true,
+        session: None,
+        h264_instead: false,
+    }
+}
+
+/// Fichier d'origine d'une vidéo, à télécharger ; le jeton n'est que dans les en-têtes.
+pub fn original_file(c: &Conn, cid: &str, part_key: &str) -> Result<StreamInfo, String> {
+    if !part_key.starts_with("/library/parts/") {
+        return Err("Fichier Plex invalide.".into());
+    }
+    let url = reqwest::Url::parse(&format!("{}{part_key}", c.uri)).map_err(|e| e.to_string())?;
+    let headers = [("X-Plex-Token", c.token.as_str()), ("X-Plex-Client-Identifier", cid), ("X-Plex-Product", PRODUCT)];
+    Ok(StreamInfo { url: url.to_string(), headers: headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), transcoded: false, session: None, h264_instead: false })
+}
+
+/// Versions d'une copie (GET /library/metadata/{id}) : un fichier par Media, avec ses pistes.
+pub fn parse_versions(v: &Value, copy: &VideoItem, server_name: &str) -> Vec<VideoVersion> {
+    let Some(m) = items(v).first() else { return Vec::new() };
+    arr(m, "Media")
+        .iter()
+        .enumerate()
+        .filter_map(|(i, media)| {
+            let part = arr(media, "Part").first()?;
+            let streams = arr(part, "Stream");
+            let opt_of = |st: &Value| VideoTrackOption {
+                id: n(st, "id"),
+                label: opt(st, "extendedDisplayTitle").or_else(|| opt(st, "displayTitle")).unwrap_or_else(|| s(st, "language")),
+                language: s(st, "languageCode"),
+                selected: truthy(st, "selected"),
+                forced: truthy(st, "forced"),
+            };
+            let of = |ty: i64| streams.iter().filter(|st| n(st, "streamType") == ty).map(opt_of).collect::<Vec<_>>();
+            let res = s(media, "videoResolution");
+            let res = match res.as_str() {
+                "4k" => "4K".to_string(),
+                "" => String::new(),
+                r if r.chars().all(|c| c.is_ascii_digit()) => format!("{r}p"),
+                r => r.to_uppercase(),
+            };
+            let channels = match n(media, "audioChannels") {
+                0 => String::new(),
+                1 => "mono".into(),
+                2 => "stéréo".into(),
+                6 => "5.1".into(),
+                8 => "7.1".into(),
+                c => format!("{c} canaux"),
+            };
+            let label = [res, s(media, "videoCodec").to_uppercase(), channels].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+            Some(VideoVersion {
+                copy: copy.clone(),
+                server_name: server_name.to_string(),
+                media_index: i as u32,
+                part_id: n(part, "id"),
+                label,
+                width: u32_of(media, "width"),
+                height: u32_of(media, "height"),
+                audio: of(2),
+                subtitles: of(3),
+                markers: markers(m),
+                native: native_video(media, part, streams),
+                part_key: s(part, "key"),
+                size: n(part, "size").max(0) as u64,
+                bitrate: u32_of(media, "bitrate"),
+                hevc: s(media, "videoCodec") == "hevc",
+            })
+        })
+        .collect()
+}
+
+/// Identifiant externe parmi les Guid (includeGuids=1) : « tmdb://603 », « imdb://tt0133093 »…
+fn external_id(v: &Value, scheme: &str) -> Option<String> {
+    let prefix = format!("{scheme}://");
+    arr(v, "Guid").iter().find_map(|g| s(g, "id").strip_prefix(&prefix).map(str::to_string)).filter(|x| !x.is_empty())
+}
+
+/// Épisode réduit à ce que garde l'index de la recherche.
+pub fn light_episode(v: &Value, src: &str, lib: &str) -> larsen_index::Episode {
+    larsen_index::Episode {
+        lib: lib.into(),
+        rk: s(v, "ratingKey"),
+        machine_id: src.into(),
+        title: s(v, "title"),
+        show: s(v, "grandparentTitle"),
+        show_rk: s(v, "grandparentRatingKey"),
+        season: n(v, "parentIndex"),
+        idx: n(v, "index"),
+        year: n(v, "year"),
+        duration: n(v, "duration"),
+        thumb: opt(v, "grandparentThumb").or_else(|| opt(v, "thumb")).unwrap_or_default(),
+        tmdb: external_id(v, "tmdb"),
+        imdb: external_id(v, "imdb"),
+        tvdb: external_id(v, "tvdb"),
+    }
+}
+
+/// L'inverse : de quoi ouvrir la fiche, qui relit le reste (vu, position, résumé) sur le serveur.
+pub fn episode_item(e: &larsen_index::Episode, owned: bool) -> VideoItem {
+    VideoItem {
+        uid: uid(&e.machine_id, &e.rk),
+        source_id: e.machine_id.clone(),
+        id: e.rk.clone(),
+        kind: VideoKind::Episode,
+        title: e.title.clone(),
+        year: e.year.max(0) as u32,
+        poster: art(&e.machine_id, (!e.thumb.is_empty()).then(|| e.thumb.clone())),
+        duration_ms: e.duration.max(0) as u64,
+        tmdb: e.tmdb.clone(),
+        imdb: e.imdb.clone(),
+        tvdb: e.tvdb.clone(),
+        show_id: (!e.show_rk.is_empty()).then(|| e.show_rk.clone()),
+        show_title: e.show.clone(),
+        season: e.season.max(0) as u32,
+        episode: e.idx.max(0) as u32,
+        owned,
+        ..Default::default()
+    }
+}
+
+/// Film, série, saison ou épisode Plex (une copie). `owned` : serveur à soi.
+pub fn video_item(v: &Value, src: &str, owned: bool) -> Option<VideoItem> {
+    let kind = match v["type"].as_str()? {
+        "movie" => VideoKind::Movie,
+        "show" => VideoKind::Show,
+        "season" => VideoKind::Season,
+        "episode" => VideoKind::Episode,
+        _ => return None,
+    };
+    let id = s(v, "ratingKey");
+    if id.is_empty() {
+        return None;
+    }
+    let (show_id, show_title, season, episode) = match kind {
+        VideoKind::Episode => (opt(v, "grandparentRatingKey"), s(v, "grandparentTitle"), u32_of(v, "parentIndex"), u32_of(v, "index")),
+        VideoKind::Season => (opt(v, "parentRatingKey"), s(v, "parentTitle"), u32_of(v, "index"), 0),
+        _ => (None, String::new(), 0, 0),
+    };
+    let view_count = u32_of(v, "viewCount");
+    let leaf_count = u32_of(v, "leafCount");
+    let viewed_leaf_count = u32_of(v, "viewedLeafCount");
+    let watched = match kind {
+        VideoKind::Show | VideoKind::Season => leaf_count > 0 && viewed_leaf_count >= leaf_count,
+        _ => view_count > 0,
+    };
+    let poster = match kind {
+        VideoKind::Episode => opt(v, "grandparentThumb").or_else(|| opt(v, "thumb")),
+        _ => opt(v, "thumb"),
+    };
+    Some(VideoItem {
+        uid: uid(src, &id),
+        source_id: src.to_string(),
+        kind,
+        title: s(v, "title"),
+        original_title: opt(v, "originalTitle").filter(|o| *o != s(v, "title")).unwrap_or_default(),
+        year: u32_of(v, "year"),
+        summary: s(v, "summary"),
+        poster: art(src, poster),
+        backdrop: art(src, opt(v, "art").or_else(|| opt(v, "grandparentArt"))),
+        duration_ms: n(v, "duration").max(0) as u64,
+        view_offset_ms: n(v, "viewOffset").max(0) as u64,
+        watched,
+        last_viewed_at: n(v, "lastViewedAt"),
+        added_at: n(v, "addedAt"),
+        tmdb: external_id(v, "tmdb"),
+        imdb: external_id(v, "imdb"),
+        tvdb: external_id(v, "tvdb"),
+        show_id,
+        show_title,
+        season,
+        episode,
+        leaf_count,
+        viewed_leaf_count,
+        genres: tag_names(v, "Genre"),
+        owned,
+        id,
+    })
+}
+
+/// Noms d'une liste d'étiquettes (Genre, Mood…), sans doublon.
+pub fn tag_names(v: &Value, key: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for t in arr(v, key).iter().filter_map(|g| opt(g, "tag")) {
+        if !out.contains(&t) {
+            out.push(t);
+        }
+    }
+    out
+}
+
+/// Intro et générique (includeMarkers=1).
+fn markers(v: &Value) -> Vec<VideoMarker> {
+    arr(v, "Marker")
+        .iter()
+        .filter_map(|m| {
+            let kind = match m["type"].as_str()? {
+                "intro" => MarkerKind::Intro,
+                "credits" => MarkerKind::Credits,
+                _ => return None,
+            };
+            let (a, b) = (n(m, "startTimeOffset").max(0) as u64, n(m, "endTimeOffset").max(0) as u64);
+            (b > a).then_some(VideoMarker { kind, start_ms: a, end_ms: b })
+        })
+        .collect()
+}
+
+fn people(v: &Value, key: &str, src: &str) -> Vec<VideoPerson> {
+    arr(v, key).iter().filter_map(|p| Some(VideoPerson { name: opt(p, "tag")?, role: s(p, "role"), photo: art(src, opt(p, "thumb")) })).collect()
+}
+
+/// Notes affichables : Plex dit d'où vient chacune dans le nom de son image.
+fn ratings(v: &Value) -> Vec<VideoRating> {
+    let one = |value: &str, image: &str, fallback: &str| {
+        let x = crate::util::f(v, value);
+        if x <= 0.0 {
+            return None;
+        }
+        let img = s(v, image);
+        let (source, percent) = match img.split("://").next().unwrap_or("") {
+            "rottentomatoes" => (format!("Rotten Tomatoes, {}", fallback.to_lowercase()), true),
+            "imdb" => ("IMDb".into(), false),
+            "themoviedb" => ("TMDB".into(), false),
+            _ => (fallback.to_string(), false),
+        };
+        let value = if percent { format!("{} %", (x * 10.0).round()) } else { format!("{x:.1}").replace('.', ",") };
+        Some(VideoRating { source, value })
+    };
+    [one("rating", "ratingImage", "Critiques"), one("audienceRating", "audienceRatingImage", "Public")].into_iter().flatten().collect()
+}
+
+/// Fiche d'une copie ; l'œuvre relue et les titres associés sont ajoutés par video_info.rs.
+pub fn details_of(v: &Value, src: &str, entry: VideoEntry) -> VideoDetails {
+    VideoDetails {
+        entry,
+        tagline: s(v, "tagline"),
+        content_rating: s(v, "contentRating"),
+        studio: s(v, "studio"),
+        genres: tag_names(v, "Genre"),
+        directors: people(v, "Director", src),
+        cast: people(v, "Role", src),
+        ratings: ratings(v),
+        related: Vec::new(),
+    }
+}
+
+/// Liste d'éléments vidéo d'une réponse.
+pub fn video_items(v: &Value, src: &str, owned: bool) -> Vec<VideoItem> {
+    items(v).iter().filter_map(|m| video_item(m, src, owned)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     const SRC: &str = "plex:abc123";
 
@@ -736,6 +1219,35 @@ mod tests {
         sort_connections(&mut conns);
         assert!(conns[0].local && conns[0].uri.starts_with("https"));
         assert!(conns.last().unwrap().relay);
+    }
+
+    #[test]
+    fn connection_choice() {
+        let c = |local: bool, relay: bool| ResConn { uri: String::new(), local, relay };
+        // Triées : locale, publique, relais.
+        let conns = [c(true, false), c(false, false), c(false, true)];
+        assert_eq!(best(&[true, true, true]), Some(0));
+        assert_eq!(best(&[false, true, true]), Some(1));
+        assert_eq!(best(&[false, false, false]), None);
+        // Adresse publique qui répond : on la prend sans attendre plus l'adresse locale.
+        assert!(local_retries(&conns, Some(1)).is_empty());
+        assert!(local_retries(&conns, Some(0)).is_empty());
+        // Seul le relais répond, ou rien : l'adresse locale a droit à un second essai plus long.
+        assert_eq!(local_retries(&conns, Some(2)), vec![0]);
+        assert_eq!(local_retries(&conns, None), vec![0]);
+        // Pas d'adresse locale : rien à réessayer.
+        assert!(local_retries(&[c(false, false), c(false, true)], Some(1)).is_empty());
+    }
+
+    #[test]
+    fn upgrade_schedule() {
+        let s = Duration::from_secs;
+        assert!(!upgrade_due("local", None), "adresse locale : rien à améliorer");
+        assert!(!upgrade_due("manual", None), "adresse saisie à la main : gardée");
+        assert!(upgrade_due("remote", None));
+        assert!(upgrade_due("relay", None));
+        assert!(!upgrade_due("relay", Some(s(30))), "au plus toutes les 2 minutes");
+        assert!(upgrade_due("remote", Some(s(120))));
     }
 
     #[test]
@@ -789,11 +1301,29 @@ mod tests {
         assert!(pls[1].smart);
         assert_eq!(pls[0].duration_ms, 3_600_000);
 
-        let r = search_results(&fixture("plex_search.json"), SRC);
+        let r = search_results(&fixture("plex_search.json"), SRC, None);
         assert_eq!(r.artists.len(), 1);
         assert_eq!(r.albums.len(), 1);
         assert_eq!(r.tracks.len(), 1);
         assert_eq!(r.artists[0].name, "Daft Punk");
+        // Trouvés par leur artiste.
+        let r = search_results(&fixture("plex_search.json"), SRC, Some(&Query::new("daft punk")));
+        assert_eq!((r.artists.len(), r.albums.len(), r.tracks.len()), (1, 1, 1));
+    }
+
+    /// « Ben plg », artiste absent de la bibliothèque : Plex renvoie quand même des voisins.
+    #[test]
+    fn search_without_match() {
+        let t = |title: &str, artist: &str| json!({ "type": "track", "title": title, "grandparentTitle": artist });
+        let v = json!({ "MediaContainer": { "Hub": [{ "type": "track", "Metadata": [
+            t("beinG dry blows my hiGh.", "Phony Ppl"),
+            t("Épisode 28 : Les Globzoule…", "Pen of Chaos"),
+            t("Song That Might Play When…", "Toby Fox"),
+            t("Épisode 24 : Le Plan de Zan…", "Pen of Chaos"),
+        ] }] } });
+        let r = search_results(&v, SRC, Some(&Query::new("Ben plg")));
+        assert_eq!(r.tracks.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), Vec::<&str>::new());
+        assert_eq!(search_results(&v, SRC, None).tracks.len(), 4);
     }
 
     #[test]
@@ -845,6 +1375,13 @@ mod tests {
         assert_eq!(d.headers.get("X-Plex-Token").map(String::as_str), Some("T"));
         let h = stream(&c, "cid", &t, 192, "s1").unwrap();
         assert!(h.transcoded && h.url.contains("start.m3u8") && h.url.contains("musicBitrate=192"));
+        assert_eq!(d.session, None, "flux direct : rien à fermer");
+        assert!(!download_converts(&t, 0), "fichier d'origine");
+        assert!(download_converts(&t, 192), "débit plafonné : conversion");
+        assert_eq!(h.session.as_deref(), Some("s1"), "conversion : session à fermer");
+        assert_eq!(stop_path("s1").as_deref(), Some("/music/:/transcode/universal/stop?session=s1"));
+        assert_eq!(stop_path("a&b=c"), None);
+        assert_eq!(stop_path(""), None);
         t.codec = "vorbis".into();
         assert!(stream(&c, "cid", &t, 0, "s1").unwrap().transcoded, "Vorbis : transcodé pour AVPlayer");
         t.codec = "opus".into();
@@ -853,6 +1390,22 @@ mod tests {
         // Sans cette cible, un serveur Plex sans profil « Larsen » répond 400 au start.m3u8.
         let q: HashMap<String, String> = reqwest::Url::parse(&o.url).unwrap().query_pairs().into_owned().collect();
         assert_eq!(q.get("X-Plex-Client-Profile-Extra").map(String::as_str), Some(HLS_PROFILE_EXTRA));
+        // Préchargement de l'Opus : le fichier d'origine, recopié sans perte côté app.
+        let od = download(&c, "cid", &t, 0, "s2").unwrap();
+        assert!(!od.transcoded && od.url.contains("/library/parts/5001/"));
+        // Débit plafonné, ou codec illisible (Vorbis) : un MP3 entier en HTTP, pas du HLS.
+        assert!(download(&c, "cid", &t, 192, "s2").unwrap().transcoded);
+        t.codec = "vorbis".into();
+        let f = download(&c, "cid", &t, 0, "s2").unwrap();
+        let q: HashMap<String, String> = reqwest::Url::parse(&f.url).unwrap().query_pairs().into_owned().collect();
+        assert!(f.transcoded && f.url.contains("/start.mp3?"));
+        assert_eq!(q.get("protocol").map(String::as_str), Some("http"));
+        assert_eq!(q.get("X-Plex-Client-Profile-Extra").map(String::as_str), Some(FILE_PROFILE_EXTRA));
+        let dp = decision_path(&f.url).unwrap();
+        assert!(dp.starts_with("/music/:/transcode/universal/decision?") && dp.contains("session=s2"));
+        assert_eq!(decision_path(&o.url), None, "HLS : pas de décision à demander ici");
+        t.codec = "flac".into();
+        assert!(!download(&c, "cid", &t, 0, "s2").unwrap().transcoded, "FLAC : fichier d'origine");
         let p = timeline_path(&t, PlaybackState::Paused, 1500);
         assert!(p.contains("state=paused") && p.contains("time=1500") && p.contains("key=%2Flibrary%2Fmetadata%2F5000"));
     }

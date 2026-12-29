@@ -8,6 +8,7 @@
 //! OpenSubsonic (`apiKey`, extension apiKeyAuthentication). Repli `p=enc:…` (hexadécimal)
 //! seulement si le serveur refuse le jeton (erreur 41, comptes LDAP).
 
+use larsen_index::matching::{pick, Query};
 use crate::model::*;
 use crate::util::{arr, fopt, n, opt, pos, s, truthy, u32_of};
 use reqwest::Client;
@@ -18,6 +19,8 @@ use std::time::Duration;
 
 pub const API_VERSION: &str = "1.16.1";
 pub const CLIENT: &str = "Larsen";
+/// `SubCfg::auth` d'une source dont la clé d'API a été révoquée par le serveur.
+pub const REVOKED: &str = "revoked";
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Source mémorisée (config.json), sans secret.
@@ -109,6 +112,7 @@ fn fr_error(code: i64, msg: &str) -> String {
         40 => "nom d'utilisateur ou mot de passe incorrect",
         41 => "authentification par jeton non prise en charge pour ce compte",
         42 => "mode d'authentification non pris en charge par ce serveur",
+        44 => "clé d'API invalide ou révoquée",
         50 => "action non autorisée pour ce compte",
         60 => "période d'essai du serveur terminée",
         70 => "élément introuvable",
@@ -121,7 +125,7 @@ fn fr_error(code: i64, msg: &str) -> String {
     }
 }
 
-const NOT_SUBSONIC: &str = "Réponse inattendue : ce n'est pas un serveur Subsonic (vérifie l'adresse).";
+const NOT_SUBSONIC: &str = "Réponse inattendue : ce n'est pas un serveur Subsonic (vérifiez l'adresse).";
 
 /// Lit une réponse JSON Subsonic : renvoie l'objet « subsonic-response » si status = ok.
 pub fn parse_response(bytes: &[u8]) -> Result<Value, Fail> {
@@ -143,7 +147,7 @@ pub async fn call(http: &Client, c: &Conn, endpoint: &str, extra: &[(&str, Strin
         .timeout(TIMEOUT)
         .send()
         .await
-        .map_err(|e| Fail { code: -1, msg: format!("Serveur Subsonic injoignable : {e}") })?;
+        .map_err(|e| Fail { code: -1, msg: format!("Serveur Subsonic injoignable : {}", e.without_url()) })?;
     let st = r.status();
     let bytes = r.bytes().await.map_err(|e| Fail { code: -1, msg: e.to_string() })?;
     match parse_response(&bytes) {
@@ -156,7 +160,7 @@ pub async fn call(http: &Client, c: &Conn, endpoint: &str, extra: &[(&str, Strin
 pub fn normalize_url(u: &str) -> Result<String, String> {
     let mut s = u.trim().trim_end_matches('/').to_string();
     if s.is_empty() {
-        return Err("Indique l'adresse du serveur.".into());
+        return Err("Indiquez l'adresse du serveur.".into());
     }
     if !s.contains("://") {
         s = format!("https://{s}");
@@ -192,7 +196,17 @@ pub fn display_name(name: &str, base: &str, server_type: &str) -> String {
 
 /// Flux : fichier original (`format=raw`), ou MP3 au débit plafonné.
 pub fn stream(c: &Conn, t: &Track, max_bitrate: u32) -> Result<StreamInfo, String> {
-    let transcode = max_bitrate > 0 || !crate::plex::native_codec(&t.codec);
+    media(c, t, max_bitrate, false)
+}
+
+/// Fichier à précharger : comme `stream`, mais l'Opus reste d'origine (recopié dans un CAF).
+pub fn download(c: &Conn, t: &Track, max_bitrate: u32) -> Result<StreamInfo, String> {
+    media(c, t, max_bitrate, true)
+}
+
+fn media(c: &Conn, t: &Track, max_bitrate: u32, file: bool) -> Result<StreamInfo, String> {
+    let keep = crate::plex::native_codec(&t.codec) || (file && crate::plex::remux_codec(&t.codec));
+    let transcode = max_bitrate > 0 || !keep;
     let mut p = vec![("id", t.id.clone())];
     if transcode {
         let br = if max_bitrate == 0 { 320 } else { max_bitrate.clamp(64, 320) };
@@ -204,7 +218,7 @@ pub fn stream(c: &Conn, t: &Track, max_bitrate: u32) -> Result<StreamInfo, Strin
         p.push(("format", "raw".into()));
     }
     let url = c.url("stream", &p)?;
-    Ok(StreamInfo { url: url.to_string(), headers: HashMap::new(), transcoded: transcode })
+    Ok(StreamInfo { url: url.to_string(), headers: HashMap::new(), transcoded: transcode, session: None, h264_instead: false })
 }
 
 /// Pochette (sel stable : même URL d'un appel à l'autre).
@@ -358,6 +372,8 @@ pub fn album(v: &Value, src: &str) -> Album {
         rating: rating_of(v),
         liked: starred(v),
         kind: album_kind(v),
+        guid: None,
+        mbid: opt(v, "musicBrainzId"),
         id,
     }
 }
@@ -371,6 +387,8 @@ pub fn artist(v: &Value, src: &str) -> Artist {
         artwork: art(src, v),
         album_count: u32_of(v, "albumCount"),
         liked: starred(v),
+        guid: None,
+        mbid: opt(v, "musicBrainzId"),
         id,
     }
 }
@@ -395,6 +413,15 @@ pub fn songs(list: &[Value], src: &str) -> Vec<Track> {
 }
 
 /// getAlbumList2 → albums.
+/// Albums cités par une liste de titres, dans l'ordre, sans doublon.
+pub fn albums_of_songs(list: &[Value], src: &str) -> Vec<Album> {
+    let mut seen = std::collections::HashSet::new();
+    list.iter()
+        .filter(|v| !s(v, "albumId").is_empty() && seen.insert(s(v, "albumId")))
+        .map(|v| album(&serde_json::json!({ "id": s(v, "albumId"), "name": s(v, "album"), "artist": s(v, "artist"), "artistId": s(v, "artistId"), "coverArt": s(v, "coverArt"), "year": v["year"] }), src))
+        .collect()
+}
+
 pub fn album_list(r: &Value, src: &str) -> Vec<Album> {
     arr(&r["albumList2"], "album").iter().map(|a| album(a, src)).collect()
 }
@@ -404,12 +431,13 @@ pub fn artist_index(r: &Value) -> Vec<&Value> {
     arr(&r["artists"], "index").iter().flat_map(|i| arr(i, "artist").iter()).collect()
 }
 
-pub fn search_results(r: &Value, src: &str) -> SearchResults {
+pub fn search_results(r: &Value, src: &str, q: Option<&Query>) -> SearchResults {
     let s3 = &r["searchResult3"];
+    let of = |k: &str| -> Vec<&Value> { arr(s3, k).iter().collect() };
     SearchResults {
-        artists: arr(s3, "artist").iter().map(|a| artist(a, src)).collect(),
-        albums: arr(s3, "album").iter().map(|a| album(a, src)).collect(),
-        tracks: songs(arr(s3, "song"), src),
+        artists: pick(q, &of("artist"), &["name", "sortName"], |a| artist(a, src)),
+        albums: pick(q, &of("album"), &["name", "title", "artist", "displayArtist", "sortName"], |a| album(a, src)),
+        tracks: pick(q, &of("song"), &["title", "artist", "displayArtist", "albumArtist", "displayAlbumArtist", "album", "sortName"], |t| track(t, src)),
     }
 }
 
@@ -528,7 +556,7 @@ mod tests {
         assert_eq!(ar.len(), 3);
         assert_eq!(artist(ar[0], SRC).name, "Air");
         assert_eq!(artist(ar[0], SRC).album_count, 4);
-        let sr = search_results(&fixture("subsonic_search.json"), SRC);
+        let sr = search_results(&fixture("subsonic_search.json"), SRC, None);
         assert_eq!((sr.artists.len(), sr.albums.len(), sr.tracks.len()), (1, 1, 1));
         let pl = fixture("subsonic_playlists.json");
         let p = playlist(&arr(&pl["playlists"], "playlist")[0], SRC);

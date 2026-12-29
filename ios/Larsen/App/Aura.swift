@@ -1,7 +1,6 @@
-// Direction « Aura », reprise du bureau (ui/style.css) : immersif (la pochette en cours éclaire
-// toute l'app), sombre et sobre (une seule police, Manrope, pas de cadres), avec une touche
-// ludique (ressorts, halos, égaliseur). Ici : palette tirée de la pochette, fond animé,
-// typographie et composants signature (boutons, logo, égaliseur, pochettes).
+// Direction « Aura » : chaude et sobre (une seule police, Manrope, pas de cadres ni de halos), éclairée
+// par la pochette en cours. Ici : couleurs, palette tirée de la pochette, fond animé, typographie,
+// rayons et composants communs (boutons, égaliseur).
 
 import SwiftUI
 import UIKit
@@ -14,23 +13,52 @@ extension Color {
         Color(uiColor: UIColor { $0.userInterfaceStyle == .light ? light : dark })
     }
 
-    /// Fond « Aura » : #060608 en sombre, crème #f4f1ec en clair.
-    static let auraBG = Color.dynamic(dark: UIColor(red: 6 / 255, green: 6 / 255, blue: 8 / 255, alpha: 1),
-                                      light: UIColor(red: 244 / 255, green: 241 / 255, blue: 236 / 255, alpha: 1))
-    /// Texte principal (blanc cassé #f5f3f0 / encre #17161a) et ses atténuations.
-    static let auraText = Color.dynamic(dark: UIColor(red: 245 / 255, green: 243 / 255, blue: 240 / 255, alpha: 1),
-                                        light: UIColor(red: 23 / 255, green: 22 / 255, blue: 26 / 255, alpha: 1))
-    static let auraMuted = Color.auraText.opacity(0.6)
-    static let auraFaint = Color.auraText.opacity(0.55)
-    /// Surfaces discrètes (pas de cadres : un voile très léger, blanc en sombre, encre en clair).
-    static let auraPanel = Color.dynamic(dark: UIColor.white.withAlphaComponent(0.06),
-                                         light: UIColor.black.withAlphaComponent(0.05))
-    /// Partie non jouée des barres (progression, étoiles vides).
-    static let auraTrack = Color.dynamic(dark: UIColor.white.withAlphaComponent(0.24),
-                                         light: UIColor.black.withAlphaComponent(0.16))
+    private static func aura(_ dark: UInt32, _ light: UInt32) -> Color {
+        dynamic(dark: UIColor(hex: dark), light: UIColor(hex: light))
+    }
+
+    /// Fond de l'app.
+    static let auraBG = aura(0x0c0b0a, 0xf6f2ea)
+    /// Carte, panneau, ligne de formulaire.
+    static let auraCard = aura(0x151412, 0xfffdf8)
+    /// Champ, puce, image absente.
+    static let auraField = aura(0x1f1d1a, 0xece6da)
+    /// Partie non jouée des barres, segment actif.
+    static let auraTrack = aura(0x2c2925, 0xded6c7)
+    /// Filets.
+    static let auraLine = aura(0x262320, 0xe3dccf)
+
+    /// Texte principal, et fond du bouton principal (dont le texte prend la couleur du fond).
+    static let auraText = aura(0xf5f0e6, 0x1d1a17)
+    /// Texte long.
+    static let auraSoft = aura(0xd3cdc2, 0x3a352e)
+    /// Texte secondaire.
+    static let auraMuted = aura(0xaca69b, 0x5c554a)
+    /// Dates, aides.
+    static let auraFaint = aura(0x8f897e, 0x6b6458)
+
+    /// Accent au repos : sélection, progression, surtitre ; jamais un fond de bouton.
+    static let auraAccent = aura(0xf0b23c, 0x805300)
+    /// États, toujours accompagnés d'un mot ou d'une icône.
+    static let auraOK = aura(0x4fdc9a, 0x0f6b45)
+    static let auraOngoing = aura(0x5cc8ff, 0x0a6192)
+    static let auraWaiting = aura(0xff9a5c, 0x9a4206)
+    static let auraPlanned = aura(0xb8a2ff, 0x5a44c2)
+    static let auraDanger = aura(0xff6b7d, 0xb0203a)
+
+    /// Fonds des actions de balayage : iOS y écrit toujours en blanc, dans les deux thèmes.
+    static let auraSwipe = Color(hex: 0x5c554a)
 
     init(hex: UInt32) {
         self.init(red: Double(hex >> 16 & 0xff) / 255, green: Double(hex >> 8 & 0xff) / 255, blue: Double(hex & 0xff) / 255)
+    }
+
+    /// Opacité, `wanted` au plus, d'une lumière d'ambiance de cette couleur posée sur le fond de l'app,
+    /// pour que `text` y garde le contraste `ratio`.
+    func ambient(_ wanted: Double, _ text: Color, _ ratio: CGFloat, _ scheme: ColorScheme) -> Double {
+        let trait = UITraitCollection(userInterfaceStyle: scheme == .light ? .light : .dark)
+        let resolved = { (c: Color) in UIColor(c).resolvedColor(with: trait) }
+        return resolved(self).lightOpacity(min(1, wanted), on: resolved(.auraBG), keeping: resolved(text), ratio: ratio)
     }
 
     /// Couleur TSL (teinte en degrés, saturation et luminosité en %), comme hsl() en CSS.
@@ -40,6 +68,52 @@ extension Color {
 }
 
 extension UIColor {
+    convenience init(hex: UInt32) {
+        self.init(red: CGFloat(hex >> 16 & 0xff) / 255, green: CGFloat(hex >> 8 & 0xff) / 255, blue: CGFloat(hex & 0xff) / 255, alpha: 1)
+    }
+
+    private var rgb: (CGFloat, CGFloat, CGFloat) {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0
+        getRed(&r, green: &g, blue: &b, alpha: nil)
+        return (r, g, b)
+    }
+
+    /// Luminance relative (WCAG).
+    private var luminance: CGFloat {
+        func linear(_ v: CGFloat) -> CGFloat { v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+        let (r, g, b) = rgb
+        return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+    }
+
+    /// Contraste avec une autre couleur (WCAG), de 1 à 21.
+    func contrast(with other: UIColor) -> CGFloat {
+        let a = luminance, b = other.luminance
+        return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+    }
+
+    /// Cette couleur, recouverte de `top` à l'opacité `alpha`.
+    func covered(by top: UIColor, _ alpha: CGFloat) -> UIColor {
+        let (r, g, b) = rgb, (tr, tg, tb) = top.rgb
+        return UIColor(red: r + (tr - r) * alpha, green: g + (tg - g) * alpha, blue: b + (tb - b) * alpha, alpha: 1)
+    }
+
+    /// Opacité, `wanted` au plus, à laquelle poser cette lumière sur `base` pour que `text` y garde le contraste `ratio`.
+    func lightOpacity(_ wanted: Double, on base: UIColor, keeping text: UIColor, ratio: CGFloat) -> Double {
+        var alpha = wanted
+        while alpha > 0, text.contrast(with: base.covered(by: self, alpha)) < ratio { alpha -= 0.01 }
+        return max(0, alpha)
+    }
+
+    /// Couleur TSL rendue lisible (4,5:1) sur le fond, les cartes et les champs du thème : seule la
+    /// luminosité change.
+    static func readable(_ h: Double, _ s: Double, _ l: Double, dark: Bool) -> UIColor {
+        let trait = UITraitCollection(userInterfaceStyle: dark ? .dark : .light)
+        let surfaces = [Color.auraBG, .auraCard, .auraField].map { UIColor($0).resolvedColor(with: trait) }
+        var l = l
+        while l > 0, l < 100, surfaces.contains(where: { hsl(h, s, l).contrast(with: $0) < 4.5 }) { l += dark ? 1 : -1 }
+        return hsl(h, s, l)
+    }
+
     static func hsl(_ h: Double, _ s: Double, _ l: Double) -> UIColor {
         let (r, g, b) = hslToRGB(h, s / 100, l / 100)
         return UIColor(red: r, green: g, blue: b, alpha: 1)
@@ -78,28 +152,19 @@ private func rgbToHSL(_ c: [Int]) -> (h: Double, s: Double, l: Double) {
 
 // MARK: - Palette
 
-/// Lumières d'une pochette : un accent (textes et commandes actives), son halo, et trois
-/// couleurs d'ambiance pour les halos du fond.
+/// Lumières d'une pochette : un accent (textes et commandes actives) et trois couleurs d'ambiance
+/// pour le fond.
 struct AuraPalette: Equatable {
     var accent: Color
-    var soft: Color
     var c1: Color
     var c2: Color
     var c3: Color
 
-    /// Palette au repos (rien en lecture) : celle du bureau, corail, violet et ambre.
-    static let rest = AuraPalette(
-        accent: .dynamic(dark: UIColor(red: 0xf2 / 255, green: 0xb1 / 255, blue: 0x34 / 255, alpha: 1),
-                         light: UIColor(red: 0xa8 / 255, green: 0x6a / 255, blue: 0x00 / 255, alpha: 1)),
-        soft: Color(hex: 0xe0573a).opacity(0.3),
-        c1: Color(hex: 0xe0573a),
-        c2: Color(hex: 0x6b2bd9),
-        c3: Color(hex: 0xf2b134)
-    )
+    /// Palette au repos (rien en lecture).
+    static let rest = AuraPalette(accent: .auraAccent, c1: Color(hex: 0x1f7f7c), c2: Color(hex: 0xdd4b34), c3: Color(hex: 0xf0b23c))
 
-    init(accent: Color, soft: Color, c1: Color, c2: Color, c3: Color) {
+    init(accent: Color, c1: Color, c2: Color, c3: Color) {
         self.accent = accent
-        self.soft = soft
         self.c1 = c1
         self.c2 = c2
         self.c3 = c3
@@ -112,8 +177,8 @@ struct AuraPalette: Equatable {
         let sat = p.s < 12 ? p.s : max(p.s, 55)
         let sat2 = q.s < 12 ? q.s : max(q.s, 45)
         // Accent lumineux sur fond sombre, plus profond sur fond clair (contraste du texte).
-        accent = .dynamic(dark: .hsl(p.h, sat, clamp(p.l, 62, 74)), light: .hsl(p.h, sat, clamp(p.l, 32, 40)))
-        soft = Color.hsl(p.h, sat, 45).opacity(0.3)
+        accent = .dynamic(dark: .readable(p.h, sat, clamp(p.l, 62, 74), dark: true),
+                          light: .readable(p.h, sat, clamp(p.l, 32, 40), dark: false))
         c1 = .hsl(p.h, sat, clamp(p.l, 42, 58))
         c2 = .hsl(q.h, sat2, clamp(q.l, 30, 50))
         c3 = .hsl(p.h + 30, sat, clamp(p.l, 58, 70))
@@ -169,12 +234,12 @@ extension Font {
     static func aura(_ style: Font.TextStyle, _ weight: AuraWeight = .medium) -> Font {
         // Taille de référence du style (taille de texte par défaut) : relativeTo l'agrandit selon
         // le réglage de l'utilisateur. Partir de preferredFont l'agrandirait deux fois.
-        .custom(weight.rawValue, size: style.defaultSize, relativeTo: style)
+        .custom(weight.rawValue, size: style.defaultSize, relativeTo: style).monospacedDigit()
     }
 
     /// Manrope à une taille fixe (commandes, chiffres), adaptée quand même à Dynamic Type.
     static func aura(size: CGFloat, _ weight: AuraWeight = .medium, relativeTo style: Font.TextStyle = .body) -> Font {
-        .custom(weight.rawValue, size: size, relativeTo: style)
+        .custom(weight.rawValue, size: size, relativeTo: style).monospacedDigit()
     }
 }
 
@@ -209,24 +274,24 @@ extension View {
 
     /// « Kicker » : petites capitales espacées couleur accent, au-dessus d'un titre.
     func auraKicker(_ color: Color) -> some View {
-        font(.aura(size: 11.5, .heavy, relativeTo: .caption))
+        font(.aura(.caption, .bold))
             .textCase(.uppercase)
             .tracking(1.8)
             .foregroundStyle(color)
     }
 
-    /// Ombre profonde et halo d'accent d'une pochette.
-    /// Ombre des grandes pochettes (en-têtes, lecteur), teintée par la palette.
-    func auraCoverShadow(_ palette: AuraPalette, strong: Bool = false) -> some View {
-        shadow(color: .black.opacity(strong ? 0.7 : 0.55), radius: strong ? 34 : 16, y: strong ? 26 : 12)
-            .shadow(color: palette.soft, radius: strong ? 50 : 24)
+    /// Ombre neutre sous la grande pochette du lecteur, la seule de l'app.
+    func auraCoverShadow() -> some View {
+        shadow(color: .black.opacity(0.45), radius: 24, y: 16)
     }
+}
 
-    /// Ombre des cartes de grilles : une seule, fixe (défilement fluide, pas d'invalidation à
-    /// chaque changement de titre).
-    func auraCardShadow() -> some View {
-        shadow(color: .black.opacity(0.4), radius: 10, y: 7)
-    }
+/// Rayons : miniature et pastille, pochette et champ, carte et panneau. Boutons et puces : `Capsule` ;
+/// artistes : cercle.
+enum AuraRadius {
+    static let mini: CGFloat = 6
+    static let art: CGFloat = 10
+    static let card: CGFloat = 14
 }
 
 /// Barres de navigation (titres en Manrope) : réglées une fois au lancement.
@@ -329,7 +394,9 @@ private struct AuraHalos: View {
             .fill(RadialGradient(colors: [color, color.opacity(0.5), .clear], center: .center, startRadius: 0, endRadius: diameter / 2))
             .frame(width: diameter, height: diameter)
             // Sur fond sombre les halos éclairent (screen) ; sur fond clair, simple voile coloré plus léger.
-            .opacity(min(1, opacity * intensity * (scheme == .light ? 0.6 : 1)))
+            // Jamais plus vive que ce que permet la lecture du texte posé dessus.
+            .opacity(color.ambient(opacity * intensity * (scheme == .light ? 0.6 : 1),
+                                   intensity > 1 ? .auraMuted : .auraFaint, 4.8, scheme))
             .blendMode(scheme == .light ? .normal : .screen)
     }
 
@@ -370,11 +437,12 @@ struct AuraGrain: View {
 /// Teinte radiale en haut d'une page (album, artiste, playlist), comme .page-tint du bureau.
 struct AuraPageTint: View {
     var palette: AuraPalette?
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         GeometryReader { geo in
-            RadialGradient(colors: [(palette?.c1 ?? .clear).opacity(0.55), .clear],
-                           center: UnitPoint(x: 0.2, y: 0), startRadius: 0, endRadius: geo.size.width * 1.1)
+            RadialGradient(colors: [palette.map { $0.c1.opacity($0.c1.ambient(scheme == .light ? 0.3 : 0.55, .auraMuted, 5.2, scheme)) } ?? .clear, .clear],
+                           center: UnitPoint(x: 0.2, y: 0), startRadius: 0, endRadius: min(geo.size.width * 1.1, 560)) // éteinte avant le bas du cadre
                 .frame(height: 560)
                 .frame(maxHeight: .infinity, alignment: .top)
         }
@@ -392,6 +460,7 @@ private struct AuraScreen: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .modifier(AuraSpaceReader())
             .scrollContentBackground(.hidden)
             .background {
                 ZStack {
@@ -403,6 +472,11 @@ private struct AuraScreen: ViewModifier {
 }
 
 extension View {
+    /// En-tête ou note d'une section de formulaire : le gris du système est trop pâle en thème clair.
+    func auraNote() -> some View {
+        foregroundStyle(Color.auraMuted)
+    }
+
     /// Écran « Aura » ; `tint` : teinte radiale de la page (pochette de l'album, de l'artiste…).
     func auraScreen(tint: AuraPalette? = nil) -> some View {
         modifier(AuraScreen(tint: tint))
@@ -413,9 +487,10 @@ extension View {
         listRowBackground(Color.clear).listRowSeparator(.hidden)
     }
 
-    /// Ligne de formulaire « Aura » : voile blanc très léger au lieu du gris système.
+    /// Lignes de formulaire « Aura » : carte et filets de l'app au lieu des gris du système.
     func auraFormRow() -> some View {
-        listRowBackground(Color.auraPanel)
+        listRowBackground(Color.auraCard)
+            .listRowSeparatorTint(Color.auraLine)
     }
 }
 
@@ -429,7 +504,7 @@ extension View {
         if #available(iOS 26.0, *) {
             glassEffect(auraGlassStyle(tint: tint, interactive: interactive), in: shape)
         } else {
-            background(tint?.opacity(0.85) ?? Color.auraPanel, in: shape)
+            background(tint?.opacity(0.85) ?? Color.auraField, in: shape)
         }
     }
 }
@@ -458,28 +533,39 @@ struct AuraGlassGroup<Content: View>: View {
 
 // MARK: - Boutons
 
-/// Bouton principal : pilule de verre teintée par l'accent de la pochette, texte sombre, halo.
+/// Appui : 0,97 ; rien si les animations sont réduites.
+private struct AuraPress: ViewModifier {
+    let pressed: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(pressed && !reduceMotion ? 0.97 : 1)
+            .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.7), value: pressed)
+    }
+}
+
+/// Bouton principal, un seul par zone : pilule pleine de la couleur du texte.
 struct AuraPrimaryButtonStyle: ButtonStyle {
-    var palette: AuraPalette
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.aura(.body, .heavy))
-            // Texte sombre sur l'accent lumineux (sombre), blanc sur l'accent profond (clair).
-            .foregroundStyle(Color.dynamic(dark: UIColor(red: 10 / 255, green: 10 / 255, blue: 12 / 255, alpha: 1), light: .white))
+            .font(.aura(.body, .bold))
+            .foregroundStyle(Color.auraBG)
+            .tint(Color.auraBG)
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
             .frame(maxWidth: .infinity, minHeight: 50)
-            .padding(.horizontal, 20)
+            .padding(.horizontal, 16)
+            .background(Color.auraText, in: Capsule())
             .contentShape(Capsule())
-            .auraGlass(Capsule(), tint: palette.accent)
-            .shadow(color: palette.soft, radius: 18, y: 10)
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
             .opacity(isEnabled ? 1 : 0.5)
-            .animation(.spring(response: 0.35, dampingFraction: 0.55), value: configuration.isPressed)
+            .modifier(AuraPress(pressed: configuration.isPressed))
     }
 }
 
-/// Bouton secondaire : pilule de verre clair, texte blanc.
+/// Bouton secondaire : pilule de verre neutre.
 struct AuraSecondaryButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
@@ -487,88 +573,40 @@ struct AuraSecondaryButtonStyle: ButtonStyle {
         configuration.label
             .font(.aura(.body, .bold))
             .foregroundStyle(Color.auraText)
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
             .frame(maxWidth: .infinity, minHeight: 50)
-            .padding(.horizontal, 20)
+            .padding(.horizontal, 16)
             .contentShape(Capsule())
             .auraGlass(Capsule())
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
             .opacity(isEnabled ? 1 : 0.5)
-            .animation(.spring(response: 0.35, dampingFraction: 0.55), value: configuration.isPressed)
+            .modifier(AuraPress(pressed: configuration.isPressed))
     }
 }
 
-/// Gros bouton lecture : rond de verre laiteux, halo d'accent.
+/// Gros bouton lecture du lecteur : rond plein de la couleur du texte.
 struct AuraPlayButtonStyle: ButtonStyle {
-    var palette: AuraPalette
     var diameter: CGFloat = 60
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: diameter * 0.36, weight: .bold))
-            .foregroundStyle(Color(hex: 0x0a0a0c))
+            .foregroundStyle(Color.auraBG)
             .frame(width: diameter, height: diameter)
+            .background(Color.auraText, in: Circle())
             .contentShape(Circle())
-            .auraGlass(Circle(), tint: .white)
-            .shadow(color: palette.accent.opacity(0.55), radius: 18, y: 8)
-            .scaleEffect(configuration.isPressed ? 0.9 : 1)
-            .animation(.spring(response: 0.4, dampingFraction: 0.5), value: configuration.isPressed)
+            .modifier(AuraPress(pressed: configuration.isPressed))
     }
 }
 
-/// Ressort à l'appui pour les pochettes et commandes sans fond.
+/// Appui des pochettes et commandes sans fond.
 struct AuraPressStyle: ButtonStyle {
-    var scale: CGFloat = 0.96
-
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? scale : 1)
-            .animation(.spring(response: 0.35, dampingFraction: 0.6), value: configuration.isPressed)
+        configuration.label.modifier(AuraPress(pressed: configuration.isPressed))
     }
 }
 
 // MARK: - Signes
-
-/// Logo Larsen : carré arrondi en dégradé conique de la palette, percé en son centre.
-struct LarsenMark: View {
-    var palette: AuraPalette = .rest
-    var size: CGFloat = 64
-
-    private static func hex(_ v: UInt32, _ a: Double = 1) -> Color {
-        Color(red: Double(v >> 16 & 0xff) / 255, green: Double(v >> 8 & 0xff) / 255, blue: Double(v & 0xff) / 255, opacity: a)
-    }
-
-    /// Le logo : la boule « Aura » (mêmes dégradés que l'icône de l'app, ui/logo.svg).
-    var body: some View {
-        let r = size / 2
-        ZStack {
-            Circle().fill(RadialGradient(stops: [
-                .init(color: Self.hex(0xffe0a0), location: 0),
-                .init(color: Self.hex(0xf2994a), location: 0.35),
-                .init(color: Self.hex(0xe0573a), location: 0.55),
-                .init(color: Self.hex(0x8a3df0), location: 0.78),
-                .init(color: Self.hex(0x4a1fa8), location: 1),
-            ], center: UnitPoint(x: 0.325, y: 0.3), startRadius: 0, endRadius: r * 1.75))
-            // ombre propre en bas à droite : le volume
-            Circle().fill(RadialGradient(stops: [
-                .init(color: Self.hex(0x0a0612, 0), location: 0.55),
-                .init(color: Self.hex(0x0a0612, 0.9), location: 1),
-            ], center: UnitPoint(x: 0.35, y: 0.325), startRadius: 0, endRadius: r * 1.45))
-            // reflet
-            Circle().fill(RadialGradient(colors: [.white.opacity(0.7), .white.opacity(0)],
-                                         center: UnitPoint(x: 0.31, y: 0.275), startRadius: 0, endRadius: r * 0.55))
-            // liseré violet côté bas-droite
-            Circle().fill(RadialGradient(stops: [
-                .init(color: Self.hex(0xb07cff, 0), location: 0.8),
-                .init(color: Self.hex(0xb07cff, 0.75), location: 1),
-            ], center: .center, startRadius: 0, endRadius: r))
-            .mask(LinearGradient(stops: [.init(color: .clear, location: 0.45), .init(color: .black, location: 1)],
-                                 startPoint: UnitPoint(x: 0.2, y: 0.2), endPoint: UnitPoint(x: 0.9, y: 0.9)))
-        }
-        .frame(width: size, height: size)
-        .shadow(color: Self.hex(0xe0573a, 0.55), radius: size * 0.22, y: size * 0.04)
-        .accessibilityHidden(true)
-    }
-}
 
 /// Égaliseur animé du titre en cours (trois barres d'accent), figé en pause.
 struct EqualizerBars: View {
@@ -594,7 +632,7 @@ struct EqualizerBars: View {
     }
 }
 
-/// Point lumineux sous une commande active (aléatoire, répétition, file d'attente).
+/// Point sous une commande active (aléatoire, répétition, file d'attente).
 struct ActiveDot: View {
     var color: Color
     var on: Bool
@@ -603,7 +641,6 @@ struct ActiveDot: View {
         Circle()
             .fill(color)
             .frame(width: 4, height: 4)
-            .shadow(color: color, radius: 3)
             .opacity(on ? 1 : 0)
             .animation(.spring(duration: 0.3), value: on)
             .accessibilityHidden(true)

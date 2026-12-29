@@ -52,7 +52,7 @@
 		<true/>
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Larsen se connecte à ton serveur Plex ou Subsonic sur le réseau local pour lire ta musique.</string>
+	<string>Larsen se connecte à votre serveur Plex ou Subsonic sur le réseau local pour lire vos médias.</string>
 	<!-- Uniquement du HTTPS / TLS standard : exempté des formalités d'exportation (TestFlight). -->
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
@@ -63,9 +63,14 @@
 	</dict>
 	<key>UILaunchScreen</key>
 	<dict/>
+	<!-- iPhone classique : portrait seulement, décidé à l'exécution (LarsenAppDelegate). L'iPhone Duo
+	     tourne, plié comme déplié. -->
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
 	<key>UISupportedInterfaceOrientations~ipad</key>
 	<array>

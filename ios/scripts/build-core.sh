@@ -8,7 +8,7 @@
 # Produit (non versionné) :
 #   ios/Frameworks/LarsenCore.xcframework   bibliothèque statique + en-tête C + module.modulemap
 #   ios/Generated/larsen_core.swift         liaisons Swift UniFFI
-#   ios/Larsen/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png   (copie de icons/ios)
+#   ios/Larsen/Assets.xcassets/{AppIcon.appiconset,Logos}   icônes et logos (tools/logo)
 # Ensuite : `cd ios && xcodegen generate`.
 set -euo pipefail
 
@@ -65,7 +65,10 @@ for t in "${TARGETS[@]}"; do
 done
 xcodebuild -create-xcframework "${ARGS[@]}" -output "$XC"
 
-# 4) Icône de l'app : celle de l'app iOS précédente (icons/ios, 1024 × 1024).
-cp "$ROOT/icons/ios/AppIcon-512@2x.png" "$ROOT/ios/Larsen/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png"
+# 4) Icônes et logos, dessinés par tools/logo/logo.js : seulement s'ils manquent ou si le dessin a changé.
+STAMP="$ROOT/ios/Larsen/Assets.xcassets/Logos/Contents.json"
+if [[ ! -f "$STAMP" || "$ROOT/tools/logo/logo.js" -nt "$STAMP" || "$ROOT/tools/logo/ios.swift" -nt "$STAMP" ]]; then
+  (cd "$ROOT" && swiftc -O tools/logo/ios.swift -o "$TARGET_DIR/larsen-logo" && "$TARGET_DIR/larsen-logo")
+fi
 
 echo "✔ Cœur prêt. Étape suivante : cd ios && xcodegen generate"

@@ -1,5 +1,6 @@
-// Racine : accueil de première connexion, ou onglets (Accueil, Bibliothèque, Recherche,
-// Réglages) avec le mini-lecteur au-dessus de la barre d'onglets et le lecteur plein écran.
+// Racine : accueil de première connexion, ou onglets (Accueil, Films, Séries, Musique,
+// Recherche ; les Réglages s'ouvrent depuis l'Accueil) avec le mini-lecteur au-dessus de la
+// barre d'onglets et le lecteur plein écran.
 
 import SwiftUI
 
@@ -24,7 +25,13 @@ struct RootView: View {
             }
         }
         .animation(.spring(duration: 0.35), value: model.toastText)
+        .modifier(LinkHandler())
         .task { await player.restoreQueue() }
+        .onChange(of: [NetworkKind.shared.online, NetworkKind.shared.cellular]) { old, new in
+            model.offline.networkChanged()
+            // Réseau revenu : positions et écoutes gardées partent.
+            if new[0], !old[0] { Task { await model.core.listensFlush() } }
+        }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .background:
@@ -41,39 +48,52 @@ struct RootView: View {
 }
 
 enum AppTab: Hashable {
-    case home, library, search, settings
+    case home, movies, shows, library, search
 }
 
 struct MainTabs: View {
-    @State private var tab: AppTab = .home
-    @State private var showPlayer = false
+    @Environment(Navigator.self) private var navigator
+    @Environment(AppModel.self) private var model
     @Namespace private var namespace
 
     var body: some View {
-        TabView(selection: $tab) {
+        @Bindable var navigator = navigator
+        TabView(selection: $navigator.tab) {
             Tab("Accueil", systemImage: "house.fill", value: AppTab.home) {
-                NavigationStack { HomeView().larsenDestinations() }
+                NavigationStack(path: navigator.path(.home)) { HomeView().larsenDestinations() }
             }
-            Tab("Bibliothèque", systemImage: "square.stack.fill", value: AppTab.library) {
-                NavigationStack { LibraryView().larsenDestinations() }
+            Tab("Films", systemImage: "film.fill", value: AppTab.movies) {
+                NavigationStack(path: navigator.path(.movies)) { VideoGridView(kind: .movie).larsenDestinations() }
             }
-            Tab("Réglages", systemImage: "gearshape.fill", value: AppTab.settings) {
-                NavigationStack { SettingsView() }
+            Tab("Séries", systemImage: "tv.fill", value: AppTab.shows) {
+                NavigationStack(path: navigator.path(.shows)) { VideoGridView(kind: .show).larsenDestinations() }
             }
-            Tab("Recherche", systemImage: "magnifyingglass", value: AppTab.search, role: .search) {
-                NavigationStack { SearchView().larsenDestinations() }
+            Tab("Musique", systemImage: "music.note", value: AppTab.library) {
+                NavigationStack(path: navigator.path(.library)) { LibraryView().larsenDestinations() }
+            }
+            Tab("Chercher", systemImage: "magnifyingglass", value: AppTab.search, role: .search) {
+                NavigationStack(path: navigator.path(.search)) { SearchView().larsenDestinations() }
             }
         }
-        .modifier(MiniPlayerHost(namespace: namespace) { showPlayer = true })
+        .task { await openOffline() }
+        .modifier(MiniPlayerHost(namespace: namespace) { navigator.showPlayer = true })
         // Lecteur ouvert : c'est lui qui présente ces feuilles (sinon elles le refermeraient).
-        .modifier(GlobalSheets(active: !showPlayer))
-        .sheet(isPresented: $showPlayer) {
+        .modifier(GlobalSheets(active: !navigator.showPlayer))
+        .sheet(isPresented: $navigator.showPlayer) {
             NowPlayingView()
                 // iPad : grande feuille (sinon simple fenêtre de formulaire au milieu de l'écran).
                 .presentationSizing(.page)
                 .presentationDragIndicator(.visible)
                 .navigationTransition(.zoom(sourceID: "mini-player", in: namespace))
         }
+    }
+
+    /// Lancée sans réseau, l'app s'ouvre sur ce qui est lisible : la liste « Hors ligne ».
+    private func openOffline() async {
+        let net = NetworkKind.shared
+        for _ in 0..<20 where !net.known { try? await Task.sleep(for: .milliseconds(100)) }
+        guard net.known, !net.online, model.offline.entries.contains(where: { !$0.file.isEmpty }), navigator.untouched else { return }
+        navigator.open(LibraryRoute.offline, in: .home)
     }
 }
 
@@ -94,9 +114,9 @@ struct MiniPlayerHost: ViewModifier {
             content.overlay(alignment: .bottom) {
                 MiniPlayer(open: open)
                     .frame(height: 56)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: AuraRadius.card, style: .continuous))
                     .matchedTransitionSource(id: "mini-player", in: namespace)
-                    .padding(.horizontal, 10)
+                    .padding(.horizontal, 8)
                     .padding(.bottom, 56)
             }
         }
@@ -122,19 +142,21 @@ struct MiniPlayer: View {
     @Environment(AppModel.self) private var model
     let open: () -> Void
     var compact = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         HStack(spacing: 12) {
-            ArtworkView(key: player.current?.artwork, size: 120, cornerRadius: 8, placeholder: "waveform")
+            ArtworkView(key: player.current?.artwork, size: 120, cornerRadius: AuraRadius.mini, placeholder: "waveform")
                 .frame(width: compact ? 30 : 40, height: compact ? 30 : 40)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(player.current?.title ?? "Rien en lecture")
-                    .font(.aura(.subheadline, .heavy))
+                    .font(.aura(.subheadline, .bold))
                     .foregroundStyle(Color.auraText)
                     .lineLimit(1)
-                if !compact {
-                    Text(player.current?.artist ?? "Mélange toute ta bibliothèque")
+                // Hauteur imposée par iOS : une seule ligne en très grande taille de texte.
+                if !compact && !typeSize.isAccessibilitySize {
+                    Text(player.current?.artist ?? "Toute la bibliothèque en aléatoire")
                         .font(.aura(.caption, .semibold))
                         .foregroundStyle(player.current == nil ? Color.auraFaint : Color.auraMuted)
                         .lineLimit(1)
@@ -182,7 +204,8 @@ struct MiniPlayer: View {
                 }
             }
         }
-        .buttonStyle(AuraPressStyle(scale: 0.85))
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .buttonStyle(AuraPressStyle())
         .foregroundStyle(Color.auraText)
         .padding(.leading, compact ? 8 : 10)
         .padding(.trailing, 4)
