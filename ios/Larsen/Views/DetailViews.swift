@@ -233,7 +233,10 @@ struct PlaylistView: View {
                     } label: {
                         TrackRow(track: t)
                     }
-                    .trackActions(t)
+                    .trackActions(t, remove: playlist.smart ? nil : { gone in
+                        let ids = Set(gone.map(\.uid))
+                        await remove(IndexSet(tracks.indices.filter { ids.contains(tracks[$0].uid) }))
+                    })
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                 }

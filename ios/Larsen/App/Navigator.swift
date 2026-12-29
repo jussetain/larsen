@@ -40,6 +40,8 @@ final class Navigator {
         open(Artist(uid: "\(t.sourceId)|\(id)", sourceId: t.sourceId, id: id, name: t.artist, artwork: nil, albumCount: 0, liked: false), in: musicTab)
     }
 
+    func openMusic(_ value: some Hashable) { open(value, in: musicTab) }
+
     /// Depuis Films ou Séries, la musique s'ouvre dans son onglet ; ailleurs, sur place.
     private var musicTab: AppTab? { tab == .movies || tab == .shows ? .library : nil }
 

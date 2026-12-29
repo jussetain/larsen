@@ -314,7 +314,7 @@ struct DailyView: View {
                 .listRowSeparator(.hidden)
                 Section {
                     ForEach(daily.tracks, id: \.position) { item in
-                        DailyRow(kind: kind, item: item) {
+                        DailyRow(item: item, keep: { Task { await model.setKept(kind, position: item.position, kept: !item.kept) } }) {
                             guard let t = item.track, let i = daily.playable.firstIndex(where: { $0.uid == t.uid }) else { return }
                             player.play(daily.playable, startAt: i)
                         }
@@ -354,8 +354,9 @@ struct DailyView: View {
 struct DailyRow: View {
     @Environment(AppModel.self) private var model
     @Environment(Player.self) private var player
-    let kind: RecoKind
     let item: DailyTrack
+    /// Absent : la source ne sait pas « garder ».
+    var keep: (() -> Void)?
     let play: () -> Void
 
     private var isCurrent: Bool { item.track.map { $0.uid == player.current?.uid } ?? false }
@@ -376,10 +377,12 @@ struct DailyRow: View {
                             .font(.aura(.subheadline, .semibold))
                             .foregroundStyle(Color.auraMuted)
                             .lineLimit(1)
-                        Text(subtitle)
-                            .font(.aura(.caption, .semibold))
-                            .foregroundStyle(Color.auraFaint)
-                            .lineLimit(1)
+                        if !subtitle.isEmpty {
+                            Text(subtitle)
+                                .font(.aura(.caption, .semibold))
+                                .foregroundStyle(Color.auraFaint)
+                                .lineLimit(1)
+                        }
                     }
                     Spacer(minLength: 6)
                     if isCurrent {
@@ -393,9 +396,8 @@ struct DailyRow: View {
             .opacity(item.track == nil ? 0.45 : 1)
             .accessibilityElement(children: .combine)
             .accessibilityValue(isCurrent ? "En lecture" : "")
-            Button {
-                Task { await model.setKept(kind, position: item.position, kept: !item.kept) }
-            } label: {
+            if let keep {
+            Button(action: keep) {
                 Image(systemName: item.kept ? "checkmark.circle.fill" : "plus.circle")
                     .font(.title3)
                     .foregroundStyle(item.kept ? accent : Color.auraFaint)
@@ -404,6 +406,7 @@ struct DailyRow: View {
             }
             .buttonStyle(.borderless)
             .accessibilityLabel(item.kept ? "Gardé, ne plus garder" : "Garder dans ma bibliothèque")
+            }
         }
         .padding(.vertical, 2)
     }

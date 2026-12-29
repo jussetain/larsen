@@ -403,6 +403,8 @@ final class VideoSession: NSObject, VideoRemote, AVPlayerViewControllerDelegate 
             self.core.videoRemember(item: self.copy, audio: nil, subtitles: t.map { $0.forced ? "forced" : $0.language } ?? "off")
             self.reopen { self.subtitleTrack = t?.id ?? 0 }
         }
+        controls.position = { [weak self] in self?.positionMs ?? 0 }
+        controls.onChapter = { [weak self] c in self?.remoteSeek(to: Double(c.startMs) / 1000) }
         controls.onQuality = { [weak self] q in self?.reopen { self?.chosenKbps = q } }
     }
 
@@ -424,6 +426,7 @@ final class VideoSession: NSObject, VideoRemote, AVPlayerViewControllerDelegate 
         s.subtitleID = subtitleTrack ?? version.subtitles.first { $0.selected }?.id ?? 0
         s.kbps = kbps
         s.canCap = !fixed && copy.sourceId.hasPrefix("plex:")
+        s.chapters = version.chapters
         s.hasPrevious = neighbour(-1) != nil
         s.hasNext = neighbour(1) != nil
         controls.update(s)

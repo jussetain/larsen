@@ -62,6 +62,23 @@ impl LarsenCore {
         .await
     }
 
+    /// Titres proches d'un titre, le plus proche d'abord (vide si le serveur ne sait pas).
+    pub async fn similar_tracks(&self, track: Track) -> Res<Vec<Track>> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            let id = check_id(&track.id)?;
+            let src = &track.source_id;
+            let mut l = if is_plex(src) {
+                i.nearest(src, id, 50).await
+            } else {
+                subsonic::songs(arr(&i.ss_call(src, "getSimilarSongs", &[("id", id.to_string()), ("count", "50".into())]).await?["similarSongs"], "song"), src)
+            };
+            l.retain(|t| t.uid != track.uid);
+            Ok(l)
+        })
+        .await
+    }
+
     /// Radio d'un album : voisins soniques de quelques-uns de ses titres.
     pub async fn radio_for_album(&self, album: Album) -> Res<Vec<Track>> {
         let i = self.inner.clone();

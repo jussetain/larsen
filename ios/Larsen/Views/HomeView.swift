@@ -100,6 +100,7 @@ struct HomeView: View {
                     showSettings = true
                 }
             }
+            if HomeRow.shown("for-you", hidden) { RecoShelf() }
         case .video: VideoHomeShelves()
         case .library: libraryHeader
         case .albums: albumShelves

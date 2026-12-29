@@ -367,7 +367,7 @@ impl LarsenCore {
                     if !crate::is_plex(&c.source_id) {
                         return i.gregoarr_versions(c, &name).await.ok();
                     }
-                    match tokio::time::timeout(LIST_TIMEOUT, i.plex_get(&c.source_id, &format!("/library/metadata/{}?includeMarkers=1", c.id))).await {
+                    match tokio::time::timeout(LIST_TIMEOUT, i.plex_get(&c.source_id, &format!("/library/metadata/{}?includeMarkers=1&includeChapters=1", c.id))).await {
                         Ok(Ok(v)) => Some(plex::parse_versions(&v, c, &name)),
                         _ => None,
                     }
@@ -427,7 +427,8 @@ impl LarsenCore {
             let c = i.plex_live(&m).await?;
             let cap = larsen_index::rules::cap_for(max_kbps, version.bitrate.into());
             let cid = i.cfg().client_id;
-            let ask = |target| plex::video_stream(&c, &cid, &version.copy.id, version.media_index, offset_ms, cap, &uuid::Uuid::new_v4().to_string(), target);
+            let size = i.cfg().subtitle_size;
+            let ask = |target| plex::video_stream(&c, &cid, &version.copy.id, version.media_index, offset_ms, cap, &uuid::Uuid::new_v4().to_string(), target, size);
             if !version.hevc {
                 return Ok(ask(if h264 { VideoTarget::H264 } else { VideoTarget::Ts })?);
             }

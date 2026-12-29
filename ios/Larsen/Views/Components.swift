@@ -46,8 +46,9 @@ extension View {
     }
 
     /// Balayages et menu contextuel d'un titre.
-    func trackActions(_ track: Track) -> some View {
-        modifier(TrackActions(track: track))
+    /// `remove` : liste d'où une sélection peut être retirée (playlist modifiable).
+    func trackActions(_ track: Track, remove: (([Track]) async -> Void)? = nil) -> some View {
+        modifier(TrackActions(track: track, remove: remove))
     }
 }
 
@@ -282,9 +283,11 @@ struct RatingStars: View {
 struct TrackActions: ViewModifier {
     @Environment(Player.self) private var player
     let track: Track
+    var remove: (([Track]) async -> Void)?
 
     func body(content: Content) -> some View {
         content
+            .modifier(Selectable(track: track))
             .swipeActions(edge: .leading, allowsFullSwipe: true) {
                 Button {
                     player.playNext([track])
@@ -303,6 +306,11 @@ struct TrackActions: ViewModifier {
             }
             .contextMenu {
                 TrackMenuItems(track: track)
+                Button {
+                    TrackSelection.shared.start(track, remove: remove)
+                } label: {
+                    Label("Sélectionner", systemImage: "checkmark.circle")
+                }
             }
     }
 }
@@ -335,6 +343,13 @@ struct TrackMenuItems: View {
             Task { await player.startRadio { try await model.core.radioForTrack(track: track) } }
         } label: {
             Label("Radio du titre", systemImage: "dot.radiowaves.left.and.right")
+        }
+        if track.sourceId != Player.absent {
+            Button {
+                navigator.openMusic(LibraryRoute.similar(track))
+            } label: {
+                Label("Titres similaires", systemImage: "waveform")
+            }
         }
         Button {
             model.playlistRequest = PlaylistRequest(tracks: [track])
@@ -507,6 +522,8 @@ enum LibraryRoute: Hashable {
     case albums(title: String = "Albums", filter: AlbumFilter = AlbumFilter())
     case artists, playlists, liked, tracks, explore, offline
     case reco(RecoKind)
+    case recoList(String)
+    case similar(Track)
     case allAlbums, allArtists, allTracks
 
     @ViewBuilder var view: some View {
@@ -518,6 +535,8 @@ enum LibraryRoute: Hashable {
         case .tracks: TracksListView()
         case .explore: ExploreView()
         case let .reco(kind): DailyView(kind: kind)
+        case let .recoList(uid): RecoListView(uid: uid)
+        case let .similar(track): SimilarTracksView(track: track)
         case .offline: OfflineView()
         case .allAlbums: AllAlbumsView()
         case .allArtists: AllArtistsView()

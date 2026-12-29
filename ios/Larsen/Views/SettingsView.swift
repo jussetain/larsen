@@ -5,7 +5,7 @@ import SwiftUI
 
 /// Pages ouvertes depuis les réglages.
 enum SettingsPage: Hashable {
-    case logo, equalizer, home, offline, service, looks
+    case logo, equalizer, home, offline, service, looks, reco
 }
 
 struct SettingsView: View {
@@ -226,6 +226,8 @@ struct SettingsView: View {
 
                 ListensSection()
 
+                Section { NavigationLink("Recommandations", value: SettingsPage.reco) }
+
                 Section {
                     NavigationLink("Journal de lecture") { PlaybackLogView() }
                     Button("Vider les caches") {
@@ -259,6 +261,7 @@ struct SettingsView: View {
             switch page {
             case .logo: LogoSettingsView()
             case .looks: LooksSettingsView()
+            case .reco: RecoSettingsView()
             case .equalizer: EqualizerView()
             case .home: HomeSettingsView()
             case .offline: OfflineView()

@@ -714,9 +714,8 @@ final class Player {
                     return
                 }
                 setLevel(item, index)
-                let gain = String(format: "%+.1f dB", 20 * log10(level(index)))
-                log("Volume : \(gain)\(level(index) > 1 && item.equalizable == false ? " (flux converti : pas remonté)" : "")")
                 engine.insert(item, after: nil)
+                logLevel(item, index)
                 if autoplay {
                     activateSession()
                     engine.play()
@@ -1364,12 +1363,17 @@ final class Player {
             return
         }
         gainFactor = min(1, level(index))
-        if let item = engine.currentItem as? TrackItem, item.uid == t.uid { setLevel(item, index) }
+        if let item = engine.currentItem as? TrackItem, item.uid == t.uid {
+            setLevel(item, index)
+            logLevel(item, index)
+        }
         if let p = preloaded, queue.indices.contains(preloadedIndex) { setLevel(p, preloadedIndex) }
         learnLevel(t)
         // À plusieurs, pas de fondu : chacun change de titre au même moment.
         fadeOut = shared != nil ? 0 : preloadTarget.map { fadeBetween(settingSecs: fadeSeconds, a: t, b: queue[$0]) } ?? 0
     }
+
+    @ObservationIgnored private var loggedLevel: (String, Float)?
 
     /// Volume d'un titre de la file (règle du cœur) ; au-dessus de 1, à amplifier.
     private func level(_ i: Int) -> Float {
@@ -1382,6 +1386,14 @@ final class Player {
         guard item.boost.current != boost else { return }
         item.boost.current = boost
         attachEqualizer(item)
+    }
+
+    /// Une ligne de journal par titre, et une autre si son volume change en route.
+    private func logLevel(_ item: TrackItem, _ i: Int) {
+        let v = level(i)
+        guard loggedLevel?.0 != item.uid || loggedLevel?.1 != v else { return }
+        loggedLevel = (item.uid, v)
+        log("Volume : \(String(format: "%+.1f dB", 20 * log10(v)))\(v > 1 && item.equalizable == false ? " (flux converti : pas remonté)" : "")")
     }
 
     /// La liste ne donnait pas le volume mesuré du titre : on le demande au serveur, une fois.

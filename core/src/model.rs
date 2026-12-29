@@ -473,6 +473,48 @@ pub struct DailyTrack {
     pub track: Option<Track>,
 }
 
+/// Source de recommandations ajoutée à la main (reco.rs).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, uniffi::Record)]
+#[serde(default)]
+pub struct RecoSource {
+    /// Vide : nouvelle source.
+    pub id: String,
+    /// « listenbrainz » ou « url ».
+    pub kind: String,
+    pub name: String,
+    pub enabled: bool,
+    /// Adresse du JSPF (url).
+    pub url: String,
+    /// Nom d'utilisateur (listenbrainz).
+    pub user: String,
+    /// Nom de l'en-tête d'authentification (url), facultatif.
+    pub header: String,
+    /// Jeton ou valeur d'en-tête au trousseau.
+    #[serde(skip)]
+    pub has_secret: bool,
+}
+
+/// Playlist d'une source ajoutée à la main.
+#[derive(Debug, Clone, PartialEq, Default, uniffi::Record)]
+pub struct RecoList {
+    pub uid: String,
+    pub source_name: String,
+    pub title: String,
+    pub annotation: String,
+    pub image: Option<String>,
+    pub available_at: String,
+    pub seeds: Vec<String>,
+    pub can_keep: bool,
+    pub tracks: Vec<DailyTrack>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, uniffi::Record)]
+pub struct RecoResult {
+    pub lists: Vec<RecoList>,
+    /// Source en échec → message.
+    pub errors: std::collections::HashMap<String, String>,
+}
+
 pub(crate) fn uid(source: &str, id: &str) -> String {
     format!("{source}|{id}")
 }
@@ -685,6 +727,9 @@ pub struct VideoVersion {
     pub subtitles: Vec<VideoTrackOption>,
     /// Intro et générique repérés par le serveur.
     pub markers: Vec<VideoMarker>,
+    /// Chapitres du fichier.
+    #[serde(default)]
+    pub chapters: Vec<VideoChapter>,
     /// Fichier lisible tel quel par AVPlayer (conteneur et codecs).
     pub native: bool,
     /// Fichier d'origine (/library/parts/…) ; vide si inconnu.
@@ -815,6 +860,12 @@ pub struct VideoMarker {
     pub kind: MarkerKind,
     pub start_ms: u64,
     pub end_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct VideoChapter {
+    pub title: String,
+    pub start_ms: u64,
 }
 
 /// Personne citée par la fiche (distribution, réalisation).

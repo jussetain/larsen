@@ -5,6 +5,7 @@ import SwiftUI
 struct VideoSettingsSection: View {
     @Environment(AppModel.self) private var model
     @State private var languages = VideoLanguages(audio: "", subtitles: "")
+    @State private var size: UInt32 = 0
     @AppStorage(VideoQuality.wifiKey) private var wifi = 0
     @AppStorage(VideoQuality.cellularKey) private var cellular = 0
     @AppStorage(VideoOptions.autoNextKey) private var autoNext = true
@@ -28,6 +29,13 @@ struct VideoSettingsSection: View {
                 Text("Forcés seulement").tag("forced")
                 ForEach(Self.choices, id: \.self) { Text(Self.name($0)).tag($0) }
             }
+            Picker("Taille des sous-titres", selection: Binding(get: { size }, set: {
+                size = $0
+                model.core.setSubtitleSize(percent: $0)
+            })) {
+                Text("Choix du serveur").tag(UInt32(0))
+                ForEach([75, 100, 125, 150, 200] as [UInt32], id: \.self) { Text("\($0) %").tag($0) }
+            }
         } header: {
             Text("Films et séries").auraNote()
         } footer: {
@@ -41,7 +49,10 @@ struct VideoSettingsSection: View {
         } footer: {
             Text("Originale : le fichier tel quel, sans perte. Un plafond demande au serveur Plex de réduire les fichiers qui le dépassent. L'enchaînement s'arrête après 3 épisodes sans action de votre part. Sans le dernier réglage, un bouton propose de passer l'intro ou le générique quand le serveur les a repérés.").auraNote()
         }
-        .onAppear { languages = model.core.videoLanguages() }
+        .onAppear {
+            languages = model.core.videoLanguages()
+            size = model.core.subtitleSize()
+        }
     }
 
     private func quality(_ title: String, _ value: Binding<Int>) -> some View {

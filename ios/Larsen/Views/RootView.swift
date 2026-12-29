@@ -145,6 +145,10 @@ struct MiniPlayer: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        if TrackSelection.shared.active { SelectionBar() } else { bar }
+    }
+
+    private var bar: some View {
         HStack(spacing: 12) {
             ArtworkView(key: player.current?.artwork, size: 120, cornerRadius: AuraRadius.mini, placeholder: "waveform")
                 .frame(width: compact ? 30 : 40, height: compact ? 30 : 40)

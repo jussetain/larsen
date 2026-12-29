@@ -36,6 +36,7 @@ mod open;
 mod opus;
 mod pending;
 mod playlists;
+mod reco;
 mod remote;
 mod rules;
 mod plex;
@@ -147,6 +148,8 @@ struct Inner {
     index: index::IndexState,
     /// Volumes mesurés, appris titre par titre (rules.rs).
     levels: rules::Levels,
+    /// Recommandations ajoutées à la main (reco.rs).
+    reco: reco::State,
     /// Connexions Plex vérifiées récemment (serveur → heure) : le flux confié au lecteur part
     /// sur une adresse qui répond (l'adresse locale enregistrée en Wi-Fi est morte en 4G).
     live: Mutex<HashMap<String, Instant>>,
@@ -214,6 +217,7 @@ impl LarsenCore {
             link: Mutex::new(None),
             index: Default::default(),
             levels: Default::default(),
+            reco: Default::default(),
             cellular: AtomicBool::new(false),
             offline: Mutex::new(offline),
             offline_turn: AtomicU64::new(0),
@@ -915,6 +919,15 @@ impl LarsenCore {
 
     pub fn set_lrclib(&self, enabled: bool) {
         self.inner.update(|c| c.lrclib = enabled);
+    }
+
+    /// Taille des sous-titres incrustés, en % (0 : celle du serveur).
+    pub fn subtitle_size(&self) -> u32 {
+        self.inner.cfg().subtitle_size
+    }
+
+    pub fn set_subtitle_size(&self, percent: u32) {
+        self.inner.update(|c| c.subtitle_size = if percent == 0 { 0 } else { percent.clamp(50, 200) });
     }
 
     /// Débit maximal (kbit/s) : 0 (original), 320, 256, 192 ou 128.

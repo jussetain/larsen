@@ -18,7 +18,7 @@ final class VersionSheetTests: XCTestCase {
             (0..<n).map { VideoTrackOption(id: base + Int64($0), label: "Piste \($0)", language: "", selected: false, forced: false) }
         }
         return VideoVersion(copy: item(kind), serverName: "Démo", mediaIndex: index, partId: 0, label: label, width: 0, height: 0,
-                            audio: tracks(audio, 10), subtitles: tracks(subtitles, 20), markers: [], native: false, partKey: "", size: 0, bitrate: 0, hevc: false)
+                            audio: tracks(audio, 10), subtitles: tracks(subtitles, 20), markers: [], chapters: [], native: false, partKey: "", size: 0, bitrate: 0, hevc: false)
     }
 
     /// Affiche réellement la feuille : SwiftUI évalue alors son contenu et ses liaisons.

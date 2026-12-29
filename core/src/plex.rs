@@ -874,7 +874,7 @@ pub fn part_select_path(part_id: i64, audio: Option<i64>, subtitle: Option<i64>)
 }
 
 /// Flux HLS d'un film ou d'un épisode (fichier `media_index`), à partir de `offset_ms`.
-pub fn video_stream(c: &Conn, cid: &str, id: &str, media_index: u32, offset_ms: u64, cap: Option<(u32, &str)>, session: &str, target: VideoTarget) -> Result<StreamInfo, String> {
+pub fn video_stream(c: &Conn, cid: &str, id: &str, media_index: u32, offset_ms: u64, cap: Option<(u32, &str)>, session: &str, target: VideoTarget, subtitle_size: u32) -> Result<StreamInfo, String> {
     if id.is_empty() || !id.chars().all(|x| x.is_ascii_digit()) {
         return Err("Vidéo Plex invalide.".into());
     }
@@ -892,6 +892,9 @@ pub fn video_stream(c: &Conn, cid: &str, id: &str, media_index: u32, offset_ms: 
         .append_pair("subtitles", "burn")
         .append_pair("offset", &(offset_ms / 1000).to_string())
         .append_pair("X-Plex-Client-Profile-Extra", &target.profile());
+    if subtitle_size > 0 {
+        u.query_pairs_mut().append_pair("subtitleSize", &subtitle_size.to_string());
+    }
     // Plafond choisi : Plex ne réencode que si le fichier le dépasse. Sans plafond : l'original.
     if let Some((kbps, size)) = cap {
         u.query_pairs_mut().append_pair("maxVideoBitrate", &kbps.to_string()).append_pair("videoResolution", size);
@@ -1006,6 +1009,7 @@ pub fn parse_versions(v: &Value, copy: &VideoItem, server_name: &str) -> Vec<Vid
                 audio: of(2),
                 subtitles: of(3),
                 markers: markers(m),
+                chapters: chapters(m, "Chapter", "startTimeOffset", "tag"),
                 native: native_video(media, part, streams),
                 part_key: s(part, "key"),
                 size: n(part, "size").max(0) as u64,
@@ -1133,6 +1137,17 @@ pub fn tag_names(v: &Value, key: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// Chapitres du fichier, dans l'ordre ; un seul ne sert à rien.
+pub fn chapters(v: &Value, list: &str, start: &str, title: &str) -> Vec<VideoChapter> {
+    let mut l: Vec<(u64, String)> = arr(v, list).iter().map(|c| (n(c, start).max(0) as u64, s(c, title).trim().to_string())).collect();
+    l.sort_by_key(|c| c.0);
+    l.dedup_by_key(|c| c.0);
+    if l.len() < 2 {
+        return Vec::new();
+    }
+    l.into_iter().enumerate().map(|(i, (start_ms, t))| VideoChapter { title: if t.is_empty() { format!("Chapitre {}", i + 1) } else { t }, start_ms }).collect()
 }
 
 /// Intro et générique (includeMarkers=1).

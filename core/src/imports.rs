@@ -8,7 +8,7 @@ use futures::stream::{self, StreamExt};
 use serde_json::Value;
 
 /// Espace de noms de Larsen dans un JSPF (emplacement Plex d'un titre).
-const LARSEN_NS: &str = "https://github.com/jussetain/larsen/jspf";
+pub(crate) const LARSEN_NS: &str = "https://github.com/jussetain/larsen/jspf";
 /// Titres cherchés en même temps.
 const PARALLEL: usize = 6;
 /// Au-delà, le fichier n'est pas une playlist raisonnable.
@@ -37,7 +37,7 @@ impl LarsenCore {
 }
 
 /// Texte d'une valeur JSON quelconque ("" pour null, objets, tableaux).
-fn val_str(v: &Value) -> String {
+pub(crate) fn val_str(v: &Value) -> String {
     match v {
         Value::String(s) => s.trim().to_string(),
         Value::Number(n) => n.to_string(),
@@ -47,7 +47,7 @@ fn val_str(v: &Value) -> String {
 }
 
 /// Entier positif (nombre, décimal arrondi ou texte) ; 0 sinon.
-fn val_u64(v: &Value) -> u64 {
+pub(crate) fn val_u64(v: &Value) -> u64 {
     match v {
         Value::Number(n) => n.as_u64().or_else(|| n.as_f64().filter(|f| *f >= 0.0).map(|f| f.round() as u64)).unwrap_or(0),
         Value::String(s) => s.trim().parse::<f64>().ok().filter(|f| *f >= 0.0).map(|f| f.round() as u64).unwrap_or(0),
@@ -56,7 +56,7 @@ fn val_u64(v: &Value) -> u64 {
 }
 
 /// Liste de textes (un texte seul compte pour une liste d'un élément).
-fn val_strs(v: &Value) -> Vec<String> {
+pub(crate) fn val_strs(v: &Value) -> Vec<String> {
     match v {
         Value::Array(a) => a.iter().map(val_str).filter(|s| !s.is_empty()).collect(),
         Value::String(s) if !s.trim().is_empty() => vec![s.trim().to_string()],
@@ -73,7 +73,7 @@ fn mbid_in(s: &str) -> Option<String> {
 }
 
 /// Extension `ns` d'un objet JSPF : objet (ListenBrainz) ou tableau d'objets (spécification XSPF) fusionnés.
-fn ext(o: &Value, ns: &str) -> Value {
+pub(crate) fn ext(o: &Value, ns: &str) -> Value {
     match o.get("extension").and_then(|e| e.get(ns)) {
         Some(Value::Object(m)) => Value::Object(m.clone()),
         Some(Value::Array(a)) => {
@@ -120,16 +120,21 @@ fn jspf_playlist(v: &Value) -> ImportedPlaylist {
 
 /// Un document JSPF : une playlist, une liste de playlists, ou un tableau.
 fn jspf_doc(v: &Value) -> Result<Vec<ImportedPlaylist>, String> {
+    Ok(jspf_items(v)?.into_iter().map(jspf_playlist).collect())
+}
+
+/// Les playlists d'un document JSPF, telles quelles.
+pub(crate) fn jspf_items(v: &Value) -> Result<Vec<&Value>, String> {
     let items: Vec<&Value> = match v {
         Value::Array(a) => a.iter().collect(),
         Value::Object(o) if o.get("playlists").is_some_and(Value::is_array) => o["playlists"].as_array().unwrap().iter().collect(),
         Value::Object(o) if o.get("playlist").is_some_and(Value::is_object) || o.contains_key("track") || o.contains_key("title") => vec![v],
         _ => return Err("ce n'est pas du JSPF (clé « playlist » ou « playlists » attendue)".into()),
     };
-    Ok(items.into_iter().filter(|x| x.is_object()).map(jspf_playlist).collect())
+    Ok(items.into_iter().filter(|x| x.is_object()).collect())
 }
 
-fn unescape_xml(s: &str) -> String {
+pub(crate) fn unescape_xml(s: &str) -> String {
     if !s.contains('&') {
         return s.to_string();
     }

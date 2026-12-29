@@ -94,6 +94,10 @@ pub struct Config {
     /// Même réglage en données mobiles ; vide : comme en Wi-Fi.
     pub max_bitrate_cellular: Option<u32>,
     pub listens: listens::Cfg,
+    /// Sources de recommandations ajoutées à la main (leur secret : dans le trousseau).
+    pub reco: Vec<crate::model::RecoSource>,
+    /// Taille des sous-titres incrustés par Plex, en % (0 : celle du serveur).
+    pub subtitle_size: u32,
     /// Nom d'utilisateur Last.fm connecté (clé, secret et session : dans le trousseau).
     pub lastfm_user: String,
 }

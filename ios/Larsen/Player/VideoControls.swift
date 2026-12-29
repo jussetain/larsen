@@ -13,6 +13,7 @@ struct VideoControlsState {
     var subtitleID: Int64 = 0
     var kbps: UInt32 = 0
     var canCap = false
+    var chapters: [VideoChapter] = []
     var hasPrevious = false
     var hasNext = false
 }
@@ -25,6 +26,9 @@ final class VideoControlsView: UIView, UIGestureRecognizerDelegate {
     var onSubtitle: ((VideoTrackOption?) -> Void)?
     var onQuality: ((UInt32) -> Void)?
     var onSkip: (() -> Void)?
+    var onChapter: ((VideoChapter) -> Void)?
+    /// Position lue au moment où le menu s'ouvre.
+    var position: () -> UInt64 = { 0 }
     var onNextNow: (() -> Void)?
     var onCancelNext: (() -> Void)?
     /// Toute touche de l'écran (une action remet à zéro l'enchaînement des épisodes).
@@ -34,7 +38,7 @@ final class VideoControlsView: UIView, UIGestureRecognizerDelegate {
     private let bar = UIStackView()
     private let previousButton = VideoControlsView.round("backward.end.fill", "Épisode précédent")
     private let nextButton = VideoControlsView.round("forward.end.fill", "Épisode suivant")
-    private let options = VideoControlsView.round("captions.bubble", "Audio, sous-titres et qualité")
+    private let options = VideoControlsView.round("captions.bubble", "Audio, sous-titres, chapitres et qualité")
     private let skip = VideoControlsView.pill()
     private let card = UIStackView()
     private let cardTitle = UILabel()
@@ -173,6 +177,16 @@ final class VideoControlsView: UIView, UIGestureRecognizerDelegate {
             menus.append(UIMenu(title: "Sous-titres", image: UIImage(systemName: "captions.bubble"), children: [none] + s.subtitles.map { t in
                 UIAction(title: t.forced && !t.label.localizedCaseInsensitiveContains("forc") ? "\(t.label) (forcés)" : t.label, state: t.id == s.subtitleID ? .on : .off) { [weak self] _ in self?.onSubtitle?(t) }
             }))
+        }
+        if !s.chapters.isEmpty {
+            let list = s.chapters
+            menus.append(UIMenu(title: "Chapitres", image: UIImage(systemName: "list.bullet"), children: [UIDeferredMenuElement.uncached { [weak self] done in
+                let at = self?.position() ?? 0
+                let now = list.lastIndex { $0.startMs <= at }
+                done(list.enumerated().map { i, c in
+                    UIAction(title: c.title, subtitle: formatDuration(ms: c.startMs), state: i == now ? .on : .off) { [weak self] _ in self?.onChapter?(c) }
+                })
+            }]))
         }
         if s.canCap {
             menus.append(UIMenu(title: "Qualité", image: UIImage(systemName: "dial.medium"), children: VideoQuality.choices.map { q in

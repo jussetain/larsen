@@ -206,6 +206,7 @@ final class AppModel {
             recos = [:]
             return
         }
+        Task { await loadRecoLists(force: force) }
         let service = core.listensStatus()
         if let blocked = DailyState.blocked(url: service.url, daily: service.daily) {
             dailyRun += 1
@@ -232,6 +233,41 @@ final class AppModel {
             guard run == dailyRun else { return }
             recos[kind] = reco(kind).failing(describe(error))
             dailyLoadedAt = nil // réessai au prochain retour dans l'app ; playlist connue gardée
+        }
+    }
+
+    /// « Pour vous » : playlists des sources ajoutées à la main, et sources en échec.
+    private(set) var recoLists: [RecoList] = []
+    private(set) var recoErrors: [String: String] = [:]
+    @ObservationIgnored private var recoLoadedAt: Date?
+    @ObservationIgnored private var recoRun = 0
+
+    /// Ces playlists changent au plus une fois par jour, et chacun de leurs titres est cherché
+    /// partout : sans `force`, pas plus d'une fois par heure.
+    func loadRecoLists(force: Bool = false) async {
+        let active = core.recoSources().contains(where: \.enabled)
+        if active, !force, let t = recoLoadedAt, Date().timeIntervalSince(t) < 3600 { return }
+        recoRun += 1
+        let run = recoRun
+        recoLoadedAt = Date()
+        let r = active ? await core.recoPlaylists() : RecoResult(lists: [], errors: [:])
+        guard run == recoRun else { return }
+        // Source en panne : ses playlists déjà affichées restent.
+        recoLists = r.lists + recoLists.filter { l in r.errors.keys.contains { l.uid.hasPrefix($0 + ":") } }
+        recoErrors = r.errors
+    }
+
+    func keepReco(_ uid: String, position: UInt32, kept: Bool) async {
+        func set(_ v: Bool) {
+            guard let i = recoLists.firstIndex(where: { $0.uid == uid }), let k = recoLists[i].tracks.firstIndex(where: { $0.position == position }) else { return }
+            recoLists[i].tracks[k].kept = v
+        }
+        set(kept)
+        do {
+            try await core.recoKeep(uid: uid, position: position, kept: kept)
+        } catch {
+            set(!kept)
+            toast(describe(error))
         }
     }
 

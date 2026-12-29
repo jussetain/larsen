@@ -410,6 +410,7 @@ impl Inner {
             audio: Vec::new(),
             subtitles: Vec::new(),
             markers: Vec::new(),
+            chapters: crate::plex::chapters(m, "chapters", "startMs", "title"),
             native: false,
             part_key: String::new(),
             size: 0,
