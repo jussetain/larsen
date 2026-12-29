@@ -3,7 +3,7 @@
 
 import SwiftUI
 
-/// Une version du logo, coins arrondis comme sur l'écran d'accueil.
+/// Aperçu de l'icône, coins arrondis comme sur l'écran d'accueil (réglages seulement).
 struct LogoImage: View {
     var choice: LogoChoice
     var appearance: LogoAppearance = .system
@@ -19,14 +19,29 @@ struct LogoImage: View {
     }
 }
 
-/// Logo choisi dans les réglages, tel qu'il apparaît dans l'app.
+/// Logo tel qu'il apparaît dans l'app : le ruban, sans fond.
+struct LogoSymbol: View {
+    var choice: LogoChoice
+    var appearance: LogoAppearance = .system
+    var size: CGFloat
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Image(decorative: choice.symbolName(appearance.variant(scheme)))
+            .resizable()
+            .interpolation(.high)
+            .frame(width: size, height: size)
+    }
+}
+
+/// Logo choisi dans les réglages.
 struct LarsenMark: View {
     var size: CGFloat = 64
     @Environment(LogoModel.self) private var logo
     @AppStorage(LogoAppearance.key) private var appearance = LogoAppearance.system.rawValue
 
     var body: some View {
-        LogoImage(choice: logo.choice, appearance: LogoAppearance(rawValue: appearance) ?? .system, size: size)
+        LogoSymbol(choice: logo.choice, appearance: LogoAppearance(rawValue: appearance) ?? .system, size: size)
     }
 }
 
@@ -46,10 +61,13 @@ struct LogoSettingsView: View {
             Group {
                 Section {
                     AuraHeaderLayout(spacing: 16) {
-                        LogoImage(choice: wanted, appearance: appearance, size: 128)
-                            .accessibilityElement()
-                            .accessibilityAddTraits(.isImage)
-                            .accessibilityLabel("Aperçu du logo : \(wanted.label), apparence \(appearance.label)")
+                        HStack(alignment: .top, spacing: 16) {
+                            preview("Icône") { LogoImage(choice: wanted, size: 96) }
+                            preview("Dans l'app") { LogoSymbol(choice: wanted, appearance: appearance, size: 96) }
+                        }
+                        .accessibilityElement()
+                        .accessibilityAddTraits(.isImage)
+                        .accessibilityLabel("Aperçu de l'icône et du logo dans l'app : \(wanted.label), apparence \(appearance.label)")
                     } info: {
                         actions
                     }
@@ -91,6 +109,13 @@ struct LogoSettingsView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(logo.failure ?? "")
+        }
+    }
+
+    private func preview<V: View>(_ title: String, @ViewBuilder image: () -> V) -> some View {
+        VStack(spacing: 8) {
+            image()
+            Text(title).auraNote()
         }
     }
 

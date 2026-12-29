@@ -47,6 +47,9 @@ final class LogoTests: XCTestCase {
         for c in all {
             for v in ["clair", "sombre", "teinte"] {
                 XCTAssertNotNil(UIImage(named: c.imageName(v)), "\(c.iconName) \(v)")
+                let symbol = UIImage(named: c.symbolName(v))
+                XCTAssertNotNil(symbol, "\(c.iconName) \(v), sans fond")
+                XCTAssertNotEqual(symbol?.cgImage?.alphaInfo, CGImageAlphaInfo.none)
             }
             XCTAssertEqual(LogoChoice(iconName: c.iconName), c)
         }
