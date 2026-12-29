@@ -457,6 +457,7 @@ pub fn run() {
             listens::listens_add,
             greg::greg_features,
             greg::greg_switch,
+            greg::greg_request,
             reco::reco_sources,
             reco::reco_save,
             reco::reco_remove,

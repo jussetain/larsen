@@ -41,12 +41,18 @@
   // riche reste masqué tant que le serveur ne l'annonce pas.
   const feat = (f) => !!ST?.servers?.find((s) => s.source === ST.active)?.features?.includes(f);
   const fromGreg = (it) => !it?.src || it.src.kind === 'gregoarr';
+  // Demander un film ou une série : la recherche du gregoarr lié s'ouvre dans le navigateur, titre
+  // prérempli (Rust construit l'adresse). CAN_ASK : un gregoarr est lié.
+  let CAN_ASK = false;
+  const checkAsk = () => invoke('greg_request', { query: '', kind: 'movie', open: false }).then((v) => { CAN_ASK = !!v; }, () => { CAN_ASK = false; });
+  const askRows = (q) => (CAN_ASK ? `<div class="v-sr v-ask">${[['movie', 'Demander un film sur gregoarr'], ['show', 'Demander une série sur gregoarr']].map(([k, t]) => `<button class="btn-pill" data-act="v-ask" data-kind="${k}" data-q="${esc(q)}">${t}</button>`).join('')}</div>` : '');
   const openWeb = (url) => invoke('sys_open_url', { url }).catch((e) => toast(String(e)));
   const get = (endpoint, params) => invoke('video_get', {
     endpoint, params: Object.entries(params || {}).filter(([, v]) => v != null && v !== '').map(([k, v]) => [k, String(v)]),
   });
   async function refresh(force = false) {
     try { ST = await invoke('video_status', { refresh: force }); } catch { ST = null; }
+    await checkAsk();
     $$('.nav-item[data-go="movies"], .nav-item[data-go="shows"], .nav-group[data-group="video"]').forEach((n) => { n.hidden = !on(); });
     window.OndeSources?.paint();
     return on();
@@ -182,15 +188,16 @@
       after: (root) => pager(root, { total, load: async (offset) => (await get(endpoint, { ...q, offset })).items || [] }),
     };
   }
+  const askPill = (kind) => (CAN_ASK ? `<button class="btn-pill" data-act="v-ask" data-kind="${kind}" data-q="">Demander sur gregoarr</button>` : '');
   let hasAnime = null; // l'onglet « Animés » n'apparaît que s'il y en a
   const VIDEO_VIEWS = {
-    movies: () => gridView({ title: 'Films', key: 'movies', endpoint: 'movies', empty: 'Aucun film' }),
+    movies: () => gridView({ title: 'Films', key: 'movies', endpoint: 'movies', empty: 'Aucun film', head: askPill('movie') }),
     async shows() {
       if (hasAnime == null) { try { hasAnime = ((await get('shows', { kind: 'anime', limit: 1 })).total || 0) > 0; } catch { hasAnime = false; } }
       const kind = hasAnime && localStorage.getItem('onde.video.showKind') === 'anime' ? 'anime' : 'series';
       return gridView({
         title: 'Séries', key: 'shows', endpoint: 'shows', params: hasAnime ? { kind } : {},
-        head: hasAnime ? seg('v-kind', [['series', 'Séries'], ['anime', 'Animés']], kind) : '', empty: kind === 'anime' ? 'Aucun animé' : 'Aucune série',
+        head: (hasAnime ? seg('v-kind', [['series', 'Séries'], ['anime', 'Animés']], kind) : '') + askPill('show'), empty: kind === 'anime' ? 'Aucun animé' : 'Aucune série',
       });
     },
     async movie(id) {
@@ -236,7 +243,7 @@
     async vsearch(q) {
       const r = await get('search', { q });
       const mv = r.movies || [], sh = r.shows || [], ep = r.episodes || [];
-      if (!mv.length && !sh.length && !ep.length) return { html: `<div class="page">${emptyState('Aucun résultat', `Rien trouvé pour « ${q} ».`)}</div>` };
+      if (!mv.length && !sh.length && !ep.length) return { html: `<div class="page">${emptyState('Aucun résultat', `Rien trouvé pour « ${q} ».`)}${askRows(q)}</div>` };
       const rows = (list) => `<div class="v-eps">${list.map((e) => episodeRow(e, { showTitle: true })).join('')}</div>`;
       const best = bestOf(q, mv, sh);
       let html = `<div class="page lib-page"><div class="page-head"><div><div class="kicker">Recherche · Films et séries</div><h1 class="page-title">« ${esc(q)} »</h1></div></div>`;
@@ -253,7 +260,7 @@
       html += shelf('Films', mv, posterCard) + shelf('Séries', sh, posterCard);
       const rest = best ? ep.slice(4) : ep;
       if (rest.length) html += `<section class="shelf"><div class="shelf-head"><h2>${best ? 'Autres épisodes' : 'Épisodes'}</h2></div>${rows(rest)}</section>`;
-      return { html: `${html}</div>` };
+      return { html: `${html}${askRows(q)}</div>` };
     },
   };
   // Saison affichée d'une série : celle choisie, sinon celle de l'épisode à regarder, sinon la première qui a un fichier.
@@ -568,15 +575,20 @@
   const searchTail = (q) => (on() && FOUND.get(q)?.tail) || '';
   function placeSearch(root, q) {
     const cur = H.stack[H.i], e = FOUND.get(q);
-    if (!e || cur?.name !== 'search' || cur.arg !== q) return;
+    if (cur?.name !== 'search' || cur.arg !== q) return;
+    // Demandes : toujours en fin de page, même sans résultat ni bibliothèque vidéo.
+    const ask = () => { const p = $('.page', root); if (p && !$('.v-ask', root)) p.insertAdjacentHTML('beforeend', askRows(q)); };
+    ask();
+    if (!e) return;
     const page = $('.page', root), head = $('.page-head', root);
     if (!head) {
       // Page « Aucun résultat » de la musique : remplacée s'il y a de la vidéo.
       if (e.top || e.tail) ($('.view', root) || root).innerHTML = `<div class="page lib-page"><div class="page-head"><div><div class="kicker">Recherche</div><h1 class="page-title">« ${esc(q)} »</h1></div></div>${e.top}${e.tail}</div>`;
+      ask();
       return;
     }
     if (e.top && !$('.v-sr:not(.v-sr-tail)', root)) head.insertAdjacentHTML('afterend', e.top);
-    if (e.tail && !$('.v-sr-tail', root)) page?.insertAdjacentHTML('beforeend', e.tail);
+    if (e.tail && !$('.v-sr-tail', root)) ($('.v-ask', root) || page)?.insertAdjacentHTML($('.v-ask', root) ? 'beforebegin' : 'beforeend', e.tail);
   }
   // Accueil : « Reprendre », films et séries récents, avant les étagères de musique.
   let homeHtml = '';
@@ -613,7 +625,7 @@
       // pour que films et séries soient en place dès le premier affichage.
       if (top) await Promise.race([top, new Promise((res) => setTimeout(res, 300))]);
       const out = await baseSearch(q);
-      return { html: out.html, after: (root) => { const r = out.after?.(root); top?.then(() => placeSearch(root, q)); tail?.then(() => placeSearch(root, q)); return r; } };
+      return { html: out.html, after: (root) => { const r = out.after?.(root); if (q) placeSearch(root, q); top?.then(() => placeSearch(root, q)); tail?.then(() => placeSearch(root, q)); return r; } };
     };
   });
 
@@ -671,6 +683,7 @@
     'v-mpv-remove': removeMpv,
     'v-dedup-copy': async () => { try { await navigator.clipboard.writeText(JSON.stringify(DEDUP, null, 2)); toast('Rapport copié'); } catch (e) { toast(String(e)); } },
     'v-trailer': (el) => { const t = trailerOf(el.closest('.v-detail')?.__of); if (t) openWeb(`https://www.youtube.com/watch?v=${t.key}`); },
+    'v-ask': (el) => invoke('greg_request', { query: el.dataset.q || '', kind: el.dataset.kind || 'movie', open: true }).catch((e) => toast(String(e))),
     'v-web': (el) => { if (/^https:\/\//.test(el.dataset.url || '')) openWeb(el.dataset.url); },
     'v-play': (el) => {
       const id = idOf(el.dataset.id), p = PICK.get(String(id)) || {};

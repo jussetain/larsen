@@ -322,10 +322,47 @@ pub async fn greg_switch(id: String, key: String, on: bool, handle: AppHandle, a
     Ok(())
 }
 
+/// Recherche dans l'interface web de gregoarr, titre prérempli (même adresse que sur iPhone).
+pub fn search_page(base: &str, query: &str, kind: &str) -> Option<String> {
+    let mut u = reqwest::Url::parse(&format!("{}/search", crate::listens::norm_url(base).trim_end_matches('/'))).ok().filter(|u| matches!(u.scheme(), "http" | "https"))?;
+    let q = query.trim();
+    if !q.is_empty() {
+        u.query_pairs_mut().append_pair("q", q);
+    }
+    u.query_pairs_mut().append_pair("type", if kind == "movie" { "movie" } else { "tv" });
+    Some(u.to_string())
+}
+
+/// Page du gregoarr lié où demander un film ou une série : la source connectée par clé d'appareil,
+/// sinon l'ancien service musical. `open` : l'ouvre dans le navigateur. Rend false s'il n'y en a pas.
+/// L'adresse vient des réglages, jamais de la page.
+#[tauri::command]
+pub async fn greg_request(query: String, kind: String, open: bool, handle: AppHandle, app: State<'_, App>, gl: State<'_, Listens>) -> Result<bool, String> {
+    let base = app.snapshot().sources.into_iter().find(|s| s.gregoarr && s.auth == "apikey").map(|s| s.url).or_else(|| {
+        let c = gl.cfg();
+        (matches!(c.kind.as_str(), "" | "gregoarr") && !c.url.trim().is_empty()).then_some(c.url)
+    });
+    let Some(page) = base.and_then(|b| search_page(&b, &query, &kind)) else { return Ok(false) };
+    if open {
+        use tauri_plugin_opener::OpenerExt;
+        handle.opener().open_url(page, None::<&str>).map_err(|e| e.to_string())?;
+    }
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn page_de_demande() {
+        assert_eq!(search_page("https://g.example/", " Dune ", "movie").as_deref(), Some("https://g.example/search?q=Dune&type=movie"));
+        assert_eq!(search_page("g.example:8080", "", "show").as_deref(), Some("http://g.example:8080/search?type=tv"));
+        assert_eq!(search_page("https://g.example", "a&b c", "show").as_deref(), Some("https://g.example/search?q=a%26b+c&type=tv"));
+        assert_eq!(search_page("file:///c:/x", "x", "movie"), None);
+        assert_eq!(search_page("", "x", "movie"), None);
+    }
 
     fn body() -> Value {
         json!({ "api": 1, "auth": "device", "server": { "sid": "s1", "name": "Salon", "version": "0.65.0" },
