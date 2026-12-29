@@ -60,6 +60,8 @@ tauri-plugin-global-shortcut = "2"
 discord-rich-presence = "1"
 # Vidéo : client de l'API lecteur de gregoarr et pilotage de mpv (src/video.rs)
 larsen-video = { path = "video" }
+# Hors ligne : espace libre du disque avant un téléchargement (src/offline.rs)
+fs4 = "0.13"
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 
 [target.'cfg(windows)'.dependencies]

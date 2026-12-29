@@ -39,6 +39,9 @@ pub struct Desktop {
     close_item: Mutex<Option<CheckMenuItem<Wry>>>,
     #[cfg(windows)]
     smtc: Mutex<Option<souvlaki::MediaControls>>,
+    /// Grande icône posée sur la fenêtre (poignée Windows, 0 : celle du programme).
+    #[cfg(windows)]
+    big_icon: Mutex<isize>,
 }
 
 fn emit_media(app: &AppHandle, v: Value) {
@@ -64,6 +67,8 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
         close_item: Mutex::new(None),
         #[cfg(windows)]
         smtc: Mutex::new(None),
+        #[cfg(windows)]
+        big_icon: Mutex::new(0),
     };
 
     // ── Zone de notification ──
@@ -235,9 +240,75 @@ pub fn desktop_quit(app: AppHandle) {
     app.exit(0);
 }
 
+/// Icône de la fenêtre et de la zone de notification, d'après le logo choisi (Réglages › Apparence).
+/// La page envoie deux PNG carrés : `big` (barre des tâches, changement de fenêtre) et `small`
+/// (zone de notification, petite icône de la fenêtre). L'icône du fichier, du raccourci et de
+/// l'installateur ne change pas : elle est dans le programme.
+#[tauri::command]
+pub fn desktop_set_icon(big: Vec<u8>, small: Vec<u8>, window: WebviewWindow, d: State<Desktop>) -> Result<(), String> {
+    const MAX: usize = 1 << 20;
+    if big.is_empty() || small.is_empty() || big.len() > MAX || small.len() > MAX {
+        return Err("Icône refusée.".into());
+    }
+    let decode = |b: &[u8]| -> Result<tauri::image::Image<'static>, String> {
+        let i = image::load_from_memory_with_format(b, image::ImageFormat::Png).map_err(|_| "Icône illisible.".to_string())?.into_rgba8();
+        let (w, h) = i.dimensions();
+        if w != h || !(16..=512).contains(&w) {
+            return Err("Icône refusée.".into());
+        }
+        Ok(tauri::image::Image::new_owned(i.into_raw(), w, h))
+    };
+    let (large, little) = (decode(&big)?, decode(&small)?);
+    if let Some(t) = d.tray.lock().unwrap().as_ref() {
+        t.set_icon(Some(little.clone())).map_err(|e| e.to_string())?;
+    }
+    // Windows : Tauri ne pose que la petite icône ; la grande (barre des tâches) est posée ici.
+    #[cfg(windows)]
+    {
+        window.set_icon(little).map_err(|e| e.to_string())?;
+        let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+        let old = std::mem::replace(&mut *d.big_icon.lock().unwrap(), win_icon::set_big(hwnd, &big));
+        win_icon::destroy(old);
+        let _ = large;
+    }
+    #[cfg(not(windows))]
+    {
+        window.set_icon(large).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Grande icône d'une fenêtre Windows (WM_SETICON, ICON_BIG) à partir d'un PNG.
+#[cfg(windows)]
+mod win_icon {
+    use std::ffi::c_void;
+    #[link(name = "user32")]
+    extern "system" {
+        fn CreateIconFromResourceEx(bits: *const u8, len: u32, icon: i32, ver: u32, cx: i32, cy: i32, flags: u32) -> *mut c_void;
+        fn SendMessageW(h: *mut c_void, msg: u32, w: usize, l: isize) -> isize;
+        fn DestroyIcon(h: *mut c_void) -> i32;
+    }
+    /// Rend la poignée de l'icône posée (0 si Windows l'a refusée : l'icône d'avant reste).
+    pub fn set_big(hwnd: isize, png: &[u8]) -> isize {
+        // 0x00030000 : format d'icône moderne (PNG accepté) ; taille 0 : celle de l'image.
+        let icon = unsafe { CreateIconFromResourceEx(png.as_ptr(), png.len() as u32, 1, 0x0003_0000, 0, 0, 0) };
+        if !icon.is_null() {
+            unsafe { SendMessageW(hwnd as *mut c_void, 0x0080, 1, icon as isize) };
+        }
+        icon as isize
+    }
+    pub fn destroy(icon: isize) {
+        if icon != 0 {
+            unsafe { DestroyIcon(icon as *mut c_void) };
+        }
+    }
+}
+
 /// Bascule la fenêtre principale en mini-lecteur (petite, toujours au premier plan) et inversement.
 #[tauri::command]
-pub fn desktop_mini(on: bool, window: WebviewWindow, d: State<Desktop>) -> Result<(), String> {
+pub fn desktop_mini(on: bool, size: Option<(f64, f64)>, window: WebviewWindow, d: State<Desktop>) -> Result<(), String> {
+    // Taille demandée (image dans l'image de la vidéo), bornée ; sinon celle du mini-lecteur.
+    let (w, h) = size.map(|(w, h)| (w.clamp(320.0, 960.0), h.clamp(100.0, 540.0))).unwrap_or(MINI_SIZE);
     let e = |e: tauri::Error| e.to_string();
     let mut saved = d.mini.lock().unwrap();
     if on {
@@ -253,7 +324,7 @@ pub fn desktop_mini(on: bool, window: WebviewWindow, d: State<Desktop>) -> Resul
         }
         let _ = window.set_fullscreen(false);
         window.set_min_size(Some(LogicalSize::new(320.0, 100.0))).map_err(e)?;
-        window.set_size(LogicalSize::new(MINI_SIZE.0, MINI_SIZE.1)).map_err(e)?;
+        window.set_size(LogicalSize::new(w, h)).map_err(e)?;
         window.set_always_on_top(true).map_err(e)?;
     } else {
         window.set_always_on_top(false).map_err(e)?;

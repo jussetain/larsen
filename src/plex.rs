@@ -14,6 +14,8 @@ pub const PRODUCT: &str = "Larsen";
 #[serde(default)]
 pub struct Config {
     pub client_id: String,
+    /// Jeton du compte : au trousseau (secrets.rs), jamais écrit ici ni envoyé à la page.
+    #[serde(skip_serializing)]
     pub user_token: Option<String>,
     pub server: Option<ServerInfo>,
     /// « Bibliothèque commune » : bibliothèques des autres serveurs (voir multi.rs).
@@ -46,6 +48,10 @@ pub struct VideoCfg {
     pub mpv_path: String,
     /// Passthrough audio (S/PDIF, HDMI) : le son part tel quel vers l'ampli.
     pub passthrough: bool,
+    /// Qualité vidéo sur le réseau local : vide = fichier d'origine, sinon plafond en kbit/s.
+    pub quality_local: String,
+    /// Qualité vidéo à distance : vide = fichier d'origine, sinon plafond en kbit/s.
+    pub quality_remote: String,
     /// Langues audio préférées (« fr,en »).
     pub alang: String,
     /// Langues de sous-titres préférées.
@@ -83,6 +89,8 @@ pub struct ServerInfo {
     pub name: String,
     pub machine_id: String,
     pub uri: String,
+    /// Jeton du serveur : au trousseau (secrets.rs), jamais écrit dans un fichier ni envoyé à la page.
+    #[serde(skip_serializing)]
     pub token: String,
     /// Type de connexion retenue : "local", "remote", "relay" ou "manual" (vide : ancienne config).
     pub kind: String,
@@ -194,7 +202,7 @@ pub(crate) async fn resources(http: &Client, cid: &str, tok: &str) -> Result<Vec
     .await
     .map_err(|e| format!("Impossible de joindre plex.tv : {e}"))?;
     if r.status().as_u16() == 401 {
-        return Err("Session Plex expirée, reconnecte-toi.".into());
+        return Err("Session Plex expirée. Reconnectez-vous.".into());
     }
     if !r.status().is_success() {
         return Err(format!("plex.tv a répondu {}", r.status()));

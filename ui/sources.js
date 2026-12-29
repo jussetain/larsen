@@ -354,6 +354,7 @@
         text: 'La source est retirée de Larsen et son mot de passe effacé du trousseau. Rien n’est supprimé sur le serveur.' });
       if (!ok) return;
       try { await invoke('sources_remove', { id }); } catch (err) { return toast(String(err)); }
+      await window.OndeOffline?.askPurge((e) => e.server === `ss:${id}` || e.server === `greg:${id}`, `« ${s.name} »`);
       toast(`Source « ${s.name} » retirée`);
       if (id === S.home) { saveQueue(); return location.reload(); }
       if (S.browse === id) window.OndeMulti?.switchTo(S.home);

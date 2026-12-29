@@ -85,16 +85,13 @@ pub fn iso(unix: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
 }
 
-/// Image d'un élément, réduite par le serveur. L'URL porte le jeton de CE serveur (comme les
-/// pochettes de la musique).
+/// Image d'un élément, réduite par le serveur et servie à la page par Rust (stream.rs, route
+/// « img ») : l'adresse ne porte pas de jeton.
 fn image(s: &ServerInfo, path: &str, w: u32, h: u32) -> String {
-    if path.is_empty() || !path.starts_with('/') {
+    if path.is_empty() {
         return String::new();
     }
-    let base = format!("{}/photo/:/transcode", s.uri);
-    reqwest::Url::parse_with_params(&base, [("width", w.to_string().as_str()), ("height", h.to_string().as_str()), ("minSize", "1"), ("upscale", "1"), ("url", path), ("X-Plex-Token", s.token.as_str())])
-        .map(String::from)
-        .unwrap_or_default()
+    crate::stream::image_url(&s.machine_id, path, w, h)
 }
 
 /// Identifiants externes d'une fiche (`Guid[]`, avec `includeGuids=1`) : (tmdb, imdb, tvdb).
@@ -358,6 +355,57 @@ pub fn play(md: &Value, s: &ServerInfo) -> Option<Play> {
     })
 }
 
+/// Clé de l'épisode (saison, numéro) parmi les épisodes d'une série (`allLeaves`).
+pub fn episode_key(leaves: &[Value], season: i64, number: i64) -> Option<i64> {
+    larsen_index::rules::episode_key(leaves, season, number)
+}
+
+/// Adresse du flux converti par le serveur (HLS), plafonné en débit et en définition. Comme
+/// l'adresse du fichier d'origine, elle porte le jeton et ne quitte jamais Rust.
+pub fn transcode_url(s: &ServerInfo, client_id: &str, rk: i64, kbps: u32, resolution: &str, session: &str) -> Option<String> {
+    let mut u = reqwest::Url::parse(&format!("{}/video/:/transcode/universal/start.m3u8", s.uri)).ok()?;
+    u.query_pairs_mut()
+        .append_pair("path", &format!("/library/metadata/{rk}"))
+        .append_pair("mediaIndex", "0")
+        .append_pair("partIndex", "0")
+        .append_pair("protocol", "hls")
+        .append_pair("fastSeek", "1")
+        .append_pair("directPlay", "0")
+        .append_pair("directStream", "1")
+        .append_pair("directStreamAudio", "1")
+        .append_pair("videoQuality", "100")
+        .append_pair("maxVideoBitrate", &kbps.to_string())
+        .append_pair("videoResolution", resolution)
+        .append_pair("copyts", "1")
+        .append_pair("session", session)
+        .append_pair("X-Plex-Session-Identifier", session)
+        .append_pair("X-Plex-Client-Identifier", client_id)
+        .append_pair("X-Plex-Product", "Larsen")
+        .append_pair("X-Plex-Platform", "Generic")
+        .append_pair("X-Plex-Client-Profile-Extra", "add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mpegts&videoCodec=h264&audioCodec=aac,ac3,eac3,mp3)")
+        .append_pair("X-Plex-Token", &s.token);
+    Some(u.into())
+}
+
+/// Repères d'intro et de générique que donne le serveur (`Marker`), pour « Passer l'intro » et
+/// « Passer le générique ». Les repères vides ou à l'envers sont écartés.
+pub fn markers(md: &Value) -> Vec<Value> {
+    md["Marker"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            let kind = match text(&m["type"]) {
+                "intro" => "intro",
+                "credits" => "credits",
+                _ => return None,
+            };
+            let (a, b) = (num(&m["startTimeOffset"]), num(&m["endTimeOffset"]));
+            (a >= 0 && b > a).then(|| json!({ "type": kind, "startMs": a, "endMs": b }))
+        })
+        .collect()
+}
+
 /// Chemin de `/:/timeline` : position et état (« playing », « paused », « stopped ») d'une lecture.
 pub fn timeline_path(rk: i64, state: &str, time_ms: u64, duration_ms: i64) -> String {
     format!("/:/timeline?ratingKey={rk}&key=%2Flibrary%2Fmetadata%2F{rk}&identifier=com.plexapp.plugins.library&state={state}&time={time_ms}&duration={}", duration_ms.max(0))
@@ -425,10 +473,32 @@ mod tests {
         assert_eq!(it["credits"]["crew"][0]["photo"].as_str(), Some("https://images.exemple.fr/ev.jpg"));
         assert_eq!(it["credits"]["cast"][0]["character"].as_str(), Some("Claire"));
         assert_eq!(it["src"]["home"], json!(true));
-        // Les images passent par le serveur, avec son jeton ; le chemin est encodé.
+        // Les images sont servies par Rust (plexstream, route « img ») : ni adresse du serveur ni jeton.
         let poster = it["poster"].as_str().unwrap();
-        assert!(poster.starts_with("https://plex.exemple.fr:32400/photo/:/transcode?width=480&height=720"));
-        assert!(poster.contains("url=%2Flibrary%2Fmetadata%2F812%2Fthumb%2F1") && poster.ends_with("X-Plex-Token=jeton-factice"));
+        assert!(poster.contains("plexstream") && poster.contains("/abc123/img?"));
+        assert!(poster.contains("url=%2Flibrary%2Fmetadata%2F812%2Fthumb%2F1") && poster.ends_with("w=480&h=720"));
+        assert!(!it.to_string().contains("jeton-factice") && !poster.contains("exemple.fr"));
+    }
+
+    #[test]
+    fn builds_a_capped_stream_address() {
+        let s = ServerInfo { uri: "https://plex.exemple.fr:32400".into(), token: "jeton-factice".into(), ..Default::default() };
+        let u = transcode_url(&s, "client-factice", 42, 8000, "1920x1080", "seance").unwrap();
+        assert!(u.starts_with("https://plex.exemple.fr:32400/video/:/transcode/universal/start.m3u8?path=%2Flibrary%2Fmetadata%2F42&"));
+        assert!(u.contains("maxVideoBitrate=8000") && u.contains("videoResolution=1920x1080") && u.contains("protocol=hls") && u.contains("directPlay=0"));
+        assert!(u.contains("session=seance") && u.contains("X-Plex-Client-Identifier=client-factice"));
+    }
+
+    #[test]
+    fn reads_intro_and_credits_markers() {
+        let md = json!({ "Marker": [
+            { "type": "intro", "startTimeOffset": 30_000, "endTimeOffset": 95_000 },
+            { "type": "credits", "startTimeOffset": 2_500_000, "endTimeOffset": 2_640_000, "final": true },
+            { "type": "commercial", "startTimeOffset": 1, "endTimeOffset": 2 },
+            { "type": "intro", "startTimeOffset": 50, "endTimeOffset": 50 },
+        ] });
+        assert_eq!(markers(&md), vec![json!({ "type": "intro", "startMs": 30_000, "endMs": 95_000 }), json!({ "type": "credits", "startMs": 2_500_000, "endMs": 2_640_000 })]);
+        assert!(markers(&json!({})).is_empty());
     }
 
     #[test]

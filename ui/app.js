@@ -56,7 +56,6 @@ const I = {
   film: stroke('<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M8 4.5v15M16 4.5v15M3.5 9.5H8M3.5 14.5H8M16 9.5h4.5M16 14.5h4.5"/>'),
   tv: stroke('<rect x="3" y="5" width="18" height="12" rx="2.5"/><path d="M8.5 20.5h7M12 17v3.5"/>'),
   sparkle: stroke('<path d="M12 3.5l1.9 5.1 5.1 1.9-5.1 1.9L12 17.5l-1.9-5.1L5 10.5l5.1-1.9z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/>'),
-  logo: `<svg viewBox="0 0 32 32" fill="none"><defs><linearGradient id="lg" x1="0" y1="0" x2="32" y2="32"><stop stop-color="#8f7bff"/><stop offset="1" stop-color="#ff6aa0"/></linearGradient></defs><rect width="32" height="32" rx="9" fill="url(#lg)"/><path d="M6.5 16c1.6 0 1.9-5.5 3.9-5.5S12.6 21.5 15 21.5s2.4-11 4.6-11 2.2 5.5 3.8 5.5h2.1" stroke="#fff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
 };
 $$('[data-i]').forEach((el) => { el.insertAdjacentHTML('afterbegin', I[el.dataset.i] || ''); });
 
@@ -126,12 +125,10 @@ const sendOn = (srv, method, path) => (isSubSrv(srv) || isSubSrv(S.home && !srv 
   : invoke('plex_send', { method, path }));
 const MIN = 60_000;
 // Pochettes : servies par le serveur de l'élément, avec le jeton de CE serveur.
-const art = (thumb, size = 300, srv) => { srv = srv || ctxSrv(); if (isSubSrv(srv)) return subCover(thumb, size, srv); const c = srvConn(srv); return thumb && c
-  ? `${c.uri}/photo/:/transcode?width=${size}&height=${size}&minSize=1&upscale=1&url=${encodeURIComponent(thumb)}&X-Plex-Token=${c.token}`
-  : ''; };
-const artWide = (thumb, srv) => { srv = srv || ctxSrv(); if (isSubSrv(srv)) return subCover(thumb, 1200, srv); const c = srvConn(srv); return thumb && c
-  ? `${c.uri}/photo/:/transcode?width=1800&height=1000&minSize=1&upscale=1&url=${encodeURIComponent(thumb)}&X-Plex-Token=${c.token}`
-  : ''; };
+// Elles passent par Rust (protocole plexstream, route « img ») : la page ne voit aucun jeton.
+const plexImg = (thumb, w, h, srv) => `${streamBase}${srv && srv !== S.home ? `${encodeURIComponent(srv)}/` : ''}img?url=${encodeURIComponent(thumb)}&w=${w}&h=${h}`;
+const art = (thumb, size = 300, srv) => { srv = srv || ctxSrv(); if (isSubSrv(srv)) return subCover(thumb, size, srv); return thumb && srvConn(srv) ? plexImg(thumb, size, size, srv) : ''; };
+const artWide = (thumb, srv) => { srv = srv || ctxSrv(); if (isSubSrv(srv)) return subCover(thumb, 1200, srv); return thumb && srvConn(srv) ? plexImg(thumb, 1800, 1000, srv) : ''; };
 const img = (thumb, size, ph = 'disc', srv) => `${thumb && (isSubSrv(srv || ctxSrv()) || srvConn(srv || ctxSrv())) ? `<img loading="lazy" decoding="async" src="${art(thumb, size, srv)}" alt="">` : ''}<span class="ph">${I[ph]}</span>`;
 const trackThumb = (t) => t?.parentThumb || t?.thumb || t?.grandparentThumb;
 const trackArtist = (t) => t?.originalTitle || t?.grandparentTitle || '';
@@ -577,9 +574,14 @@ function pickSource(t) {
   if (!t?._alts?.length) return t;
   const ok = t._alts.filter(playable);
   const list = ok.length ? ok : t._alts;
-  const home = list.find((x) => !isFar(x));
-  if (home) return home;
-  const rank = (x) => { const c = S.servers[x._srv] || {}; return (CONN_RANK[c.kind] ?? 2) * 1e6 + (c.latency_ms || 9e5); };
+  // Règle commune (rules.rs, copy_order) : serveur à soi, puis local, manuel, distant, relais, puis latence.
+  // Une source Subsonic compte comme « à soi » : locale si son adresse est privée, manuelle sinon.
+  // Une copie déjà téléchargée sert pour toutes : elle passe devant.
+  const rank = (x) => {
+    const c = S.servers[x._srv] || {}, sub = isSub(x);
+    const kind = sub ? (c.local ? 'local' : 'manual') : c.kind;
+    return (window.OndeOffline?.hasOwn(x) ? -1e9 : 0) + (!isFar(x) || c.owned || sub ? 0 : 1e8) + (CONN_RANK[kind] ?? 2) * 1e6 + (c.latency_ms || 9e5);
+  };
   return [...list].sort((a, b) => rank(a) - rank(b))[0];
 }
 // Titre mis en file : la copie choisie, avec ses copies de rechange (`_alts`).
@@ -770,12 +772,29 @@ audio.addEventListener('ended', () => {
   if (P.repeat === 'one') { audio.currentTime = 0; audio.play(); return; }
   next();
 });
+// Dernière position connue du titre en cours (une erreur de lecture peut remettre le lecteur à zéro).
+audio.addEventListener('timeupdate', () => { if (P.cur && audio.currentTime > 0) P.pos = { t: P.cur, s: audio.currentTime }; });
 audio.addEventListener('error', () => {
   // Le moteur a déjà tenté le transcodage avant de signaler l'erreur.
   const t = P.cur;
   if (!t || !P.wantPlay) return;
   // Le titre existe ailleurs : on bascule sur une autre copie plutôt que de le sauter.
-  const other = () => { const to = P.cur === t && swapCopy(t); if (to) { toast(`« ${t.title} » lu depuis « ${srvName(srvOf(to))} »`); load(true); } return !!to; };
+  // Elle reprend à la même position.
+  const at = P.pos?.t === t ? P.pos.s : 0;
+  const other = () => {
+    const to = P.cur === t && swapCopy(t);
+    if (to) {
+      toast(`« ${t.title} » lu depuis « ${srvName(srvOf(to))} »`);
+      load(true);
+      if (at > 3) {
+        let done = false;
+        const seek = () => { if (done || P.cur !== to) return; done = true; try { audio.currentTime = at; } catch {} };
+        audio.addEventListener('loadedmetadata', seek, { once: true });
+        audio.addEventListener('playing', seek, { once: true });
+      }
+    }
+    return !!to;
+  };
   if (isFar(t)) {
     // Titre d'un ami ou d'une source Subsonic : son serveur répond-il encore ? Sinon on saute ses titres (sans compter d'erreur).
     (isSub(t) ? OndeSub.ping(t._srv) : getOn(t._srv, '/identity')).then(() => {
@@ -810,7 +829,7 @@ function updateProgress() {
     $$('.t-cur').forEach((e) => { e.textContent = fmt(c * 1000); });
     $$('.t-dur').forEach((e) => { e.textContent = fmt(d * 1000); });
     if (!audio.paused && Date.now() - P.lastReport > 10_000) report('playing');
-    if (d && c / d > 0.9) scrobble();
+    if (OndeRules.playbackDone(c, d)) scrobble();
     if (sec % 5 === 0) saveQueue();
   }
 }
@@ -876,6 +895,7 @@ function markPlaying() {
 }
 function onTrackChange() {
   const t = P.cur;
+  window.OndeOffline?.preloadNext();
   const thumb = trackThumb(t);
   const srv = srvOf(t);
   $('#pbCover').innerHTML = img(thumb, 160, 'note', srv);
@@ -1172,7 +1192,7 @@ async function loginPlex() {
     showAuth('waiting');
     const started = Date.now();
     pollTimer = setInterval(async () => {
-      if (Date.now() - started > 5 * MIN) return showAuth('start', 'Délai dépassé, réessaie.');
+      if (Date.now() - started > 5 * MIN) return showAuth('start', 'Délai dépassé. Réessayez.');
       try {
         if (await invoke('login_poll', { id: pin.id })) { clearInterval(pollTimer); S.hasAccount = true; chooseServer(); }
       } catch { /* on réessaie */ }
@@ -1195,13 +1215,16 @@ async function connectTo(id) {
     // Session ouverte sur une source Subsonic : on relance l'app sur Plex, proprement.
     if (isSubSrv(S.home)) return location.reload();
     startApp();
-  } catch (e) { showAuth('start', String(e)); }
+  } catch (e) { if (await offlineStart()) return; showAuth('start', String(e)); }
 }
+// Serveur injoignable et des téléchargements sur cet ordinateur : la liste « Hors ligne » (offline.js).
+const offlineStart = () => (window.OndeOffline ? OndeOffline.start().catch(() => false) : Promise.resolve(false));
 async function logout() {
   pauseForAuth();
   OndeEngine.stop();
   P.queue = []; P.original = []; P.i = -1;
   await invoke('logout');
+  await window.OndeOffline?.askPurge((e) => !/^(ss|greg):/.test(e.server), 'votre compte Plex');
   S.server = null; S.section = null; S.hasAccount = false;
   // D'autres sources restent : l'app redémarre dessus ; sinon, écran d'accueil.
   const s = await invoke('get_session').catch(() => null);
@@ -1227,6 +1250,7 @@ async function startApp() {
       S.sections = secs.filter((s) => s.type === 'artist');
     }
   } catch (e) {
+    if (await offlineStart()) return;
     if (isSubSrv(S.home)) return OndeSources.offline(e);
     return showAuth('start', `Serveur injoignable : ${e}`);
   }
@@ -1249,6 +1273,7 @@ async function startApp() {
 
 async function boot() {
   const s = await invoke('get_session');
+  if (s.secrets_warning) setTimeout(() => toast(s.secrets_warning), 2500);
   S.clientId = s.client_id;
   S.hasAccount = s.has_account;
   const subs = s.subsonic || [];
@@ -1264,6 +1289,7 @@ async function boot() {
       await api('/identity');
       return startApp();
     } catch {
+      if (navigator.onLine === false && await offlineStart()) return;
       // L'adresse a peut-être changé : on redécouvre le serveur via plex.tv.
       if (s.has_account && s.server.machine_id) return connectTo(s.server.machine_id);
       if (subHome) { toast('Le serveur Plex ne répond pas'); return OndeSub.startOn(subHome); }

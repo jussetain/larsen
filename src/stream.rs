@@ -71,7 +71,7 @@ fn parse_range(h: Option<&str>) -> Option<Range> {
     Some(Range::From(start, end))
 }
 
-fn upstream(http: &Client, cid: &str, s: &ServerInfo, url: &str) -> reqwest::RequestBuilder {
+pub(crate) fn upstream(http: &Client, cid: &str, s: &ServerInfo, url: &str) -> reqwest::RequestBuilder {
     http.get(url)
         .header("X-Plex-Token", &s.token)
         .header("X-Plex-Client-Identifier", cid)
@@ -123,8 +123,63 @@ pub async fn serve(
                 Err(e) => fail(StatusCode::BAD_GATEWAY, e),
             }
         }
+        // Image (pochette, affiche, photo) réduite par le serveur : le jeton part en en-tête,
+        // jamais dans une adresse que la page voit.
+        "img" => {
+            let Some(src) = param("url").filter(|u| image_src_ok(u)) else {
+                return fail(StatusCode::BAD_REQUEST, "Image invalide.");
+            };
+            let dim = |k: &str, d: u32| param(k).and_then(|v| v.parse::<u32>().ok()).unwrap_or(d).clamp(16, 2400);
+            let (w, h) = (dim("w", 300), dim("h", 300));
+            let Ok(u) = reqwest::Url::parse_with_params(
+                &format!("{}/photo/:/transcode", server.uri),
+                [("width", w.to_string().as_str()), ("height", h.to_string().as_str()), ("minSize", "1"), ("upscale", "1"), ("url", src.as_str())],
+            ) else {
+                return fail(StatusCode::BAD_REQUEST, "Image invalide.");
+            };
+            let r = http
+                .get(u)
+                .header("X-Plex-Token", &server.token)
+                .header("X-Plex-Client-Identifier", &cid)
+                .header("X-Plex-Product", PRODUCT)
+                .timeout(Duration::from_secs(30))
+                .send()
+                .await;
+            match r {
+                Ok(r) if r.status().is_success() => {
+                    let ct = r.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).filter(|c| c.starts_with("image/")).unwrap_or("image/jpeg").to_string();
+                    match r.bytes().await {
+                        Ok(b) => base(StatusCode::OK)
+                            .header("Content-Type", ct)
+                            .header("Cache-Control", "max-age=86400")
+                            .header("Content-Length", b.len().to_string())
+                            .body(Cow::Owned(if head { Vec::new() } else { b.to_vec() }))
+                            .unwrap(),
+                        Err(e) => fail(StatusCode::BAD_GATEWAY, e.without_url().to_string()),
+                    }
+                }
+                Ok(r) => fail(StatusCode::NOT_FOUND, format!("Le serveur a répondu {}", r.status())),
+                Err(e) => fail(StatusCode::BAD_GATEWAY, e.without_url().to_string()),
+            }
+        }
         _ => fail(StatusCode::NOT_FOUND, "Route inconnue."),
     }
+}
+
+/// Source d'image acceptée : un chemin du serveur, ou une adresse http(s) (photos des personnes).
+pub(crate) fn image_src_ok(u: &str) -> bool {
+    (u.starts_with('/') && !u.starts_with("//") && !u.contains("..")) || u.starts_with("https://") || u.starts_with("http://")
+}
+
+/// Adresse, pour la page, d'une image servie par `plexstream` (route « img »), sans jeton.
+pub(crate) fn image_url(machine_id: &str, path: &str, w: u32, h: u32) -> String {
+    if !image_src_ok(path) || machine_id.is_empty() {
+        return String::new();
+    }
+    let base = if cfg!(any(windows, target_os = "android")) { "http://plexstream.localhost" } else { "plexstream://localhost" };
+    reqwest::Url::parse_with_params(&format!("{base}/{machine_id}/img"), [("url", path), ("w", w.to_string().as_str()), ("h", h.to_string().as_str())])
+        .map(String::from)
+        .unwrap_or_default()
 }
 
 /// Lecture directe : relaie une plage bornée du fichier original.
@@ -332,6 +387,42 @@ fn from_buffer(buf: &[u8], range: Option<Range>, ctype: &str, head: bool) -> Res
     }
     let end = end.min(total - 1).min(start + CHUNK - 1);
     let body = if head { Vec::new() } else { buf[start as usize..=end as usize].to_vec() };
+    base(StatusCode::PARTIAL_CONTENT)
+        .header("Content-Type", ctype)
+        .header("Accept-Ranges", "bytes")
+        .header("Content-Range", format!("bytes {start}-{end}/{total}"))
+        .header("Content-Length", (end - start + 1).to_string())
+        .body(Cow::Owned(body))
+        .unwrap()
+}
+
+/// Sert une plage d'un fichier du magasin sur disque (hors ligne, préchargement), sans réseau.
+pub(crate) fn from_disk(path: &std::path::Path, ctype: &str, key: &str, req: &Request<Vec<u8>>) -> Response<Body> {
+    if req.method() == "OPTIONS" {
+        return base(StatusCode::NO_CONTENT).body(Cow::Borrowed(&[][..])).unwrap();
+    }
+    let head = req.method() == "HEAD";
+    let total = match std::fs::metadata(path) {
+        Ok(m) => m.len(),
+        Err(e) => return fail(StatusCode::NOT_FOUND, e.to_string()),
+    };
+    let (start, end) = match parse_range(req.headers().get("range").and_then(|v| v.to_str().ok())).unwrap_or(Range::From(0, None)) {
+        Range::From(a, b) => (a, b.unwrap_or(u64::MAX)),
+        Range::Suffix(n) => (total.saturating_sub(n), u64::MAX),
+    };
+    if total == 0 || start >= total {
+        return base(StatusCode::RANGE_NOT_SATISFIABLE).header("Content-Range", format!("bytes */{total}")).body(Cow::Borrowed(&[][..])).unwrap();
+    }
+    let end = end.min(total - 1).min(start + CHUNK - 1);
+    let body = if head {
+        Vec::new()
+    } else {
+        match crate::disk::read_range(path, start, end - start + 1) {
+            Ok((b, _)) => b,
+            Err(e) => return fail(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        }
+    };
+    let ctype = if ctype.is_empty() || ctype == "application/octet-stream" { guess_type(key) } else { ctype };
     base(StatusCode::PARTIAL_CONTENT)
         .header("Content-Type", ctype)
         .header("Accept-Ranges", "bytes")

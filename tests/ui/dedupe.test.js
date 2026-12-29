@@ -99,3 +99,15 @@ test('file d’attente : copies de rechange', () => {
   assert.deepEqual(D.spares({ ...cur, _tried: [home] }, up), []); // ni une copie déjà essayée
   assert.deepEqual(D.spares({ ratingKey: '1' }, up), []);  // titre sans autre copie
 });
+
+test('recherche directe : albums et artistes suivent aussi GUID et MBID', () => {
+  // Résultats de /hubs/search (includeGuids=1) et de search3 : graphies différentes, mêmes identifiants.
+  const ar = (srv, rk, o) => ({ _srv: srv === 'maison' ? undefined : srv, ratingKey: String(rk), title: 'Björk', ...o });
+  assert.deepEqual(stable('artist', [ar('maison', 1, { guid: 'plex://artist/b' }), ar('ami', 2, { guid: 'plex://artist/b', title: 'Bjork Guðmundsdóttir' })]), ['ami:2+maison:1']);
+  assert.deepEqual(stable('artist', [ar('maison', 1, { Guid: [{ id: 'mbid://mb-b' }] }), ar('sub', 3, { guid: 'mbid://mb-b', title: 'BJÖRK (officiel)' })]), ['maison:1+sub:3']);
+  assert.deepEqual(stable('album', [al('maison', 1, { guid: 'plex://album/h' }), al('ami', 2, { guid: 'plex://album/h', title: 'Greatest Hits (Remaster)' })]), ['ami:2+maison:1']);
+  assert.deepEqual(stable('album', [al('maison', 1, { Guid: [{ id: 'mbid://mb-h' }] }), al('sub', 3, { _mbid: 'mb-h', title: 'Hits', parentTitle: 'Autre graphie' })]), ['maison:1+sub:3']);
+  // Pont GUID + MBID sur un album, et identifiants contraires jamais réunis par le texte.
+  assert.deepEqual(stable('album', [al('a', 1, { guid: 'plex://album/h' }), al('b', 2, { _mbid: 'mb-h', title: 'X' }), al('c', 3, { guid: 'plex://album/h', _mbid: 'mb-h', title: 'Y' })]), ['a:1+b:2+c:3']);
+  assert.deepEqual(stable('album', [al('a', 1, { _mbid: 'mb-1' }), al('b', 2, { _mbid: 'mb-2' })]), ['a:1', 'b:2']);
+});

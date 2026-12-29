@@ -9,8 +9,8 @@
 /* ── Fenêtre principale ── */
 
 /* Titre d'accueil et grands titres : taille liée à la largeur de la zone de contenu. */
-html:not(.ios):not(.compact) .hero-title { font-size: clamp(34px, 6.4vw, var(--hero-max, 72px)); }
-html:not(.ios) .page-title { font-size: clamp(28px, 4.4vw, 44px); }
+html:not(.ios):not(.compact) .hero-title { font-size: clamp(28px, 6.4vw, 36px); }
+html:not(.ios) .page-title { font-size: 28px; }
 
 @media (max-width: 1180px) {
   html:not(.ios) body:not(.mini) .player { grid-template-columns: minmax(0, 1fr) minmax(250px, 1.1fr) auto; gap: 14px; }
@@ -23,7 +23,7 @@ html:not(.ios) .page-title { font-size: clamp(28px, 4.4vw, 44px); }
 @media (max-width: 980px) {
   html:not(.ios) body { --rail: 64px; }
   html:not(.ios) .nav-item.active::before { left: -9px; }
-  html:not(.ios) body:not(.mini) .player { width: calc(100vw - var(--rail) - var(--queue) - 24px); bottom: 12px; padding: 0 12px 0 11px; border-radius: 26px; }
+  html:not(.ios) body:not(.mini) .player { width: calc(100vw - var(--rail) - var(--queue) - 24px); bottom: 12px; padding: 0 12px 0 11px; border-radius: 14px; }
   html:not(.ios) body:not(.mini) .pb-left { grid-template-columns: 52px minmax(0, 1fr) auto; column-gap: 11px; }
   html:not(.ios) body:not(.mini) .pb-disc { width: 52px; height: 52px; }
   html:not(.ios) body:not(.mini) .pb-right .vol { display: none; }
@@ -37,12 +37,12 @@ html:not(.ios) .page-title { font-size: clamp(28px, 4.4vw, 44px); }
 /* Lecteur sur deux lignes : titre et commandes en haut, onde de lecture pleine largeur en bas. */
 @media (max-width: 780px) {
   html:not(.ios) body:not(.mini) .player {
-    height: auto; padding: 10px 12px 8px 10px; row-gap: 4px; column-gap: 10px; border-radius: 22px;
+    height: auto; padding: 10px 12px 8px 10px; row-gap: 4px; column-gap: 10px; border-radius: 14px;
     grid-template-columns: minmax(0, 1fr) auto auto; grid-template-areas: "left ctrl tools" "seek seek seek";
   }
   html:not(.ios) body:not(.mini) .pb-left { grid-area: left; grid-template-columns: 46px minmax(0, 1fr) auto; }
-  html:not(.ios) body:not(.mini) .pb-disc { width: 46px; height: 46px; border-radius: 11px; }
-  html:not(.ios) body:not(.mini) .pb-cover { border-radius: 11px; }
+  html:not(.ios) body:not(.mini) .pb-disc { width: 46px; height: 46px; border-radius: 10px; }
+  html:not(.ios) body:not(.mini) .pb-cover { border-radius: 10px; }
   html:not(.ios) body:not(.mini) .pb-center { display: contents; }
   html:not(.ios) body:not(.mini) .player .controls { grid-area: ctrl; gap: 0; }
   html:not(.ios) body:not(.mini) .player .seekrow { grid-area: seek; }
@@ -105,7 +105,7 @@ html:not(.ios) body.mini .pb-cover { border-radius: 10px; }
   }
   html:not(.ios) body.mini .pb-disc {
     justify-self: center; align-self: center; height: auto; max-height: none;
-    width: min(calc(100vw - 32px), calc(100vh - 190px)); box-shadow: 0 20px 44px -14px rgba(0,0,0,.95);
+    width: min(calc(100vw - 32px), calc(100vh - 190px)); box-shadow: none;
   }
   html:not(.ios) body.mini .pb-cover { border-radius: 14px; }
   html:not(.ios) body.mini .pb-title { font-size: 15px; }
@@ -148,7 +148,7 @@ html:not(.ios) body.mini .pb-cover { border-radius: 10px; }
   html:not(.ios) .np-body { padding: 58px 6vw 26px; }
   html:not(.ios) .np-cover { width: min(34vw, 520px, max(160px, calc(100vh - 380px))); }
   html:not(.ios) .np-info .seekrow, html:not(.ios) .np .controls, html:not(.ios) .np-volrow { width: min(36vw, 460px); }
-  html:not(.ios) .np-title { margin-top: 18px; font-size: clamp(24px, 3vw, 40px); -webkit-line-clamp: 1; }
+  html:not(.ios) .np-title { margin-top: 18px; font-size: clamp(20px, 3vw, 36px); -webkit-line-clamp: 1; }
   html:not(.ios) .np-info .seekrow { margin-top: 14px; }
   html:not(.ios) .np-info .seek.wave { height: 30px; }
   html:not(.ios) .np .controls { margin-top: 8px; }
@@ -174,16 +174,16 @@ html:not(.ios) body.mini .pb-cover { border-radius: 10px; }
 
 /* ── Fenêtre large : rail avec libellés, en deux groupes (Vidéo, Musique) ── */
 @media (min-width: 1101px) {
-  html:not(.ios) body:not(.mini) { --rail: 204px; }
+  html:not(.ios) body:not(.mini) { --rail: 224px; }
   html:not(.ios) body:not(.mini) .rail { align-items: stretch; gap: 2px; padding: 0 12px 18px; overflow: hidden auto; scrollbar-width: none; }
-  html:not(.ios) body:not(.mini) .rail-logo { place-items: center start; padding-left: 12px; margin-bottom: 4px; flex: none; }
-  html:not(.ios) body:not(.mini) .nav-item { width: auto; height: 40px; flex: none; display: flex; align-items: center; justify-content: flex-start; gap: 12px; padding: 0 12px; border-radius: 12px; font-size: 13.5px; font-weight: 700; }
+  html:not(.ios) body:not(.mini) .rail-logo { place-items: center start; padding-left: 8px; margin-bottom: 4px; flex: none; } /* 8 px : le ruban a 4 px de bord fondu, sa partie visible tombe sur le bord gauche des icônes */
+  html:not(.ios) body:not(.mini) .nav-item { width: auto; height: 40px; flex: none; display: flex; align-items: center; justify-content: flex-start; gap: 12px; padding: 0 12px; border-radius: 10px; font-size: 15px; font-weight: 600; }
   html:not(.ios) body:not(.mini) .nav-item svg { flex: none; }
   html:not(.ios) body:not(.mini) .nav-item.active::before { left: -12px; }
   html:not(.ios) body:not(.mini) .nav-l { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  html:not(.ios) body:not(.mini) .nav-group:not([hidden]) { display: block; flex: none; margin: 14px 12px 4px; font-size: 11px; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
+  html:not(.ios) body:not(.mini) .nav-group:not([hidden]) { display: block; flex: none; margin: 14px 12px 4px; font-size: 12px; font-weight: 700; color: var(--faint); }
   html:not(.ios) body:not(.mini) .rail [data-tip]::after { display: none; }
-  html:not(.ios) body:not(.mini) .rail .server { width: auto; height: 40px; flex: none; border-radius: 12px; display: flex; align-items: center; justify-content: flex-start; gap: 12px; padding: 0 16px; margin-top: 2px; }
+  html:not(.ios) body:not(.mini) .rail .server { width: auto; height: 40px; flex: none; border-radius: 10px; display: flex; align-items: center; justify-content: flex-start; gap: 12px; padding: 0 16px; margin-top: 2px; }
   html:not(.ios) body:not(.mini) .rail .server .server-name { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 700; color: var(--muted); }
 }
 @media (min-width: 1101px) and (max-height: 760px) {

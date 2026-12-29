@@ -22,6 +22,8 @@
 use crate::App;
 use futures::future::join_all;
 use reqwest::Method;
+use larsen_index::matching::{approx, Query};
+use larsen_index::search::{groups, Found, Limits, Music};
 use larsen_index::{init, link_sources, upsert, Shape};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
@@ -29,7 +31,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -42,6 +44,10 @@ pub struct Index {
     running: AtomicBool,
     cancel: AtomicBool,
     progress: Mutex<Vec<SrvProgress>>,
+    /// Index musical en mémoire, pour la recherche. Relu après chaque synchronisation.
+    music: Mutex<Option<Arc<Music>>>,
+    /// Recherche en cours de chaque champ de recherche : la suivante l'abandonne.
+    stops: Mutex<HashMap<String, Arc<AtomicBool>>>,
 }
 
 #[derive(Clone, Serialize, Default)]
@@ -112,6 +118,15 @@ impl Index {
             *g = Some(c);
         }
         f(g.as_ref().unwrap()).map_err(|e| e.to_string())
+    }
+    /// L'index musical en mémoire (vide tant que le fichier n'existe pas).
+    fn music(&self, h: &AppHandle) -> Result<Arc<Music>, String> {
+        if let Some(m) = self.music.lock().unwrap().clone() {
+            return Ok(m);
+        }
+        let m = Arc::new(self.read(h, Music::load)?);
+        *self.music.lock().unwrap() = Some(m.clone());
+        Ok(m)
     }
     /// Lecture seule : ne crée jamais le fichier.
     fn read<T: Default>(&self, h: &AppHandle, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T, String> {
@@ -354,6 +369,7 @@ async fn run(h: AppHandle, libs: Vec<LibReq>) {
     });
     join_all(jobs).await;
     let _ = ix.with(&h, link_sources);
+    *ix.music.lock().unwrap() = None;
     // Synchro annulée : la date de dernière synchro reste celle de la précédente synchro complète.
     if !ix.cancel.load(Ordering::SeqCst) {
         let _ = ix.with(&h, |c| c.execute("INSERT OR REPLACE INTO meta VALUES('last_sync', ?1)", params![now().to_string()]));
@@ -415,10 +431,9 @@ pub fn index_status(h: AppHandle, app: State<App>, ix: State<Index>) -> Result<S
 
 /// Lance une synchronisation (retour immédiat ; progression par l'événement « onde://index »).
 #[tauri::command]
-pub fn index_sync(libs: Vec<LibReq>, h: AppHandle, app: State<App>, ix: State<Index>) -> Result<(), String> {
-    if !enabled(&app) {
-        return Err("L'index local est désactivé.".into());
-    }
+pub fn index_sync(libs: Vec<LibReq>, h: AppHandle, ix: State<Index>) -> Result<(), String> {
+    // L'index est tenu pour tout le monde : la recherche y puise. Parcourir les bibliothèques par
+    // l'index (index_query) reste, lui, un réglage.
     if ix.running.swap(true, Ordering::SeqCst) {
         return Err("Synchronisation déjà en cours.".into());
     }
@@ -449,6 +464,7 @@ pub fn index_delete(h: AppHandle, ix: State<Index>) -> Result<(), String> {
         return Err("Annule d'abord la synchronisation en cours.".into());
     }
     *ix.db.lock().unwrap() = None;
+    *ix.music.lock().unwrap() = None;
     ix.progress.lock().unwrap().clear();
     let p = path(&h)?;
     for f in [p.clone(), p.with_extension("sqlite-journal")] {
@@ -457,6 +473,42 @@ pub fn index_delete(h: AppHandle, ix: State<Index>) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Recherche dans l'index (règle commune, fautes de frappe tolérées), sans appel aux serveurs.
+/// `chan` nomme le champ de recherche : sa recherche précédente, encore en cours, est abandonnée
+/// (vide : recherche indépendante, jamais abandonnée).
+/// Rend `null` si la recherche est abandonnée, vide, ou si l'index n'a encore rien.
+#[tauri::command(async)]
+pub fn index_search(q: String, libs: Vec<String>, chan: String, h: AppHandle, ix: State<Index>) -> Result<Value, String> {
+    let stop = Arc::new(AtomicBool::new(false));
+    if !chan.is_empty() {
+        if let Some(old) = ix.stops.lock().unwrap().insert(chan, stop.clone()) {
+            old.store(true, Ordering::SeqCst);
+        }
+    }
+    let query = Query::new(&q);
+    if query.is_empty() {
+        return Ok(Value::Null);
+    }
+    let music = ix.music(&h)?;
+    if music.is_empty() {
+        return Ok(Value::Null);
+    }
+    let Some(found) = music.search(&query, &libs, Limits::default(), &stop) else {
+        return Ok(Value::Null);
+    };
+    ix.read(&h, |c| found_json(c, &found, &libs))
+}
+
+/// Les groupes trouvés, avec leurs copies : `{ artists, albums, tracks }`, chacun une liste de
+/// `{ score, approx, copies }` dans l'ordre de pertinence.
+fn found_json(c: &Connection, found: &larsen_index::search::MusicFound, libs: &[String]) -> rusqlite::Result<Value> {
+    let list = |kind: &str, f: &[Found]| -> rusqlite::Result<Value> {
+        let rows = groups(c, kind, f, libs, Shape::Plex)?;
+        Ok(f.iter().zip(rows).filter(|(_, g)| !g.is_empty()).map(|(f, g)| json!({ "score": f.score, "approx": approx(f.score), "copies": g })).collect())
+    };
+    Ok(json!({ "artists": list("artists", &found.artists)?, "albums": list("albums", &found.albums)?, "tracks": list("tracks", &found.tracks)? }))
 }
 
 /// Page fusionnée (dédoublonnée par GUID) d'albums ou d'artistes des bibliothèques données.
@@ -485,6 +537,36 @@ mod tests {
         c.execute("UPDATE libraries SET synced_at=1800000000", []).unwrap();
         adopt_rule(&c).unwrap();
         assert_eq!(synced(&c), Some(1_800_000_000));
+    }
+    /// Recherche dans l'index : fautes de frappe, mot incomplet, abandon.
+    #[test]
+    fn recherche_tolerante_dans_l_index() {
+        let c = Connection::open_in_memory().unwrap();
+        init(&c).unwrap();
+        let libs = vec!["abc/3".to_string()];
+        let artist = |rk: &str, t: &str| json!({ "ratingKey": rk, "guid": format!("plex://artist/{rk}"), "title": t });
+        upsert(&c, "artists", "abc/3", "abc", 1, &[artist("1", "Radiohead"), artist("2", "Ben PLG"), artist("3", "Queen"), artist("4", "Radio Elvis")]).unwrap();
+        let track = |rk: &str, t: &str, al: &str, ar: &str| json!({ "ratingKey": rk, "guid": format!("plex://track/{rk}"), "title": t, "parentTitle": al, "grandparentTitle": ar, "duration": 200000 });
+        upsert(&c, "tracks", "abc/3", "abc", 1, &[track("10", "Bohemian Rhapsody", "A Night at the Opera", "Queen"), track("11", "Creep", "Pablo Honey", "Radiohead"),
+            track("12", "Øresund", "Nord", "Ben PLG")]).unwrap();
+        link_sources(&c).unwrap();
+        let music = Music::load(&c).unwrap();
+        let go = AtomicBool::new(false);
+        let find = |q: &str| found_json(&c, &music.search(&Query::new(q), &libs, Limits::default(), &go).unwrap(), &libs).unwrap();
+        let titles = |v: &Value, k: &str| v[k].as_array().unwrap().iter().map(|g| g["copies"][0]["title"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let r = find("radiohaed");
+        assert_eq!(titles(&r, "artists"), ["Radiohead"], "{r}");
+        assert_eq!(r["artists"][0]["approx"], true);
+        // Les titres de l'artiste répondent aussi (champ artiste).
+        assert_eq!(titles(&r, "tracks"), ["Creep"]);
+        assert_eq!(titles(&find("bohemain rapsody"), "tracks"), ["Bohemian Rhapsody"]);
+        assert_eq!(titles(&find("oresund"), "tracks"), ["Øresund"]);
+        assert_eq!(titles(&find("ben plg"), "artists"), ["Ben PLG"]);
+        // Sans faute : pas marqué approché.
+        assert_eq!(find("queen")["artists"][0]["approx"], false);
+        // Autre bibliothèque : rien. Recherche abandonnée : rien non plus.
+        assert!(music.search(&Query::new("queen"), &["zzz/1".to_string()], Limits::default(), &go).unwrap().artists.is_empty());
+        assert!(music.search(&Query::new("queen"), &libs, Limits::default(), &AtomicBool::new(true)).is_none());
     }
     /// Plex + Subsonic : rapprochement par MusicBrainz, sinon par texte (pas si les MBID diffèrent).
     #[test]

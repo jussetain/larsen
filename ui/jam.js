@@ -246,6 +246,12 @@
     const short = noFeat(d.title).replace(/\s*[([].*?[)\]]\s*/g, ' ').trim();
     if (short && short !== d.title) qs.push(short);
     for (const q of qs) {
+      // L'index local d'abord (sans appel aux serveurs).
+      const loc = (await window.OndeMulti?.local?.(q, '', ls).catch(() => null))?.tracks.flat() || [];
+      const near = loc.length ? match(d, loc) : null;
+      if (near) return near;
+    }
+    for (const q of qs) {
       const found = (await Promise.all(ls.map((l) => within(searchLib(l, q), 8000).catch(() => [])))).flat();
       const m = match(d, found);
       if (m) return m;
@@ -294,7 +300,7 @@
   const NOTICE = {
     'no-control': 'Seul l’hôte contrôle la lecture dans cette jam',
     'no-edit': 'Seul l’hôte réorganise la file de cette jam',
-    'stale': 'La file a changé entre-temps : réessaie',
+    'stale': 'La file a changé entre-temps : réessayez',
   };
   function session(role, code, name) {
     return {

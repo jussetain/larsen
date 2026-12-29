@@ -827,7 +827,19 @@
   const pushRecent = (q) => { q = String(q || '').trim(); if (!q) return; localStorage.setItem(RECENT_KEY, JSON.stringify([q, ...recents().filter((x) => norm(x) !== norm(q))].slice(0, 8))); };
   // Bibliothèque commune : la même recherche part vers chaque bibliothèque choisie (multi.js),
   // les résultats arrivent au fil de l'eau (onPartial) et sont fusionnés / dédoublonnés.
-  async function searchAll(q, limit, onPartial) {
+  // D'abord l'index local (immédiat, fautes de frappe tolérées), puis les serveurs : leurs
+  // réponses s'ajoutent à la suite, dédoublonnées, sans déplacer ce qui est déjà affiché.
+  // `chan` nomme le champ de recherche (la frappe suivante abandonne la recherche en cours).
+  async function searchAll(q, limit, onPartial, chan = 'barre') {
+    let over = false;
+    const part = (r) => { if (!over) onPartial?.(r); };
+    const loc = await (window.OndeMulti?.local?.(q, chan) || null);
+    const finish = async (found, pls, last) => {
+      const r = await finishSearch(q, limit, window.OndeMulti?.join ? OndeMulti.join(loc, found) : found, pls);
+      if (last) over = true;
+      return r;
+    };
+    if (loc && (loc.artists.length || loc.albums.length || loc.tracks.length)) part(await finish({ pending: 1 }, []));
     // Les playlists sont celles du serveur maison (une playlist Plex ne mélange pas les serveurs).
     // (Source d'accueil ou bibliothèque parcourue Subsonic : ses playlists, via getPlaylists.)
     const plsP = Promise.all([
@@ -838,13 +850,12 @@
     // → toutes celles cochées ; sinon la bibliothèque affichée, et elle seule.
     if (window.OndeMulti?.merged()) {
       const pls = await plsP;
-      const fin = (m) => finishSearch(q, limit, m, pls);
-      return fin(await OndeMulti.search(q, limit, (m) => onPartial?.(fin(m))));
+      return finish(await OndeMulti.search(q, limit, (m) => { finish(m, pls).then(part); }), pls, true);
     }
     if (browsingSub()) {
       // Bibliothèque Subsonic parcourue : search3.
       const [r, pls] = await Promise.all([OndeSub.searchLib(S.browse || S.home, q, limit, S.section?.key), plsP]);
-      return finishSearch(q, limit, r, pls);
+      return finish(r, pls, true);
     }
     const [mc, pls] = await Promise.all([
       // Serveur de la bibliothèque choisie, même si la page ouverte vient d'un autre serveur (S.view).
@@ -853,18 +864,45 @@
     ]);
     const hubs = mc.Hub || [];
     const get = (type) => items(hubs.find((h) => h.type === type) || {});
-    return finishSearch(q, limit, { artists: get('artist'), albums: get('album'), tracks: get('track') }, pls);
+    return finish({ artists: get('artist'), albums: get('album'), tracks: get('track') }, pls, true);
   }
-  function finishSearch(q, limit, found, pls) {
-    const s = norm(q);
-    const r = { q, pending: found.pending || 0, artists: remember(found.artists), albums: remember(found.albums), tracks: remember(found.tracks.filter((t) => !t.type || t.type === 'track')), playlists: remember(pls.filter((p) => norm(p.title).includes(s)).slice(0, limit)) };
-    const score = (t) => { const x = norm(t); return x === s ? 3 : x.startsWith(s) ? 2 : x.includes(s) ? 1 : 0; };
+  // Règle commune (Rust, matching.rs) : ne reste que ce qui répond à chaque mot saisi, les
+  // meilleurs d'abord. Si le calcul échoue, la réponse du serveur est gardée telle quelle.
+  // Les résultats de l'index gardent leur score et leur ordre ; ceux des serveurs passent après.
+  async function relevant(q, list, fields) {
+    if (!list.length) return [];
+    const info = (m) => window.OndeMulti?.localScore?.(m);
+    const mine = list.filter(info).map((m) => ({ m, ...info(m), loc: true })).sort((a, b) => a.i - b.i);
+    const rest = list.filter((m) => !info(m));
+    if (!rest.length) return mine;
+    const sc = await invoke('match_scores', { q, items: rest.map((m) => fields(m).map((x) => String(x || ''))) }).catch(() => null);
+    if (!Array.isArray(sc) || sc.length !== rest.length) return [...mine, ...rest.map((m) => ({ m, sc: 0 }))];
+    return [...mine, ...rest.map((m, i) => ({ m, sc: sc[i]?.[0], near: !!sc[i]?.[1], i })).filter((x) => x.sc != null).sort((a, b) => a.sc - b.sc || a.i - b.i)];
+  }
+  // Règle commune : dès qu'un résultat répond sans faute, chaque liste ne garde que quelques
+  // résultats approchés. Ceux de l'index, déjà plafonnés et déjà affichés, ne sont pas retirés.
+  const MAX_NEAR = 3;
+  function capNear(lists) {
+    if (!lists.some((l) => l.some((x) => !x.near))) return lists;
+    return lists.map((l) => { let n = 0; return l.filter((x) => !x.near || (++n <= MAX_NEAR) || x.loc); });
+  }
+  async function finishSearch(q, limit, found, pls) {
+    const [artists, albums, tracks, playlists] = capNear(await Promise.all([
+      relevant(q, found.artists || [], (m) => [m.title]),
+      relevant(q, found.albums || [], (m) => [m.title, m.parentTitle]),
+      relevant(q, (found.tracks || []).filter((t) => !t.type || t.type === 'track'), (m) => [m.title, trackArtist(m), m.parentTitle]),
+      relevant(q, pls, (m) => [m.title]),
+    ]));
+    const keep = (l) => remember(l.map((x) => x.m));
+    const r = { q, pending: found.pending || 0, artists: keep(artists), albums: keep(albums), tracks: keep(tracks), playlists: keep(playlists.slice(0, limit)) };
+    // Meilleur résultat : le meilleur score ; à égalité, artiste, album, titre, playlist. Un
+    // résultat de l'index, déjà affiché, garde la place quand les serveurs répondent.
     const cands = [
-      ...r.artists.slice(0, 3).map((m) => ({ kind: 'artist', m, sc: score(m.title) + 0.3 })),
-      ...r.albums.slice(0, 3).map((m) => ({ kind: 'album', m, sc: score(m.title) + 0.2 })),
-      ...r.tracks.slice(0, 3).map((m) => ({ kind: 'track', m, sc: score(m.title) + 0.1 })),
-      ...r.playlists.slice(0, 2).map((m) => ({ kind: 'playlist', m, sc: score(m.title) })),
-    ].sort((x, y) => y.sc - x.sc);
+      ...artists.slice(0, 3).map((x) => ({ kind: 'artist', m: x.m, sc: x.sc, loc: x.loc })),
+      ...albums.slice(0, 3).map((x) => ({ kind: 'album', m: x.m, sc: x.sc + 0.1, loc: x.loc })),
+      ...tracks.slice(0, 3).map((x) => ({ kind: 'track', m: x.m, sc: x.sc + 0.2, loc: x.loc })),
+      ...playlists.slice(0, 2).map((x) => ({ kind: 'playlist', m: x.m, sc: x.sc + 0.3 })),
+    ].sort((x, y) => !!y.loc - !!x.loc || x.sc - y.sc);
     r.best = cands[0] || null;
     return r;
   }
@@ -931,8 +969,8 @@
     sec('Albums', 'album', r.albums, 3);
     sec('Playlists', 'playlist', r.playlists, 3);
     const all = add('all', { title: r.q });
-    if (SR.list.length === 1) h += `<div class="sr-empty">${r.pending ? 'Recherche dans les autres bibliothèques…' : `Aucun résultat pour « ${esc(r.q)} ».`}</div>`;
-    else if (r.pending) h += '<div class="sr-pending">Recherche dans les autres bibliothèques…</div>';
+    if (SR.list.length === 1) h += `<div class="sr-empty">${r.pending ? 'Recherche sur les serveurs…' : `Aucun résultat pour « ${esc(r.q)} ».`}</div>`;
+    else if (r.pending) h += '<div class="sr-pending">Recherche sur les serveurs…</div>';
     h += `<div class="sr-item sr-all" data-sr="${all}"><span>${I.search}</span><div class="sr-t">Tous les résultats pour « ${esc(r.q)} »</div><kbd>Entrée</kbd></div>`;
     srShow(h);
   }
@@ -986,7 +1024,7 @@
         SR.res = r;
         srRender(r);
       } catch { /* on garde l'affichage précédent */ }
-    }, 120);
+    }, 60);
   }
   // On remplace la recherche « au fil de la frappe » d'app.js (qui changeait de page à chaque lettre)
   // par la liste déroulante : l'événement est intercepté avant d'atteindre son écouteur.
@@ -1014,17 +1052,22 @@
       return { html: `<div class="page lib-page"><div class="page-head"><h1 class="page-title">Recherche</h1></div>
         ${list.length ? `<h2 class="section-title" style="margin-top:0">Recherches récentes</h2><div class="chips">${list.map((x) => `<span class="chip" data-act="lib-search" data-q="${esc(x)}">${esc(x)}</span>`).join('')}</div>` : emptyState('Recherche', 'Tapez un artiste, un album ou un titre.')}</div>` };
     }
-    if (!window.OndeMulti?.merged()) return { html: searchPage(q, await searchAll(q, 24)) };
-    // Toutes les bibliothèques : la page s'affiche dès les premiers résultats, puis se complète.
+    // La page s'affiche dès les premiers résultats (ceux de l'index local), puis se complète.
     let first, update = null;
     const firstP = new Promise((res) => { first = res; });
-    const done = searchAll(q, 24, (r) => { first(r); update?.(r); });
+    const done = searchAll(q, 24, (r) => { first(r); update?.(r); }, 'page');
     const r0 = await Promise.race([done, firstP]);
     return {
       html: searchPage(q, r0),
       after: (root) => {
         const ok = alive(root);
-        update = (r) => { if (!ok()) return; const v = $('.view', root); if (v) { v.innerHTML = searchPage(q, r); markPlaying(); } };
+        let shown = null;
+        update = (r) => {
+          if (!ok()) return;
+          const v = $('.view', root), html = searchPage(q, r);
+          // Rien de nouveau : on ne touche pas à la page (survol, sélection et défilement gardés).
+          if (v && html !== shown) { shown = html; v.innerHTML = html; markPlaying(); }
+        };
         done.then(update, () => {});
       },
     };
@@ -1032,11 +1075,13 @@
   let lastSearch = null; // dernière page de résultats : { q, r } (recherche hors bibliothèque, ui/acquire.js)
   function searchPage(q, r) {
     lastSearch = { q, r };
-    const busy = r.pending ? '<span class="sr-pending inline">Recherche dans les autres bibliothèques…</span>' : '';
+    const busy = r.pending ? '<span class="sr-pending inline">Recherche sur les serveurs…</span>' : '';
+    // Épisodes trouvés par le serveur vidéo : en fin de page, pour ne rien déplacer à leur arrivée.
+    const tail = window.OndeVideo?.searchTail?.(q) || '';
     // Films, séries et épisodes trouvés par le serveur vidéo (video.js), en tête de page.
     const video = window.OndeVideo?.searchHtml(q) || '';
     if (!r.artists.length && !r.albums.length && !r.tracks.length && !r.playlists.length) {
-      if (video) return `<div class="page lib-page"><div class="page-head"><div><div class="kicker">Recherche</div><h1 class="page-title">« ${esc(q)} »</h1></div>${busy}</div>${video}</div>`;
+      if (video || tail) return `<div class="page lib-page"><div class="page-head"><div><div class="kicker">Recherche</div><h1 class="page-title">« ${esc(q)} »</h1></div>${busy}</div>${video}${tail}</div>`;
       return r.pending ? `<div class="page lib-page"><div class="page-head"><div><div class="kicker">Recherche</div><h1 class="page-title">« ${esc(q)} »</h1></div></div>${busy}</div>`
         : `<div class="page">${emptyState('Aucun résultat', `Rien trouvé pour « ${q} ».`)}</div>`;
     }
@@ -1056,7 +1101,7 @@
     html += shelf('Albums', r.albums);
     html += shelf('Playlists', r.playlists, playlistCard);
     if (r.tracks.length > 5) html += `<section class="shelf"><div class="shelf-head"><h2>Autres titres</h2></div>${trackList(r.tracks.slice(5), { album: true, cover: true })}</section>`;
-    return html + '</div>';
+    return html + tail + '</div>';
   }
 
   /* ── Actions ── */

@@ -7,14 +7,14 @@
 /* Paroles : grandes, la ligne en cours en blanc, les autres s'estompent */
 .np-lyrics { position: relative; flex: 1; min-height: 0; height: auto; overflow-y: auto; scrollbar-width: none; padding: 18% 0 40%; -webkit-mask-image: linear-gradient(180deg, transparent, #000 22%, #000 72%, transparent); }
 .np-lyrics::-webkit-scrollbar { display: none; }
-.lyr-line { font-size: clamp(20px, 2.1vw, 30px); font-weight: 800; letter-spacing: -.025em; line-height: 1.25; padding: 9px 0; color: rgba(255,255,255,.85); transform-origin: left center; transition: color .5s, transform .6s cubic-bezier(.2,.8,.2,1), text-shadow .5s; }
+.lyr-line { font-size: clamp(20px, 2.1vw, 28px); font-weight: 800; letter-spacing: -.025em; line-height: 1.25; padding: 9px 0; color: rgba(255,255,255,.85); transform-origin: left center; transition: color .5s, transform .6s cubic-bezier(.2,.8,.2,1), text-shadow .5s; }
 .np-lyrics.timed .lyr-line { color: rgba(255,255,255,.24); cursor: pointer; }
 .np-lyrics.timed .lyr-line:hover { color: rgba(255,255,255,.55); }
-.np-lyrics.timed .lyr-line.on { color: #fff; transform: scale(1.04); text-shadow: 0 0 34px rgba(255,255,255,.28); }
+.np-lyrics.timed .lyr-line.on { color: var(--text); transform: scale(1.04); }
 .lyr-line.gap { opacity: .5; }
 
 /* Infos techniques */
-.np-tech dl { display: grid; grid-template-columns: max-content 1fr; gap: 10px 24px; font-size: 14px; padding-top: 4px; }
+.np-tech dl { display: grid; grid-template-columns: max-content 1fr; gap: 10px 24px; font-size: 15px; padding-top: 4px; }
 .np-tech dt { color: rgba(255,255,255,.5); font-weight: 600; }
 .np-tech dd { font-variant-numeric: tabular-nums; font-weight: 700; }
 
@@ -45,8 +45,8 @@ body.mini .player {
   box-shadow: inset 0 0 0 1px rgba(255,255,255,.06);
 }
 body.mini .pb-left, body.mini .pb-center, body.mini .rt-bar { display: contents; }
-body.mini .pb-disc { grid-area: cover; width: 104px; height: 104px; align-self: center; border-radius: 12px; box-shadow: 0 12px 28px -10px rgba(0,0,0,.9); }
-body.mini .pb-cover { border-radius: 12px; }
+body.mini .pb-disc { grid-area: cover; width: 104px; height: 104px; align-self: center; border-radius: 10px; box-shadow: none; }
+body.mini .pb-cover { border-radius: 10px; }
 body.mini .pb-meta { grid-area: meta; align-self: center; }
 body.mini .rt-like { grid-area: rate; }
 body.mini .pb-right { grid-area: tools; position: static; display: flex; gap: 0; }
@@ -56,7 +56,7 @@ body.mini .ctl.on::after { display: none; }
 body.mini .controls { grid-area: ctrl; justify-content: center; gap: 2px; }
 body.mini .player .play-btn { width: 36px; height: 36px; margin: 0 6px; }
 body.mini .player .seekrow { grid-area: seek; position: static; gap: 8px; }
-body.mini .player .seekrow span { display: block; width: 30px; font-size: 10px; }
+body.mini .player .seekrow span { display: block; width: 30px; font-size: 12px; }
 body.mini .seek.wave { height: 14px; }
 /* Source des paroles (Plex ou LRCLIB) */
-.lyr-src { margin-top: 26px; font-size: 11.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: rgba(255,255,255,.32); }
+.lyr-src { margin-top: 26px; font-size: 12px; font-weight: 700; color: rgba(255,255,255,.32); }

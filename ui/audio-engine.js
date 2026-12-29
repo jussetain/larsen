@@ -133,7 +133,8 @@
   function streamUrl(t, transcode, br = 320) {
     const part = t.Media?.[0]?.Part?.[0];
     const pre = routeOf(t)?.prefix || '';
-    if (!transcode && part?.key) return `${streamBase()}${pre}part?key=${encodeURIComponent(part.key)}`;
+    // Titre téléchargé : toujours le fichier d'origine, que Rust sert depuis le disque.
+    if ((!transcode || window.OndeOffline?.has(t)) && part?.key) return `${streamBase()}${pre}part?key=${encodeURIComponent(part.key)}`;
     return `${streamBase()}${pre}transcode?rk=${encodeURIComponent(t.ratingKey)}&br=${br}`;
   }
 
@@ -168,7 +169,8 @@
     pending.set(rk, p);
     return p;
   }
-  const sameAlbum = (a, b) => !!(a && b && a.parentRatingKey != null && String(a.parentRatingKey) === String(b.parentRatingKey) && (a._srv || '') === (b._srv || ''));
+  // Règles communes (ui/rules.js, les mêmes que index/src/rules.rs).
+  const { sameAlbum, albumInOrder } = window.OndeRules;
   function levelDb(info, album) {
     if (cfg.leveling === 'off') return 0;
     if (!info) return FALLBACK_DB;
@@ -223,7 +225,8 @@
     const t = d.track;
     if (!t) return;
     const { before, after } = d.around;
-    d.album = cfg.leveling === 'album' || (cfg.leveling === 'auto' && (sameAlbum(t, before) || sameAlbum(t, after)));
+    // Auto : gain de l'album seulement quand il est lu dans l'ordre (le voisin de file est le voisin d'album).
+    d.album = cfg.leveling === 'album' || (cfg.leveling === 'auto' && albumInOrder(before, t, after));
     const set = (info) => {
       if (d.track !== t) return;
       d.info = info;
@@ -288,7 +291,7 @@
   function fadeLength(a, b) {
     const xf = +cfg.crossfade || 0;
     if (xf <= 0 || a.track === b.track) return 0;              // répéter le titre : gapless
-    if (cfg.sweetFades && sameAlbum(a.track, b.track)) return 0;  // fondus intelligents
+    if (sameAlbum(a.track, b.track)) return 0;  // règle commune : jamais de fondu dans un même album
     return Math.max(0, Math.min(xf, dur(a) / 2, dur(b) / 2));
   }
   function transition(up, secs) {

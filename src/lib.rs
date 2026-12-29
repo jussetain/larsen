@@ -14,6 +14,9 @@ mod desktop;
 #[path = "mobile.rs"]
 mod desktop;
 mod acquire;
+mod disk;
+#[cfg(desktop)]
+mod offline;
 mod index;
 mod jam;
 mod listens;
@@ -27,7 +30,17 @@ mod stream;
 mod link;
 mod open;
 mod subsonic;
+#[allow(dead_code)] // repris tel quel de core/ : tout n'est pas encore appelé ici
+#[allow(dead_code)] // règles communes : certaines sont encore appliquées par la page
+mod secrets;
+mod sendlog;
+#[cfg(test)]
+mod fakeplex;
 mod system;
+#[allow(dead_code)]
+// Règles communes avec l'app iOS (recherche, vu à 90 %, choix de la copie, hors ligne…) : source
+// unique dans la crate larsen-index, sans copie ici.
+use larsen_index::{matching, rules};
 #[cfg(desktop)]
 mod update;
 #[cfg(mobile)]
@@ -43,7 +56,7 @@ mod vlib;
 use plex::{Config, ServerInfo};
 use serde::Serialize;
 use serde_json::Value;
-use std::{path::PathBuf, sync::Mutex, time::Duration};
+use std::{path::PathBuf, sync::atomic::{AtomicBool, Ordering}, sync::{Arc, Mutex}, time::Duration};
 use tauri::{Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
@@ -53,17 +66,42 @@ struct App {
     http: reqwest::Client,
     /// Serveurs des amis (bibliothèque commune) : voir multi.rs.
     reg: multi::Registry,
+    /// Trousseau du système : jetons Plex (voir secrets.rs).
+    secrets: Arc<dyn secrets::Store>,
+    /// Le trousseau a refusé : les jetons restent dans config.json, comme avant.
+    plain: AtomicBool,
 }
 
 impl App {
     fn snapshot(&self) -> Config {
         self.cfg.lock().unwrap().clone()
     }
+    /// Contenu de config.json : sans jeton, sauf si le trousseau a refusé (`plain`).
+    fn disk(c: &Config, plain: bool) -> Result<Vec<u8>, String> {
+        let mut v = serde_json::to_value(c).map_err(|e| e.to_string())?;
+        if plain {
+            v["user_token"] = serde_json::json!(c.user_token);
+            if let (Some(s), Some(o)) = (&c.server, v.get_mut("server").and_then(Value::as_object_mut)) {
+                o.insert("token".into(), serde_json::json!(s.token));
+            }
+        }
+        serde_json::to_vec_pretty(&v).map_err(|e| e.to_string())
+    }
     fn update(&self, f: impl FnOnce(&mut Config)) -> Result<(), String> {
         let data = {
             let mut c = self.cfg.lock().unwrap();
+            let before = (c.user_token.clone(), c.server.as_ref().map(|s| s.token.clone()));
             f(&mut c);
-            serde_json::to_vec_pretty(&*c).map_err(|e| e.to_string())?
+            let after = (c.user_token.clone(), c.server.as_ref().map(|s| s.token.clone()));
+            if !self.plain.load(Ordering::Relaxed) {
+                let store = self.secrets.as_ref();
+                let ok = secrets::sync(store, secrets::PLEX_USER, before.0.as_deref(), after.0.as_deref()).is_ok()
+                    && secrets::sync(store, secrets::PLEX_SERVER, before.1.as_deref(), after.1.as_deref()).is_ok();
+                if !ok {
+                    self.plain.store(true, Ordering::Relaxed);
+                }
+            }
+            Self::disk(&c, self.plain.load(Ordering::Relaxed))?
         };
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -82,6 +120,17 @@ struct Session {
     /// Sources Subsonic actives (id, nom) : l'app démarre sans Plex s'il y en a.
     subsonic: Vec<(String, String)>,
     default_source: String,
+    /// Le trousseau a refusé d'enregistrer les jetons : message à montrer.
+    secrets_warning: Option<&'static str>,
+}
+
+/// Pertinence de résultats de recherche (règle commune, matching.rs) : pour chaque élément, ses
+/// champs (titre d'abord). Rend son score (0 = le meilleur) ou rien s'il ne répond pas à la saisie.
+/// Avec le score : vrai si l'élément ne répond qu'à une faute de frappe près.
+#[tauri::command]
+fn match_scores(q: String, items: Vec<Vec<String>>) -> Vec<Option<(u32, bool)>> {
+    let q = matching::Query::new(&q);
+    items.iter().map(|f| q.score(&f.iter().map(String::as_str).collect::<Vec<_>>()).map(|s| (s, matching::approx(s)))).collect()
 }
 
 #[tauri::command]
@@ -94,6 +143,7 @@ fn get_session(app: State<App>) -> Session {
         plex_off: c.plex_off,
         subsonic: c.sources.iter().filter(|s| s.enabled).map(|s| (s.id.clone(), s.name.clone())).collect(),
         default_source: c.default_source,
+        secrets_warning: app.plain.load(Ordering::Relaxed).then_some(secrets::WARNING),
     }
 }
 
@@ -254,6 +304,15 @@ pub fn run() {
                 let c = app.snapshot();
                 let http = app.http.clone();
                 let path = request.uri().path().trim_start_matches('/').to_string();
+                // Fichier déjà sur disque (hors ligne, ou préchargé) : servi sans appel au réseau.
+                #[cfg(desktop)]
+                {
+                    let query: Vec<(String, String)> = reqwest::Url::parse(&request.uri().to_string()).map(|u| u.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect()).unwrap_or_default();
+                    let home = c.server.as_ref().map(|s| s.machine_id.clone()).unwrap_or_default();
+                    if let Some((file, e)) = handle.state::<offline::Media>().lookup(&path, &query, &home) {
+                        return responder.respond(stream::from_disk(&file, &e.ctype, &e.key, &request));
+                    }
+                }
                 // « /ss/{sourceId}/part|transcode|cover » : source Subsonic (voir stream.rs).
                 if let Some(rest) = path.strip_prefix("ss/") {
                     let (id, route) = rest.split_once('/').unwrap_or((rest, ""));
@@ -281,20 +340,41 @@ pub fn run() {
             if fresh {
                 cfg.client_id = uuid::Uuid::new_v4().to_string();
             }
+            // Jetons Plex : au trousseau. Un jeton trouvé dans un ancien config.json y est porté,
+            // relu, puis seulement effacé du fichier ; si le trousseau refuse, il y reste.
+            let store: Arc<dyn secrets::Store> = Arc::new(secrets::Keyring::new(&app.config().identifier));
+            let user = secrets::adopt(store.as_ref(), secrets::PLEX_USER, &mut cfg.user_token);
+            let mut tok = cfg.server.as_ref().map(|s| s.token.clone());
+            let server = if cfg.server.is_some() { secrets::adopt(store.as_ref(), secrets::PLEX_SERVER, &mut tok) } else { secrets::Adopted::Absent };
+            match (cfg.server.as_mut(), tok) {
+                (Some(s), Some(t)) => s.token = t,
+                // Jeton introuvable : le serveur est à choisir de nouveau.
+                (Some(_), None) => cfg.server = None,
+                _ => {}
+            }
+            let plain = [user, server].contains(&secrets::Adopted::KeptInFile);
+            let migrated = [user, server].contains(&secrets::Adopted::Migrated);
             let http = reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(5))
                 .timeout(Duration::from_secs(60))
                 .build()?;
             let http_l = http.clone();
-            let state = App { cfg: Mutex::new(cfg), path, http, reg: Default::default() };
-            if fresh {
+            let state = App { cfg: Mutex::new(cfg), path, http, reg: Default::default(), secrets: store.clone(), plain: AtomicBool::new(plain) };
+            if fresh || migrated {
                 let _ = state.update(|_| {});
             }
             app.manage(state);
+            sendlog::init(&app.path().app_local_data_dir()?);
             app.manage(index::Index::default());
             app.manage(update::Pending::default());
             #[cfg(desktop)]
             app.manage(video::Video::new(app.path().app_config_dir()?, app.path().app_local_data_dir()?));
+            #[cfg(desktop)]
+            app.manage(offline::Media::new(app.path().app_cache_dir()?, app.path().app_local_data_dir()?));
+            #[cfg(desktop)]
+            video::spawn_journal_flush(app.handle());
+            #[cfg(desktop)]
+            offline::pump(app.handle());
             let listens = listens::Listens::new(app.path().app_config_dir()?, http_l.clone());
             app.manage(reco::Reco::new(app.path().app_config_dir()?, http_l.clone(), &listens));
             // Recherche hors bibliothèque (Service musical branché + interrupteur) : voir acquire/mod.rs.
@@ -312,6 +392,7 @@ pub fn run() {
     builder
         .invoke_handler(tauri::generate_handler![
             get_session,
+            match_scores,
             login_start,
             login_poll,
             list_servers,
@@ -344,11 +425,13 @@ pub fn run() {
             index::index_cancel,
             index::index_delete,
             index::index_query,
+            index::index_search,
             desktop::desktop_now_playing,
             desktop::desktop_playback,
             desktop::desktop_set_close_to_tray,
             desktop::desktop_quit,
             desktop::desktop_mini,
+            desktop::desktop_set_icon,
             plex_get_text,
             #[cfg(mobile)]
             native_audio::mobile::native_audio_open,
@@ -401,6 +484,18 @@ pub fn run() {
             #[cfg(desktop)]
             video::video_play,
             #[cfg(desktop)]
+            offline::media_preload,
+            #[cfg(desktop)]
+            offline::offline_add,
+            #[cfg(desktop)]
+            offline::offline_status,
+            #[cfg(desktop)]
+            offline::offline_remove,
+            #[cfg(desktop)]
+            offline::offline_set_cap,
+            #[cfg(desktop)]
+            offline::offline_resume,
+            #[cfg(desktop)]
             video::video_ctl,
             #[cfg(desktop)]
             video::video_state,
@@ -408,6 +503,8 @@ pub fn run() {
             video::video_set,
             #[cfg(desktop)]
             video::video_watched,
+            #[cfg(desktop)]
+            video::video_season_watched,
             #[cfg(desktop)]
             video::video_dedup_report,
             #[cfg(desktop)]

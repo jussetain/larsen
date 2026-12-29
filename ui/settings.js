@@ -19,6 +19,7 @@
   const T = window.__TAURI__;
   const E = window.OndeEngine;
   const PR = window.OndePrefs;
+  const LG = window.OndeLogo;   // logo au choix (ui/logo.js)
   const call = (cmd, args) => T.core.invoke(cmd, args);
   const reduceMotion = () => document.documentElement.classList.contains('reduce-motion') || matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -202,7 +203,7 @@
       call('lastfm_track', { artist: m.artist, track: m.title, album: m.album, durationMs: m.durationMs, scrobble: false, timestamp: null }).catch(() => {});
     }
     const dur = (t.duration || 0) / 1000;
-    if (!LF.done && dur > 30 && LF.played >= Math.min(dur / 2, 240)) {
+    if (!LF.done && OndeRules.lastfmDue(LF.played, dur)) {
       LF.done = true;
       call('lastfm_track', { artist: m.artist, track: m.title, album: m.album, durationMs: m.durationMs, scrobble: true, timestamp: LF.started })
         .catch((e) => console.warn('Last.fm', e));
@@ -274,6 +275,7 @@
     $$('[data-out]', root).forEach((o) => { const c = C[o.dataset.out]; if (c) o.textContent = c.fmt ? c.fmt(c.get()) : c.get(); });
     $$('[data-row]', root).forEach((r) => { const c = C[r.dataset.row]; r.classList.toggle('dis', !!c?.dis?.()); });
     $$('[data-live]', root).forEach(live);
+    if (LG) { const cur = LG.current(); $$('.logo-picks [data-pal]', root).forEach((m) => { m.style.setProperty('--logo-icon', `url("${LG.url(m.dataset.pal, cur.trait, cur.look)}")`); }); }
     const fixed = PR.get('accentMode') === 'fixed', col = PR.get('accentColor').toLowerCase();
     $$('.swatch[data-c]', root).forEach((s) => { const on = fixed && s.dataset.c === col; s.classList.toggle('on', on); s.setAttribute('aria-pressed', String(on)); });
   }
@@ -374,7 +376,6 @@
 
   // Lecture
   C.crossfade = engineKey('crossfade', { min: 0, max: 12, step: 1, def: 0, set: (v) => E.set({ crossfade: +v }), fmt: (v) => (v ? `${v} s` : 'Désactivé') });
-  C.sweetFades = engineKey('sweetFades', { dis: () => !es().crossfade });
   C.leveling = engineKey('leveling');
   C.preamp = engineKey('preamp', { min: -12, max: 12, step: 0.5, def: 0, set: (v) => E.set({ preamp: +v }), fmt: (v) => `${v > 0 ? '+' : ''}${v} dB`, dis: () => es().leveling === 'off' });
   C.eqOn = engineKey('eqOn');
@@ -426,6 +427,9 @@
     set: (v) => { PR.set({ accentColor: String(v).toLowerCase(), accentMode: 'fixed' }); reapplyAccent(); },
     dis: () => PR.get('accentMode') !== 'fixed',
   });
+  C.logoPalette = prefKey('logoPalette');
+  C.logoTrait = prefKey('logoTrait');
+  C.logoMode = prefKey('logoMode');
   C.compact = prefKey('compact');
   C.hero = prefKey('hero');
 
@@ -541,7 +545,7 @@
     if (!SYS) return '<p class="set-faint">Indisponible.</p>';
     if (lf.connected) {
       return `<div class="lf-on"><span class="set-dot local"></span><span>Connecté en tant que <b>${esc(lf.user)}</b></span>
-        ${btn('lf-logout', 'Déconnecter', 'logout', 'sm')}</div>${lf.status ? `<p class="set-faint lf-status">${esc(lf.status)}</p>` : ''}`;
+        ${btn('lf-logout', 'Déconnecter', 'logout', 'sm')}</div>${lf.status ? `<p class="set-faint lf-status">${esc(lf.status)}</p>` : ''}${lf.plain ? '<p class="set-faint lf-status">Le trousseau du système a refusé d’enregistrer le secret Last.fm : il reste dans le fichier de configuration de Larsen.</p>' : ''}`;
     }
     return `<p class="set-faint lf-help">Créez un compte d’API Last.fm (gratuit) puis collez ici votre clé et votre secret : ils restent sur cet ordinateur et ne sont jamais envoyés ailleurs qu’à Last.fm.
         <a data-set="url" data-url="https://www.last.fm/api/account/create" tabindex="0">Créer une clé d’API</a></p>
@@ -625,8 +629,10 @@
     ...(window.OndeMulti ? [['commune', 'Bibliothèque commune', 'users']] : []),
     ['systeme', 'Système', 'monitor'], ['integrations', 'Intégrations', 'plug'], ['recommandations', 'Recommandations', 'sparkle'], ['sources', 'Sources', 'server'],
     ['video', 'Vidéo', 'film'], // affichée seulement si un serveur vidéo répond (video.js)
+    ...(window.__TAURI__ && !window.LARSEN_MOBILE ? [['horsligne', 'Hors ligne', 'download']] : []),
     ['raccourcis', 'Raccourcis', 'keyboard'], ['apropos', 'À propos', 'info'],
   ];
+  I.download = I.download || stroke('<path d="M12 4v11M7.5 11l4.5 4.5 4.5-4.5"/><path d="M5 19.5h14"/>');
   const fmtHz = (f) => (f >= 1000 ? `${f / 1000}k` : String(f));
   const SHORTCUTS = [
     ['Espace', 'Lecture / pause'], ['Ctrl →', 'Titre suivant'], ['Ctrl ←', 'Titre précédent'], ['→ / ←', 'Avancer / reculer de 5 s'],
@@ -653,8 +659,7 @@
       <section class="set-sec" id="set-lecture" aria-labelledby="h-lecture">
         <h2 id="h-lecture">Lecture</h2>
         ${group('Enchaînements')}
-        ${row('crossfade', 'Fondu enchaîné', 'Sans fondu, les titres s’enchaînent sans blanc (gapless) : la piste suivante est préchargée.', `${rng('crossfade', 'Durée du fondu enchaîné')}${out('crossfade')}`, { block: true })}
-        ${row('sweetFades', 'Fondus intelligents', 'Pas de fondu entre deux titres consécutifs d’un même album.', sw('sweetFades', 'Fondus intelligents'), { sub: true })}
+        ${row('crossfade', 'Fondu enchaîné', 'Sans fondu, les titres s’enchaînent sans blanc (gapless) : la piste suivante est préchargée. Deux titres d’un même album ne sont jamais fondus.', `${rng('crossfade', 'Durée du fondu enchaîné')}${out('crossfade')}`, { block: true })}
         ${row('stopAfter', 'Arrêter après ce titre', '<span data-live="stopAfter"></span>', sw('stopAfter', 'Arrêter après ce titre'))}
         ${group('Volume')}
         ${row('leveling', 'Nivellement du volume', 'Utilise l’analyse sonore de Plex, ou le ReplayGain que fournit un serveur OpenSubsonic. « Auto » : niveau de l’album quand ses titres se suivent, sinon niveau du titre. Les titres sans analyse sont baissés de 6 dB.',
@@ -687,11 +692,16 @@
         ${row('motion', 'Animations', 'Réduites : pas de mouvements d’ambiance ni de transitions (le réglage d’accessibilité de Windows est aussi respecté).', seg('motion', [['normal', 'Normales'], ['reduced', 'Réduites']], 'Animations'))}
         ${row('accentMode', 'Couleur d’accent', 'Tirée de la pochette du titre en cours, ou une couleur fixe de votre choix.', seg('accentMode', [['cover', 'Pochette'], ['fixed', 'Fixe']], 'Source de la couleur d’accent'))}
         <div class="set-swatches" data-row="accentColor">
-          ${['#f2b134', '#ff6aa0', '#8f7bff', '#4cc9f0', '#3ddc84', '#ff7a45', '#e8e3dc'].map((c) => `<button class="swatch" data-set="swatch" data-c="${c}" style="--sw:${c}" aria-label="Couleur ${c}"></button>`).join('')}
+          ${['#f0b23c', '#ff6b7d', '#b8a2ff', '#5cc8ff', '#4fdc9a', '#ff9a5c', '#f5f0e6'].map((c) => `<button class="swatch" data-set="swatch" data-c="${c}" style="--sw:${c}" aria-label="Couleur ${c}"></button>`).join('')}
           <label class="swatch custom" title="Couleur personnalisée"><input type="color" data-k="accentColor" aria-label="Couleur personnalisée"><span>${I.plus}</span></label>
         </div>
         ${row('compact', 'Affichage compact', 'Pochettes plus petites et listes plus serrées : plus de contenu à l’écran.', sw('compact', 'Affichage compact'))}
         ${row('hero', 'Message d’accueil', 'Le grand « Bonjour. » en haut de la page d’accueil.', sw('hero', 'Message d’accueil'))}
+        ${LG ? `${group('Logo')}
+        <div class="logo-view"><span class="logo-mark"></span><p data-live="logoName"></p></div>
+        ${row('logoPalette', 'Couleurs', 'Les couleurs du ruban et de son fond.', `<div class="set-seg logo-picks" role="radiogroup" aria-label="Couleurs du logo" data-k="logoPalette">${LG.palettes.map(([v, l]) => `<button role="radio" aria-checked="false" data-v="${esc(v)}" aria-label="${esc(l)}" title="${esc(l)}"><span class="logo-mark" data-pal="${esc(v)}"></span></button>`).join('')}</div>`)}
+        ${row('logoTrait', 'Traits', 'Un ruban plein, des fils séparés ou trois bandes.', seg('logoTrait', LG.traits, 'Traits du logo'))}
+        ${row('logoMode', 'Apparence', 'Fond clair ou sombre du logo. « Système » suit le thème clair ou sombre du système.', seg('logoMode', LG.modes, 'Apparence du logo'))}` : ''}
       </section>
 
       <section class="set-sec" id="set-bibliotheque" aria-labelledby="h-bibliotheque">
@@ -747,6 +757,8 @@
 
       ${window.OndeVideo?.settingsSection() || ''}
 
+      ${window.OndeOffline?.settingsSection() || ''}
+
       <section class="set-sec" id="set-raccourcis" aria-labelledby="h-raccourcis">
         <h2 id="h-raccourcis">Raccourcis</h2>
         <dl class="kb-list">${SHORTCUTS.map(([k, d]) => `<dt>${kb(k)}</dt><dd>${esc(d)}</dd>`).join('')}</dl>
@@ -767,6 +779,7 @@
       </section>
       </div></div>`;
   }
+  LIVE.logoName = () => { const c = LG.current(), n = (l, k) => l.find(([v]) => v === k)?.[1] || ''; return `<b>${esc(n(LG.palettes, c.palette))}</b> · ${esc(n(LG.traits, c.trait))} · ${c.look === 'clair' ? 'Clair' : 'Sombre'}`; };
   LIVE.version = () => (SYS
     ? `Version ${esc(SYS.version)} · Tauri ${esc(SYS.tauri)} · WebView2 ${esc(SYS.webview || '?')}<br><span class="set-faint">Réglages : <code class="sel-text">${esc(SYS.config_dir)}</code></span>`
     : 'Version inconnue (aperçu)');

@@ -476,7 +476,7 @@
   };
 
   VIEWS.liked = async () => {
-    const base = `/library/sections/${sid()}/all?userRating>>=7`;
+    const base = `/library/sections/${sid()}/all?userRating=10`;
     const get = (type, sort) => api(`${base}&type=${type}&sort=${sort}&${sizeQ(500)}`)
       .catch(() => api(`${base}&type=${type}&sort=userRating:desc&${sizeQ(500)}`)).then(items);
     const [tracks, albums] = await Promise.all([get(10, 'lastRatedAt:desc'), get(9, 'lastRatedAt:desc').catch(() => [])]);

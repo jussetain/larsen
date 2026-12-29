@@ -56,7 +56,10 @@ const LASTFM_API: &str = "https://ws.audioscrobbler.com/2.0/";
 pub struct LastFm {
     pub enabled: bool,
     pub api_key: String,
+    /// Secret partagé et clé de session : au trousseau (secrets.rs), jamais écrits ici.
+    #[serde(skip_serializing)]
     pub secret: String,
+    #[serde(skip_serializing)]
     pub session: String,
     pub user: String,
 }
@@ -109,6 +112,11 @@ pub struct Sys {
     discord_status: Arc<Mutex<String>>,
     lastfm_token: Mutex<Option<String>>,
     lastfm_status: Mutex<String>,
+    /// Trousseau du système et dernier (secret, session) qui y a été porté.
+    secrets: Arc<dyn crate::secrets::Store>,
+    stored: Mutex<(String, String)>,
+    /// Le trousseau a refusé : secret et session restent dans system.json, comme avant.
+    plain: std::sync::atomic::AtomicBool,
 }
 
 impl Sys {
@@ -116,7 +124,27 @@ impl Sys {
         self.cfg.lock().unwrap().clone()
     }
     fn save(&self) -> Result<(), String> {
-        let data = serde_json::to_vec_pretty(&*self.cfg.lock().unwrap()).map_err(|e| e.to_string())?;
+        use crate::secrets::{sync, LASTFM_SECRET, LASTFM_SESSION};
+        use std::sync::atomic::Ordering;
+        let data = {
+            let c = self.cfg.lock().unwrap();
+            let mut old = self.stored.lock().unwrap();
+            if !self.plain.load(Ordering::Relaxed) {
+                let st = self.secrets.as_ref();
+                let ok = sync(st, LASTFM_SECRET, Some(&old.0), Some(&c.lastfm.secret)).is_ok() && sync(st, LASTFM_SESSION, Some(&old.1), Some(&c.lastfm.session)).is_ok();
+                if ok {
+                    *old = (c.lastfm.secret.clone(), c.lastfm.session.clone());
+                } else {
+                    self.plain.store(true, Ordering::Relaxed);
+                }
+            }
+            let mut v = serde_json::to_value(&*c).map_err(|e| e.to_string())?;
+            if self.plain.load(Ordering::Relaxed) {
+                v["lastfm"]["secret"] = json!(c.lastfm.secret);
+                v["lastfm"]["session"] = json!(c.lastfm.session);
+            }
+            serde_json::to_vec_pretty(&v).map_err(|e| e.to_string())?
+        };
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
@@ -179,10 +207,23 @@ pub fn plugins<R: Runtime>(b: tauri::Builder<R>) -> tauri::Builder<R> {
 /// masquée (tauri.conf.json) : on l'affiche ici, sauf démarrage réduit.
 pub fn setup(app: &mut App) -> tauri::Result<()> {
     let path = app.path().app_config_dir()?.join("system.json");
-    let cfg: SysConfig = std::fs::read(&path)
+    let mut cfg: SysConfig = std::fs::read(&path)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
+    // Secret et session Last.fm : au trousseau (même règle de migration que les jetons Plex).
+    let store: Arc<dyn crate::secrets::Store> = Arc::new(crate::secrets::Keyring::new(&app.config().identifier));
+    let adopted = {
+        use crate::secrets::{adopt, LASTFM_SECRET, LASTFM_SESSION};
+        let (mut a, mut b) = (Some(std::mem::take(&mut cfg.lastfm.secret)), Some(std::mem::take(&mut cfg.lastfm.session)));
+        let r = [adopt(store.as_ref(), LASTFM_SECRET, &mut a), adopt(store.as_ref(), LASTFM_SESSION, &mut b)];
+        cfg.lastfm.secret = a.unwrap_or_default();
+        cfg.lastfm.session = b.unwrap_or_default();
+        r
+    };
+    let plain = adopted.contains(&crate::secrets::Adopted::KeptInFile);
+    let migrated = adopted.contains(&crate::secrets::Adopted::Migrated);
+    let stored = if plain { Default::default() } else { (cfg.lastfm.secret.clone(), cfg.lastfm.session.clone()) };
 
     let autostarted = std::env::args().any(|a| a == AUTOSTART_ARG);
     if let Some(w) = app.get_webview_window(MAIN) {
@@ -209,7 +250,13 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
         discord_status: status,
         lastfm_token: Mutex::new(None),
         lastfm_status: Mutex::new(String::new()),
+        secrets: store,
+        stored: Mutex::new(stored),
+        plain: std::sync::atomic::AtomicBool::new(plain),
     };
+    if migrated {
+        let _ = sys.save();
+    }
     sys.push_discord();
     app.manage(sys);
     #[cfg(desktop)]
@@ -301,6 +348,7 @@ fn view(app: &AppHandle, sys: &Sys) -> SysView {
             "connected": !c.lastfm.session.is_empty(),
             "pending": sys.lastfm_token.lock().unwrap().is_some(),
             "status": sys.lastfm_status.lock().unwrap().clone(),
+            "plain": sys.plain.load(std::sync::atomic::Ordering::Relaxed),
         }),
         version: app.package_info().version.to_string(),
         tauri: tauri::VERSION.to_string(),
@@ -409,8 +457,11 @@ pub fn sys_presence(
 }
 
 #[tauri::command]
-pub fn sys_clear_cache() {
+pub fn sys_clear_cache(app: AppHandle) {
     crate::stream::clear_cache();
+    #[cfg(desktop)]
+    crate::offline::clear_preload(&app.state::<crate::offline::Media>());
+    let _ = &app;
 }
 
 #[tauri::command]

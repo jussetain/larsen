@@ -12,7 +12,7 @@
     ambient: 'normal',        // off | subtle | normal | intense
     motion: 'normal',         // normal | reduced
     accentMode: 'cover',      // cover | fixed
-    accentColor: '#f2b134',
+    accentColor: '#f0b23c',
     compact: false,
     hero: true,               // message d'accueil sur la page d'accueil
     defaultSection: '',       // '' = la dernière bibliothèque ouverte
@@ -20,13 +20,18 @@
     hiddenShelves: [],        // titres des rayons masqués sur l'accueil
     resume: true,             // restaurer la file et la position au démarrage
     autoplay: false,          // … et relancer la lecture
+    logoPalette: 'mire',      // couleurs du logo : mire | actuelle (« Braise ») | salle | lagon | framboise | vumetre | cobalt
+    logoTrait: 'plein',       // plein | fils | trois
+    logoMode: 'system',       // system | light | dark
     lrclib: false,            // compléter les paroles avec LRCLIB (service tiers) quand Plex n'en a pas
   };
-  const ENUMS = { ambient: ['off', 'subtle', 'normal', 'intense'], motion: ['normal', 'reduced'], accentMode: ['cover', 'fixed'] };
+  const ENUMS = { ambient: ['off', 'subtle', 'normal', 'intense'], motion: ['normal', 'reduced'], accentMode: ['cover', 'fixed'],
+    logoPalette: ['mire', 'actuelle', 'salle', 'lagon', 'framboise', 'vumetre', 'cobalt'], logoTrait: ['plein', 'fils', 'trois'], logoMode: ['system', 'light', 'dark'] };
   const state = (() => {
     let s = {};
     try { s = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch { s = {}; }
     const out = { ...DEFAULTS, ...s };
+    if (/^#f2b134$/i.test(out.accentColor)) out.accentColor = DEFAULTS.accentColor;   // ancien jaune par défaut
     for (const [k, vals] of Object.entries(ENUMS)) if (!vals.includes(out[k])) out[k] = DEFAULTS[k];
     if (!/^#[0-9a-f]{6}$/i.test(out.accentColor)) out.accentColor = DEFAULTS.accentColor;
     if (!Array.isArray(out.hiddenShelves)) out.hiddenShelves = [];

@@ -84,6 +84,10 @@ struct Live {
     chapters: Vec<PlayerChapter>,
     /// Titre lu depuis un serveur Plex : de quoi lui signaler la position.
     plex: Option<mix::PlexLive>,
+    /// Titre lu depuis gregoarr : de quoi lui envoyer la position.
+    greg: Option<mix::GregLive>,
+    /// Fichier hors ligne : (type, référence, durée), pour envoyer l'état au retour du réseau.
+    local: Option<(String, String, i64)>,
     /// Pistes (audio, sous-titres) choisies avant de lancer, pas encore appliquées.
     picks: (Option<mix::TrackPick>, Option<mix::TrackPick>),
 }
@@ -475,6 +479,11 @@ async fn pump(handle: AppHandle, player: Arc<MpvIpc>, mut rx: UnboundedReceiver<
                             if let Some((machine, path)) = l.plex.as_mut().and_then(|p| p.tick(s)) {
                                 mix::report(&handle, machine, path);
                             }
+                            if let Some(g) = l.greg.as_mut() {
+                                if g.tick(s) {
+                                    mix::greg_report(&handle, g.clone(), s.position_ms, false, if s.paused { "paused" } else { "playing" });
+                                }
+                            }
                         }
                         Event::Tracks(t) => {
                             l.tracks = t.clone();
@@ -529,11 +538,24 @@ async fn finish(handle: &AppHandle, player: &MpvIpc, reason: &str, error: Option
     }
 }
 
-/// Lecture Plex qui s'arrête : sa dernière position part vers le serveur.
+/// Lecture qui s'arrête : sa dernière position part vers le serveur, ou « vu » à 90 % de la durée.
 fn plex_end(handle: &AppHandle, live: Option<Live>, eof: bool) {
     if let Some(l) = live {
+        let at = l.session.position_ms();
         if let Some(p) = l.plex {
-            mix::end(handle, p, l.session.position_ms(), eof, l.session.kind == "episode");
+            let seen = eof || crate::rules::playback_done(at, p.duration_ms.max(0) as u64);
+            mix::end(handle, p, at, seen, l.session.kind == "episode");
+        } else if let Some(g) = l.greg {
+            let seen = eof || crate::rules::playback_done(at, g.duration_ms.max(0) as u64);
+            if seen || at > 0 {
+                mix::greg_report(handle, g, at, seen, "stopped");
+            }
+        } else if let Some((kind, r, duration)) = l.local {
+            let seen = eof || crate::rules::playback_done(at, duration.max(0) as u64);
+            if seen || at > 0 {
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                push_state(handle, json!({ "kind": kind, "ref": r, "positionMs": at, "seen": seen, "at": crate::rules::iso_utc(now) }));
+            }
         }
     }
 }
@@ -548,7 +570,9 @@ async fn reload(handle: &AppHandle, player: &MpvIpc, position_ms: u64) -> Result
         (l.session.kind.clone(), l.session.id, l.source.clone(), l.title.clone(), l.plex.clone())
     };
     if let Some(p) = plex {
-        let pre = mix::prepare(&app, &p.machine, p.rk, &kind).await?;
+        // Même qualité qu'au lancement : un rechargement ne repasse pas au fichier d'origine.
+        let mut pre = mix::prepare(&app, &p.machine, p.rk, &kind).await?;
+        mix::apply_quality(&app, &p.machine, &mut pre).await;
         return player.send(Command::Load { url: pre.url, title, start_ms: position_ms, subs: pre.subs }).await;
     }
     let c = client_of(&app, &v, &source).await?;
@@ -616,6 +640,13 @@ pub async fn video_watched(kind: String, r: String, watched: bool, app: State<'_
     mix::set_watched(&app, &v, &kind, &r, watched).await
 }
 
+/// Saison entière vue ou non vue. Rend `true` si le serveur l'a fait en un appel ; `false` : la
+/// page marque chaque épisode (série Plex).
+#[tauri::command]
+pub async fn video_season_watched(r: String, season: i64, watched: bool, app: State<'_, App>, v: State<'_, Video>) -> Result<bool, String> {
+    mix::set_season_watched(&app, &v, &r, season, watched).await
+}
+
 /// Rapport du dédoublonnage : chiffres avant et après, et les rapprochements douteux.
 /// Lecture seule ; `refresh` recharge les bibliothèques.
 #[tauri::command]
@@ -680,8 +711,136 @@ pub struct PlayArgs {
 /// `resume`, `next`, `method`, `reasons` (et le titre affiché) : jamais l'URL de flux.
 #[tauri::command]
 pub async fn video_play(args: PlayArgs, handle: AppHandle, app: State<'_, App>, v: State<'_, Video>) -> Result<Value, String> {
-    let target = ref_of(&args.id).filter(|_| matches!(args.kind.as_str(), "movie" | "episode")).ok_or("Titre vidéo invalide.")?;
     let _gate = v.gate.lock().await;
+    let first = args.id.as_str().map(str::to_string).or_else(|| args.id.as_i64().map(|n| n.to_string()));
+    // Téléchargé pour le hors ligne : le fichier local, sans appel au réseau.
+    // Un film téléchargé depuis une copie sert pour toutes (règle des doublons).
+    let media = handle.state::<crate::offline::Media>();
+    let mut local = first.as_deref().and_then(|r| media.video(r));
+    if local.is_none() && args.kind == "movie" {
+        local = mix::other_copies(&v, first.as_deref().unwrap_or("")).await.iter().find_map(|r| media.video(r));
+    }
+    if let Some((path, e)) = local {
+        return play_local(&args, &handle, &app, &v, path, e).await;
+    }
+    let err = match play_one(&args, &handle, &app, &v).await {
+        Ok(info) => return Ok(info),
+        Err(e) => e,
+    };
+    // Règle commune : en cas d'échec, bascule sur une autre copie du même film (dans l'ordre de
+    // préférence). Sans mpv, aucune copie ne se lirait : l'erreur est rendue telle quelle.
+    if err != MPV_MISSING {
+        let r = first.as_deref().unwrap_or("");
+        // Film : ses autres copies. Épisode : le même épisode (saison, numéro) dans les autres copies de la série.
+        let others = if args.kind == "movie" { mix::other_copies(&v, r).await } else { mix::episode_copies(&app, &v, r).await };
+        for other in others {
+            let again = PlayArgs { kind: args.kind.clone(), id: json!(other), start_ms: args.start_ms, audio: None, sub: None };
+            if let Ok(mut info) = play_one(&again, &handle, &app, &v).await {
+                info["fallback"] = json!(true);
+                return Ok(info);
+            }
+        }
+    }
+    Err(err)
+}
+
+/// Lecture d'un film ou d'un épisode téléchargé : le fichier local, avec ce qui a été gardé de sa fiche.
+async fn play_local(args: &PlayArgs, handle: &AppHandle, app: &App, v: &Video, path: PathBuf, e: crate::disk::Entry) -> Result<Value, String> {
+    let exe = v.mpv_exe(app).ok_or(MPV_MISSING)?;
+    let mut info = if e.meta.is_object() { e.meta.clone() } else { json!({}) };
+    info["offline"] = json!(true);
+    info["next"] = Value::Null;
+    info["title"] = json!(e.title);
+    let duration = info["media"]["durationMs"].as_i64().unwrap_or(0);
+    let asked = args.start_ms.filter(|s| s.is_finite()).map(|s| s.max(0.0).round() as u64);
+    let start_ms = bound_start(asked.unwrap_or(0), duration);
+    let player = ensure_player(handle, app, v, exe).await?;
+    let old = v.live.lock().unwrap().replace(Live {
+        session: Session::new(&args.kind, 0, start_ms),
+        source: String::new(),
+        title: e.title.clone(),
+        info: info.clone(),
+        state: player.state(),
+        tracks: Vec::new(),
+        chapters: Vec::new(),
+        plex: None,
+        greg: None,
+        local: Some((args.kind.clone(), e.key.clone(), duration)),
+        picks: (args.audio.clone(), args.sub.clone()),
+    });
+    plex_end(handle, old, false);
+    start(v, &player, Command::Load { url: path.to_string_lossy().into_owned(), title: e.title, start_ms, subs: Vec::new() }).await?;
+    Ok(info)
+}
+
+/// Ce qu'il faut pour télécharger un film ou un épisode : l'adresse du fichier d'origine (jamais
+/// gardée) et sa fiche de lecture (gardée, sans adresse).
+pub(crate) async fn offline_source(handle: &AppHandle, kind: &str, r: &str) -> Result<(String, Value), String> {
+    let (app, v) = (handle.state::<App>(), handle.state::<Video>());
+    if !matches!(kind, "movie" | "episode") {
+        return Err("Titre vidéo invalide.".into());
+    }
+    match vlib::Ref::parse(r).ok_or("Titre vidéo invalide.")? {
+        vlib::Ref::Plex { machine, rk } => {
+            let pre = mix::prepare(&app, &machine, rk, kind).await?;
+            Ok((pre.url, pre.info))
+        }
+        vlib::Ref::Greg { source, id } => {
+            let (_, c) = match source.as_str() {
+                "" => active_client(&app, &v).await?,
+                s => (s.to_string(), client_of(&app, &v, s).await?),
+            };
+            let item_path = format!("{}/{}", if kind == "movie" { "movies" } else { "episodes" }, id);
+            let (pb, item) = futures::join!(c.playback(kind, id), c.get_value(&item_path, &[]));
+            let pb = pb.map_err(String::from)?;
+            let url = pb.stream.as_ref().filter(|_| pb.method == "direct").map(|s| s.url.clone()).ok_or(IMPOSSIBLE)?;
+            let item = item.unwrap_or(Value::Null);
+            Ok((url, json!({ "type": kind, "id": id, "ref": r, "item": item, "method": "direct", "reasons": [], "media": pb.media, "resume": { "positionMs": 0 } })))
+        }
+    }
+}
+
+/// État d'une lecture hors ligne : envoyé tout de suite si le serveur répond, sinon gardé dans un
+/// journal sur disque et renvoyé au retour du réseau.
+fn push_state(handle: &AppHandle, item: Value) {
+    let handle = handle.clone();
+    tauri::async_runtime::spawn(async move {
+        let media = handle.state::<crate::offline::Media>();
+        media.journal_push(item);
+        flush_journal(&handle).await;
+    });
+}
+
+async fn flush_journal(handle: &AppHandle) {
+    let (app, v, media) = (handle.state::<App>(), handle.state::<Video>(), handle.state::<crate::offline::Media>());
+    for it in media.journal_take() {
+        let (kind, r) = (it["kind"].as_str().unwrap_or(""), it["ref"].as_str().unwrap_or(""));
+        let sent = mix::send_state(&app, &v, kind, r, it["positionMs"].as_u64().unwrap_or(0), it["seen"].as_bool() == Some(true), it["at"].as_str().unwrap_or("")).await;
+        if sent.is_err() {
+            // Toujours hors ligne : remis au journal pour la prochaine fois.
+            media.journal_push(it);
+        }
+    }
+}
+
+/// Au lancement, puis toutes les dix minutes : renvoie les états gardés hors ligne.
+pub fn spawn_journal_flush(handle: &AppHandle) {
+    let handle = handle.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        loop {
+            if handle.state::<crate::offline::Media>().journal_len() > 0 {
+                flush_journal(&handle).await;
+            }
+            tokio::time::sleep(Duration::from_secs(600)).await;
+        }
+    });
+}
+
+async fn play_one(args: &PlayArgs, handle: &AppHandle, app: &App, v: &Video) -> Result<Value, String> {
+    let args = PlayArgs { kind: args.kind.clone(), id: args.id.clone(), start_ms: args.start_ms, audio: args.audio.clone(), sub: args.sub.clone() };
+    let (handle, app, v) = (handle.clone(), app, v);
+    let target = ref_of(&args.id).filter(|_| matches!(args.kind.as_str(), "movie" | "episode")).ok_or("Titre vidéo invalide.")?;
     let asked = args.start_ms.filter(|s| s.is_finite()).map(|s| s.max(0.0).round() as u64);
     let (wanted_source, id) = match target {
         vlib::Ref::Plex { machine, rk } => return play_plex(&handle, &app, &v, &args.kind, &machine, rk, asked, (args.audio, args.sub)).await,
@@ -715,7 +874,12 @@ pub async fn video_play(args: PlayArgs, handle: AppHandle, app: State<'_, App>, 
     });
 
     let player = ensure_player(&handle, &app, &v, exe).await?;
-    *v.live.lock().unwrap() = Some(Live {
+    let mut greg = mix::GregLive::new(&source, if args.kind == "movie" { "movies" } else { "episodes" }, id, pb.media.duration_ms as i64);
+    greg.session = if pb.session_id.is_empty() { uuid::Uuid::new_v4().to_string() } else { pb.session_id.clone() };
+    if args.kind == "episode" {
+        greg.episode = Some((info["item"]["show"]["id"].as_i64().unwrap_or(0), info["item"]["season"].as_i64().unwrap_or(-1), info["item"]["episode"].as_i64().unwrap_or(-1))).filter(|(s, se, n)| *s > 0 && *se >= 0 && *n >= 0);
+    }
+    let old = v.live.lock().unwrap().replace(Live {
         session: Session::new(&args.kind, id, start_ms),
         source,
         title: title.clone(),
@@ -724,8 +888,11 @@ pub async fn video_play(args: PlayArgs, handle: AppHandle, app: State<'_, App>, 
         tracks: Vec::new(),
         chapters: Vec::new(),
         plex: None,
+        greg: Some(greg),
+        local: None,
         picks: (args.audio, args.sub),
     });
+    plex_end(&handle, old, false);
     start(&v, &player, Command::Load { url, title, start_ms, subs: subs_of(&pb) }).await?;
     Ok(info)
 }
@@ -734,7 +901,8 @@ pub async fn video_play(args: PlayArgs, handle: AppHandle, app: State<'_, App>, 
 #[allow(clippy::too_many_arguments)]
 async fn play_plex(handle: &AppHandle, app: &App, v: &Video, kind: &str, machine: &str, rk: i64, asked: Option<u64>, picks: (Option<mix::TrackPick>, Option<mix::TrackPick>)) -> Result<Value, String> {
     let exe = v.mpv_exe(&app).ok_or(MPV_MISSING)?;
-    let pre = mix::prepare(app, machine, rk, kind).await?;
+    let mut pre = mix::prepare(app, machine, rk, kind).await?;
+    mix::apply_quality(app, machine, &mut pre).await;
     let start_ms = bound_start(asked.unwrap_or(pre.resume_ms.max(0) as u64), pre.duration_ms);
     let player = ensure_player(handle, app, v, exe).await?;
     // Une lecture Plex en cours laisse sa position avant d'être remplacée.
@@ -747,6 +915,8 @@ async fn play_plex(handle: &AppHandle, app: &App, v: &Video, kind: &str, machine
         tracks: Vec::new(),
         chapters: Vec::new(),
         plex: Some(pre.live),
+        greg: None,
+        local: None,
         picks,
     });
     plex_end(handle, old, false);
@@ -832,6 +1002,12 @@ pub async fn video_set(patch: Value, app: State<'_, App>, v: State<'_, Video>) -
         }
         if let Some(b) = patch["passthrough"].as_bool() {
             cfg.passthrough = b;
+        }
+        // Qualité vidéo : vide = originale, sinon un des plafonds proposés (kbit/s).
+        for (k, slot) in [("quality_local", &mut cfg.quality_local), ("quality_remote", &mut cfg.quality_remote)] {
+            if let Some(q) = patch[k].as_str() {
+                *slot = if crate::rules::VIDEO_CAPS.iter().any(|(c, _)| c.to_string() == q) { q.to_string() } else { String::new() };
+            }
         }
         if let Some(s) = text("alang") {
             cfg.alang = s;
