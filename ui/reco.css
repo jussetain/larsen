@@ -111,3 +111,9 @@ html.ios .reco-src-desc { white-space: normal; }
 html.ios .reco-form { padding: 14px; }
 html.ios .reco-fields { grid-template-columns: 1fr; }
 html.ios .reco-seg { max-width: 100%; }
+
+/* Accueil : carte qui explique l’absence de découvertes */
+.reco-hint { margin: 0 0 28px; padding: 18px 20px; border-radius: 18px; background: var(--panel); }
+.reco-hint h2 { margin: 0 0 6px; font-size: 18px; }
+.reco-hint p { margin: 0; color: var(--muted); font-size: 14px; max-width: 70ch; }
+.reco-hint .actions { margin-top: 14px; display: flex; gap: 8px; }

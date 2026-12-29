@@ -28,17 +28,20 @@
   let SRC = { plex: null, subsonic: [], default_source: '' };
   let loading = null, loadedAt = 0;
   const subList = () => SRC.subsonic;
-  const enabled = () => SRC.subsonic.filter((s) => s.enabled);
+  // `no_music` : source gregoarr dont la bibliothèque musicale est coupée (elle sert encore au reste).
+  const musicOn = (s) => s.enabled && !s.no_music;
+  const enabled = () => SRC.subsonic.filter(musicOn);
   function absorb(r) {
     SRC = r || SRC;
     for (const s of SRC.subsonic) {
       const st = s.status || {};
       const prev = S.servers[s.id] || {};
       S.servers[s.id] = {
-        ...prev, machine_id: s.id, id: s.id, name: s.name, kind: 'subsonic', url: s.url, username: s.username, enabled: s.enabled,
-        status: s.enabled ? (st.status || prev.status || 'unknown') : 'disabled', latency_ms: st.latency_ms || 0, error: st.error || '',
+        ...prev, machine_id: s.id, id: s.id, name: s.name, kind: 'subsonic', url: s.url, username: s.username, enabled: musicOn(s),
+        status: musicOn(s) ? (st.status || prev.status || 'unknown') : 'disabled', latency_ms: st.latency_ms || 0, error: st.error || '',
         local: !!st.local, folders: st.folders || prev.folders || [], extensions: st.extensions || prev.extensions || [],
         open_subsonic: !!st.open_subsonic, server_type: st.server_type || '', server_version: st.server_version || '',
+        rawStatus: st.status || prev.rawStatus || 'unknown',
         revoked: !!st.revoked, offlineAt: st.status === 'offline' ? Date.now() : 0,
       };
     }

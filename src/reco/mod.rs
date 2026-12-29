@@ -258,10 +258,59 @@ impl Reco {
         serde_json::from_slice(&body).map(Some).map_err(|e| format!("Réponse de {who} illisible (JSON attendu) : {e}"))
     }
 
+    /// Découvertes du jour et de la semaine d'un gregoarr « une seule connexion » : un seul appel,
+    /// avec l'ETag gardé (304 : le corps gardé ressert). None : rien à proposer.
+    async fn recommendations(&self, base: &str, key: &str) -> Result<Option<Value>, String> {
+        let cached = reco_cache().lock().unwrap().clone().filter(|c| c.0 == base);
+        let mut rb = self.http.get(format!("{base}/api/music/recommendations")).bearer_auth(key).header("Accept", "application/json").timeout(Duration::from_secs(20));
+        if let Some(c) = &cached {
+            rb = rb.header("If-None-Match", &c.1);
+        }
+        let r = rb.send().await.map_err(|e| format!("gregoarr injoignable : {e}"))?;
+        let status = r.status();
+        if status == StatusCode::NOT_MODIFIED {
+            return Ok(cached.map(|c| c.2));
+        }
+        if status == StatusCode::NO_CONTENT {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            return Err(http_error("gregoarr", status.as_u16()));
+        }
+        let etag = r.headers().get("etag").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+        let v: Value = r.json().await.map_err(|e| format!("Réponse de gregoarr illisible (JSON attendu) : {e}"))?;
+        if !etag.is_empty() {
+            *reco_cache().lock().unwrap() = Some((base.to_string(), etag, v.clone()));
+        }
+        Ok(Some(v))
+    }
+
     /// Playlists d'une source (sans résolution), `uid` et ordre fixés.
     async fn fetch(&self, s: &SourceCfg, secret: Option<String>) -> Result<Vec<RecoPlaylist>, String> {
+        self.fetch_with(s, secret, None).await
+    }
+
+    /// Comme `fetch`, avec le service branché : pour la source qui en découle, il dit comment
+    /// s'authentifier et quelles playlists lire.
+    async fn fetch_with(&self, s: &SourceCfg, secret: Option<String>, svc: Option<&Service>) -> Result<Vec<RecoPlaylist>, String> {
         let name = if s.name.is_empty() { s.kind.as_str() } else { s.name.as_str() };
         let list = match s.kind.as_str() {
+            "gregoarr" if svc.is_some_and(|v| v.bearer && s.id == SERVICE_ID) => {
+                let (v, base) = (svc.unwrap(), norm_url(&s.url));
+                let keep = |id: &str, pos: u64| format!("{base}/api/music/playlists/{id}/tracks/{pos}");
+                let mut out = Vec::new();
+                if let Some(doc) = self.recommendations(&base, &v.key).await? {
+                    for (k, wanted) in [("daily", v.daily), ("weekly", v.weekly)] {
+                        if wanted && doc[k].is_object() {
+                            let keep: Option<&dyn Fn(&str, u64) -> String> = if v.keep { Some(&keep) } else { None };
+                            let mut p = formats::from_gregoarr(doc[k].clone(), keep).map_err(|e| format!("Réponse de gregoarr illisible : {e}"))?;
+                            p.period = k.to_string();
+                            out.push(p);
+                        }
+                    }
+                }
+                out
+            }
             "gregoarr" => {
                 let base = norm_url(&s.url);
                 let key = secret.ok_or("Clé d'API manquante")?;
@@ -381,11 +430,17 @@ impl Reco {
     }
 }
 
+/// Dernière réponse de `/api/music/recommendations` : (adresse, ETag, corps).
+fn reco_cache() -> &'static Mutex<Option<(String, String, Value)>> {
+    static C: std::sync::OnceLock<Mutex<Option<(String, String, Value)>>> = std::sync::OnceLock::new();
+    C.get_or_init(Default::default)
+}
+
 /// Source gregoarr dérivée du Service musical : présente s'il est branché et de type gregoarr ;
 /// active si l'interrupteur « Découvertes du jour » est ouvert (seules les actives sont lues).
 fn derived(svc: Option<&Service>) -> Option<SourceCfg> {
     let s = svc.filter(|s| s.kind == "gregoarr")?;
-    Some(SourceCfg { id: SERVICE_ID.into(), kind: "gregoarr".into(), name: "gregoarr".into(), enabled: s.daily, url: s.url.clone(), ..Default::default() })
+    Some(SourceCfg { id: SERVICE_ID.into(), kind: "gregoarr".into(), name: "gregoarr".into(), enabled: s.daily || s.weekly, url: s.url.clone(), ..Default::default() })
 }
 
 /// Résultat de la migration de reco.json.
@@ -574,7 +629,7 @@ pub async fn reco_get(app: State<'_, App>, gl: State<'_, Listens>, st: State<'_,
         let (st, svc) = (&*st, svc.as_ref());
         async move {
             let secret = st.secret_for(s, svc).await;
-            let r = tokio::time::timeout(Duration::from_secs(60), st.fetch(s, secret)).await.unwrap_or_else(|_| Err("Délai dépassé".into()));
+            let r = tokio::time::timeout(Duration::from_secs(60), st.fetch_with(s, secret, svc)).await.unwrap_or_else(|_| Err("Délai dépassé".into()));
             (s, r)
         }
     });
@@ -627,6 +682,7 @@ pub async fn reco_keep(uid: String, position: u64, kept: bool, gl: State<'_, Lis
     let secret = st.secret_for(&s, svc.as_ref()).await;
     let mut rb = st.http.put(&url).json(&json!({ "kept": kept })).timeout(Duration::from_secs(15));
     match (s.kind.as_str(), secret) {
+        ("gregoarr", Some(k)) if s.id == SERVICE_ID && svc.as_ref().is_some_and(|v| v.bearer) => rb = rb.bearer_auth(k),
         ("gregoarr", Some(k)) => rb = rb.header("X-Api-Key", k),
         ("url", Some(v)) if !s.header.trim().is_empty() => rb = rb.header(s.header.trim(), v),
         _ => {}
@@ -830,6 +886,34 @@ mod tests {
         assert!(run(r.fetch(&src("url", &format!("{base}/html")), None)).unwrap_err().contains("illisible"));
         assert!(run(r.fetch(&src("url", &format!("{base}/empty")), None)).unwrap().is_empty());
         assert!(run(r.fetch(&src("url", &format!("{base}/nope")), None)).unwrap_err().contains("404"));
+    }
+
+    #[test]
+    fn source_gregoarr_une_seule_connexion() {
+        let pl = |id: u32, title: &str| format!(r#"{{"id":{id},"title":"{title}","availableAt":"","seeds":[],"tracks":[{{"position":1,"title":"T","artist":"A","source":null,"subsonicId":"tr-12"}}]}}"#);
+        let (d, w) = (pl(9, "Découvertes du jour"), pl(12, "Découvertes de la semaine"));
+        let base = serve(Arc::new(move |_, p, h| match p {
+            "/api/music/recommendations" if !h.contains("authorization: bearer cle-appareil") => (401, String::new()),
+            "/api/music/recommendations" => (200, format!(r#"{{"daily":{d},"weekly":{w}}}"#)),
+            _ => (404, String::new()),
+        }));
+        let r = reco();
+        let mut s = src("gregoarr", &base);
+        s.id = SERVICE_ID.into();
+        let svc = |daily, weekly, keep| Service { kind: "gregoarr".into(), url: base.clone(), key: "cle-appareil".into(), daily, acquire: true, bearer: true, plays: true, weekly, keep, source: "ss-1".into() };
+        let both = run(r.fetch_with(&s, None, Some(&svc(true, true, true)))).unwrap();
+        assert_eq!(both.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["Découvertes du jour", "Découvertes de la semaine"]);
+        assert_eq!((both[0].period.as_str(), both[1].period.as_str()), ("daily", "weekly"));
+        assert!(both[0].can_keep && both[0].uid != both[1].uid);
+        assert_eq!(both[1].tracks[0].keep_url, format!("{base}/api/music/playlists/12/tracks/1"));
+        // Chaque playlist se coupe seule ; sans « Garder », pas de bouton.
+        let week = run(r.fetch_with(&s, None, Some(&svc(false, true, false)))).unwrap();
+        assert_eq!(week.len(), 1);
+        assert!(week[0].title.contains("semaine") && !week[0].can_keep);
+        // Clé refusée : l'erreur remonte.
+        let mut bad = svc(true, true, true);
+        bad.key = "autre".into();
+        assert!(run(r.fetch_with(&s, None, Some(&bad))).is_err());
     }
 
     #[test]

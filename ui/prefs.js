@@ -24,6 +24,7 @@
     logoPalette: 'mire',      // couleurs du logo : mire | actuelle (« Braise ») | salle | lagon | framboise | vumetre | cobalt
     logoTrait: 'plein',       // plein | fils | trois
     logoMode: 'system',       // system | light | dark
+    recoHint: true,           // accueil : la carte qui explique l'absence de découvertes
     lrclib: false,            // compléter les paroles avec LRCLIB (service tiers) quand Plex n'en a pas
   };
   const ENUMS = { theme: ['system', 'light', 'dark'], ambient: ['off', 'subtle', 'normal', 'intense'], motion: ['normal', 'reduced'], accentMode: ['cover', 'fixed'],

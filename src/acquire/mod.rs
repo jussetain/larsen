@@ -100,7 +100,7 @@ impl Provider {
 /// recherche hors bibliothèque).
 fn provider_of(s: &Service, http: &reqwest::Client) -> Option<Provider> {
     match s.kind.as_str() {
-        "gregoarr" => Some(Provider::Gregoarr(gregoarr::Gregoarr { base: s.url.clone(), key: s.key.clone(), http: http.clone() })),
+        "gregoarr" => Some(Provider::Gregoarr(gregoarr::Gregoarr { base: s.url.clone(), key: s.key.clone(), bearer: s.bearer, http: http.clone() })),
         _ => None,
     }
 }
@@ -133,8 +133,11 @@ impl Acquire {
     }
     async fn status(&self, gl: &Listens) -> Status {
         // Interrupteur lu dans la config : il compte aussi quand le service n'est pas branché.
-        let p = gl.service().await.and_then(|s| provider_of(&s, &self.http));
-        status_of(p.as_ref(), gl.cfg().acquire)
+        let s = gl.service().await;
+        // Service d'une source gregoarr : son interrupteur ; sinon celui de l'ancien réglage.
+        let on = s.as_ref().filter(|s| !s.source.is_empty()).map(|s| s.acquire).unwrap_or_else(|| gl.cfg().acquire);
+        let p = s.and_then(|s| provider_of(&s, &self.http));
+        status_of(p.as_ref(), on)
     }
 }
 

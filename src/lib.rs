@@ -19,6 +19,7 @@ mod disk;
 mod offline;
 mod index;
 mod jam;
+mod greg;
 mod listens;
 mod live;
 mod lyrics;
@@ -379,6 +380,8 @@ pub fn run() {
             app.manage(reco::Reco::new(app.path().app_config_dir()?, http_l.clone(), &listens));
             // Recherche hors bibliothèque (Service musical branché + interrupteur) : voir acquire/mod.rs.
             app.manage(acquire::Acquire::new(http_l));
+            app.manage(greg::Greg::new(app.path().app_config_dir()?));
+            listens.attach(app.handle());
             app.manage(listens);
             listens::spawn_flusher(app.handle());
             live::spawn(app.handle());
@@ -451,6 +454,8 @@ pub fn run() {
             listens::listens_configure,
             listens::listens_test,
             listens::listens_add,
+            greg::greg_features,
+            greg::greg_switch,
             reco::reco_sources,
             reco::reco_save,
             reco::reco_remove,

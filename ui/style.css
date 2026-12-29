@@ -528,6 +528,11 @@ body.paused .np-art, body.paused .np-art::before { animation-play-state: paused;
 .src-dlg .ss-form .field { margin-bottom: 10px; }
 .src-card .src-dl { margin: 8px 0 12px 18px; grid-template-columns: 130px minmax(0, 1fr); }
 .src-card .src-dl dt, .src-card .src-dl dd { padding: 8px 0; font-size: 13px; }
+.src-fn { margin: 0 0 12px 18px; }
+.src-fn > p { margin: 0 0 4px; font-size: 13px; }
+.src-fn-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 9px 0; border-top: 1px solid var(--line); }
+.src-fn-row b { display: block; font-size: 13.5px; font-weight: 600; }
+.src-fn-row small { display: block; color: var(--muted); font-size: 12.5px; margin-top: 2px; }
 .src-card .src-dl dd svg { width: 14px; height: 14px; }
 .src-card .set-actions { padding-left: 18px; }
 .src-card.off .src-dl { opacity: .6; }
