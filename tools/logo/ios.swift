@@ -4,7 +4,8 @@
 // découpes des SVG, puis écrit dans ios/Larsen/Assets.xcassets :
 //   AppIcon.appiconset               icône principale (Mire, Plein)
 //   Logos/Logo-<couleur>-<trait>     icônes de rechange, 1024 px (allégées)
-//   Logos/logo-<couleur>-<trait>-…   images affichées dans l'app, 384 px
+//   Logos/logo-<couleur>-<trait>-…   aperçus de l'icône dans les réglages, 384 px
+//   Logos/symbole-<couleur>-<trait>-…  logo affiché dans l'app, sans fond, 384 px
 // Rien de tout cela n'est versionné : ios/scripts/build-core.sh le régénère au besoin.
 
 import AppKit
@@ -91,6 +92,20 @@ func generate() async throws {
         return opaque(Data(base64Encoded: String(url.split(separator: ",")[1]))!)
     }
 
+    /// Ruban seul, fond transparent.
+    func symbol(_ name: String, _ mode: String) async throws -> Data {
+        let url = try await web.callAsyncJavaScript("""
+            const [p, t] = name.split('-'), img = new Image();
+            img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(logo.symbole(p, t, mode));
+            await img.decode();
+            const c = document.createElement('canvas'); c.width = c.height = 384;
+            const x = c.getContext('2d'); x.imageSmoothingQuality = 'high';
+            x.drawImage(img, 0, 0, 384, 384);
+            return c.toDataURL('image/png');
+            """, arguments: ["name": name, "mode": mode], contentWorld: .page) as! String
+        return Data(base64Encoded: String(url.split(separator: ",")[1]))!
+    }
+
     try? FileManager.default.removeItem(at: logos)
     for name in list {
         let set = logos.appendingPathComponent("Logo-\(name).appiconset")
@@ -113,6 +128,16 @@ func generate() async throws {
                 }
 
                 """.utf8), "Contents.json", in: image)
+            let bare = logos.appendingPathComponent("symbole-\(label)-\(mode).imageset")
+            try write(try await symbol(name, mode), "symbole.png", in: bare)
+            try write(Data("""
+                {
+                  "images" : [ { "filename" : "symbole.png", "idiom" : "universal" } ],
+                  \(info),
+                  "properties" : { "compression-type" : "lossy" }
+                }
+
+                """.utf8), "Contents.json", in: bare)
         }
         try write(iconContents(files), "Contents.json", in: set)
         if name == "mire-plein" { try write(iconContents(files), "Contents.json", in: main) }

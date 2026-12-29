@@ -74,7 +74,10 @@ struct LogoChoice: Equatable {
 
     var label: String { "\(palette.label), \(stroke.label)" }
 
-    /// Image à afficher dans l'app. En teinté (niveaux de gris), toutes les couleurs se valent.
+    /// Logo affiché dans l'app : le ruban sans fond.
+    func symbolName(_ variant: String) -> String { "symbole-" + imageName(variant).dropFirst("logo-".count) }
+
+    /// Aperçu de l'icône, avec son fond. En teinté (niveaux de gris), toutes les couleurs se valent.
     func imageName(_ variant: String) -> String {
         variant == "teinte" ? "logo-\(stroke.rawValue)-teinte" : "logo-\(palette.rawValue)-\(stroke.rawValue)-\(variant)"
     }
