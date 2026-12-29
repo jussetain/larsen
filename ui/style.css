@@ -619,3 +619,6 @@ body.paused .np-art, body.paused .np-art::before { animation-play-state: paused;
 .ti-body dd { font-weight: 700; font-variant-numeric: tabular-nums; }
 /* Demandes de films et séries : liens vers le gregoarr lié, en fin de recherche. */
 .v-ask { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 24px; }
+
+/* Accueil sans réseau : accès au hors ligne. */
+.net-off { margin-bottom: 20px; }

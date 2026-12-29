@@ -248,5 +248,21 @@
   });
   refresh();
 
+  /* ── Accueil sans réseau : un bouton mène au hors ligne (même libellé que sur iPhone). ── */
+  function netBanner(root = document) {
+    const page = root.querySelector('.hero')?.closest('.page') || (H.stack[H.i]?.name === 'home' ? root.querySelector('.page') : null);
+    const old = root.querySelector('.net-off');
+    if (navigator.onLine !== false || !page) return void old?.remove();
+    if (!old) page.insertAdjacentHTML('afterbegin', '<button class="btn-pill net-off" data-off="browse">Pas de réseau · Voir le hors ligne</button>');
+  }
+  document.addEventListener('DOMContentLoaded', () => {
+    const baseHome = VIEWS.home;
+    if (baseHome) VIEWS.home = async (arg) => {
+      const out = await baseHome(arg);
+      return { html: out.html, after: (root) => { const r = out.after?.(root); netBanner(root); return r; } };
+    };
+  });
+  for (const ev of ['online', 'offline']) window.addEventListener(ev, () => { if (H.stack[H.i]?.name === 'home') netBanner(); else document.querySelector('.net-off')?.remove(); });
+
   window.OndeOffline = { has, hasOwn, start, askPurge, add, addVideo, hasVideo, settingsSection, preloadNext, refresh };
 })();
