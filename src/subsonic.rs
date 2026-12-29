@@ -763,8 +763,8 @@ pub async fn sources_edit(id: String, input: SourceInput, app: State<'_, App>) -
 pub async fn sources_remove(id: String, app: State<'_, App>, greg: State<'_, crate::greg::Greg>, gl: State<'_, crate::listens::Listens>) -> Result<(), String> {
     let old = find(&app, &id).ok_or("Source inconnue.")?;
     // Source gregoarr « une seule connexion » : la retirer retire tout, l'ancien réglage du même serveur compris.
-    if greg.feats(&id).is_some() {
-        gl.unplug_if_same(&old.url).await;
+    if let Some(f) = greg.feats(&id) {
+        gl.unplug_if_same(&old.url, &f.sid).await;
     }
     greg.forget(&id);
     app.update(|c| {

@@ -37,6 +37,8 @@ pub struct Feat {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Feats {
+    /// Identifiant stable du serveur (`server.sid`) : deux adresses, un seul serveur.
+    pub sid: String,
     pub server: String,
     pub version: String,
     /// Rôle du compte (`admin`…), pour l'affichage.
@@ -76,7 +78,7 @@ pub fn parse(v: &Value) -> Option<Feats> {
     .map(|(k, v)| (k.to_string(), v))
     .collect();
     let s = |x: &Value| x.as_str().unwrap_or("").to_string();
-    Some(Feats { server: s(&v["server"]["name"]), version: s(&v["server"]["version"]), role: s(&v["account"]["role"]), map, keep: feat("music.keep").available })
+    Some(Feats { sid: s(&v["server"]["sid"]), server: s(&v["server"]["name"]), version: s(&v["server"]["version"]), role: s(&v["account"]["role"]), map, keep: feat("music.keep").available })
 }
 
 /// Une fonction sert-elle ? Annoncée par le serveur et pas coupée ici.
@@ -112,6 +114,48 @@ pub fn same_server(a: &str, b: &str) -> bool {
     match (origin(a), origin(b)) {
         (Some((ha, pa)), Some((hb, pb))) => ha == hb && (pa == pb || [pa, pb].iter().all(|p| *p == 80 || *p == 443)),
         _ => false,
+    }
+}
+
+/// L'ancien réglage « Service musical » vise-t-il le même serveur que la source gregoarr liée ?
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Peer {
+    /// Même serveur : la source le remplace.
+    Same,
+    /// Autre serveur : il reste actif et visible.
+    Other,
+    /// On ne sait pas encore (serveur injoignable) : rien ne lui part, ses écoutes attendent.
+    Unknown,
+}
+
+/// Ce qu'on sait du serveur de l'ancien réglage : `sid:<identifiant>`, ou « autre » quand il ne
+/// connaît pas `/api/me/features` ou refuse la clé (ce n'est donc pas le gregoarr de la source).
+pub const PEER_OTHER: &str = "autre";
+
+/// Même hôte et même port : même serveur. Sinon l'adresse ne suffit pas (adresse locale d'un côté,
+/// domaine public de l'autre) : on compare les identifiants de serveur.
+pub fn peer(source_url: &str, source_sid: &str, legacy_url: &str, known: &str) -> Peer {
+    if same_server(legacy_url, source_url) {
+        return Peer::Same;
+    }
+    match known.strip_prefix("sid:") {
+        _ if known == PEER_OTHER => Peer::Other,
+        Some(sid) if !sid.is_empty() && !source_sid.is_empty() => if sid == source_sid { Peer::Same } else { Peer::Other },
+        _ => Peer::Unknown,
+    }
+}
+
+/// Interroge le serveur de l'ancien réglage (clé d'API). None : injoignable ou réponse illisible.
+pub async fn probe(http: &reqwest::Client, base: &str, key: &str) -> Option<String> {
+    let r = http.get(format!("{}/api/me/features", base.trim_end_matches('/'))).header("X-Api-Key", key).header("Accept", "application/json").timeout(Duration::from_secs(8)).send().await.ok()?;
+    match r.status().as_u16() {
+        200 => {
+            let v: Value = r.json().await.ok()?;
+            let sid = v["server"]["sid"].as_str().unwrap_or("");
+            (!sid.is_empty()).then(|| format!("sid:{sid}"))
+        }
+        401 | 403 | 404 | 405 => Some(PEER_OTHER.into()),
+        _ => None,
     }
 }
 
@@ -210,7 +254,8 @@ pub async fn refresh(app: &App, greg: &Greg, gl: &Listens, force: bool) -> bool 
             continue;
         }
         let Ok(key) = subsonic::secret_get(&s.id).await else { continue };
-        let etag = greg.cache.lock().unwrap().get(&s.id).map(|c| c.etag.clone()).unwrap_or_default();
+        // Réponse gardée par la 0.8.0, sans identifiant de serveur : on la redemande en entier.
+        let etag = greg.cache.lock().unwrap().get(&s.id).filter(|c| !c.feats.sid.is_empty()).map(|c| c.etag.clone()).unwrap_or_default();
         match fetch(&app.http, &s.url, &key, &etag).await {
             Ok(Fetched::Fresh(feats, etag)) => {
                 let was = greg.cache.lock().unwrap().insert(s.id.clone(), Cached { etag, feats: feats.clone() });
@@ -354,6 +399,20 @@ pub async fn greg_request(query: String, kind: String, open: bool, handle: AppHa
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn ancien_reglage_meme_serveur_ou_autre() {
+        let p = |leg: &str, known: &str| peer("https://musique.example", "s-1", leg, known);
+        assert_eq!(p("http://musique.example/", ""), Peer::Same);
+        // Adresse locale et domaine public du même gregoarr : l'identifiant tranche.
+        assert_eq!(p("http://192.0.2.10:9797", "sid:s-1"), Peer::Same);
+        assert_eq!(p("http://192.0.2.10:9797", "sid:s-2"), Peer::Other);
+        assert_eq!(p("http://192.0.2.10:9797", PEER_OTHER), Peer::Other);
+        // Pas encore joint, ou identifiant manquant d'un côté : on ne sait pas.
+        assert_eq!(p("http://192.0.2.10:9797", ""), Peer::Unknown);
+        assert_eq!(p("http://192.0.2.10:9797", "sid:"), Peer::Unknown);
+        assert_eq!(peer("https://musique.example", "", "http://192.0.2.10:9797", "sid:s-1"), Peer::Unknown);
+    }
 
     #[test]
     fn page_de_demande() {

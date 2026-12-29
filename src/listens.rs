@@ -47,6 +47,9 @@ pub struct Cfg {
     pub last_error: String,
     pub sent_total: u64,
     pub rejected: Vec<String>,
+    /// Ce qu'on sait du serveur visé (greg::peer), et pour quelle adresse on l'a appris. Jamais la clé.
+    pub peer: String,
+    pub peer_url: String,
 }
 
 impl Default for Cfg {
@@ -61,6 +64,8 @@ impl Default for Cfg {
             last_error: String::new(),
             sent_total: 0,
             rejected: Vec::new(),
+            peer: String::new(),
+            peer_url: String::new(),
         }
     }
 }
@@ -115,6 +120,8 @@ pub struct Listens {
     queue: Mutex<Vec<Value>>,
     /// Écoutes en attente pour l'ancien réglage quand il vise un autre serveur que la source liée.
     queue2: Mutex<Vec<Value>>,
+    /// Dernière interrogation de l'ancienne adresse (greg::probe).
+    probed: Mutex<Option<std::time::Instant>>,
     key: Mutex<Option<String>>,
     flushing: tokio_lock::Flag,
     /// Pour retrouver les sources (service unique d'une source gregoarr : greg.rs).
@@ -147,7 +154,7 @@ impl Listens {
         let cfg = read_cfg(&dir);
         let queue = std::fs::read(dir.join("listens-queue.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let queue2 = std::fs::read(dir.join("listens-queue-2.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Self { dir, http, cfg: Mutex::new(cfg), queue: Mutex::new(queue), queue2: Mutex::new(queue2), key: Mutex::new(None), flushing: Default::default(), handle: Default::default() }
+        Self { dir, http, cfg: Mutex::new(cfg), queue: Mutex::new(queue), queue2: Mutex::new(queue2), probed: Default::default(), key: Mutex::new(None), flushing: Default::default(), handle: Default::default() }
     }
     fn save_cfg(&self) {
         let data = serde_json::to_vec_pretty(&*self.cfg.lock().unwrap()).unwrap_or_default();
@@ -183,8 +190,11 @@ impl Listens {
         service_of(&self.cfg.lock().unwrap(), key).is_some()
     }
     /// Débranche l'ancien réglage s'il visait ce serveur (la source gregoarr qui le remplaçait est retirée).
-    pub(crate) async fn unplug_if_same(&self, url: &str) {
-        if !crate::greg::same_server(&self.cfg().url, url) {
+    pub(crate) async fn unplug_if_same(&self, url: &str, sid: &str) {
+        let c = self.cfg();
+        let known = if c.peer_url == c.url { c.peer.as_str() } else { "" };
+        // Autre serveur, ou pas encore su : l'ancien réglage reste.
+        if crate::greg::peer(url, sid, &c.url, known) != crate::greg::Peer::Same {
             return;
         }
         let _ = self.set_key(None).await;
@@ -208,10 +218,27 @@ impl Listens {
     /// alors un service à part entière (écoutes, découvertes, réglage visible) à côté de la source.
     /// Même serveur : None, la source le remplace.
     pub(crate) async fn other(&self) -> Option<Service> {
+        self.peer().await.filter(|(_, p)| *p == crate::greg::Peer::Other).map(|(s, _)| s)
+    }
+    /// L'ancien réglage face à la source liée : même serveur, autre serveur, ou pas encore su.
+    /// None : pas de source liée, ou ancien réglage pas branché.
+    pub(crate) async fn peer(&self) -> Option<(Service, crate::greg::Peer)> {
+        use crate::greg::{peer, Peer};
         let main = self.service().await.filter(|s| !s.source.is_empty())?;
         let key = self.key().await;
         let leg = service_of(&self.cfg.lock().unwrap(), key)?;
-        (!crate::greg::same_server(&leg.url, &main.url)).then_some(leg)
+        let sid = self.handle.get().and_then(|h| h.state::<crate::greg::Greg>().feats(&main.source)).map(|f| f.sid).unwrap_or_default();
+        let known = || { let c = self.cfg.lock().unwrap(); if c.peer_url == leg.url { c.peer.clone() } else { String::new() } };
+        let mut v = peer(&main.url, &sid, &leg.url, &known());
+        // Pas encore su : on interroge l'ancienne adresse, une fois par minute au plus.
+        if v == Peer::Unknown && known().is_empty() && self.probed.lock().unwrap().is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+            *self.probed.lock().unwrap() = Some(std::time::Instant::now());
+            if let Some(found) = crate::greg::probe(&self.http, &leg.url, &leg.key).await {
+                self.update(|c| { c.peer = found; c.peer_url = leg.url.clone(); });
+                v = peer(&main.url, &sid, &leg.url, &known());
+            }
+        }
+        Some((leg, v))
     }
     /// Reprend une clé d'API si aucune n'est enregistrée (migration au lancement d'une ancienne
     /// source gregoarr des recommandations : reco/mod.rs). Appel bloquant, une seule fois.
@@ -271,16 +298,16 @@ impl Listens {
 
     /// Envoie les files par lots. Ne fait rien si l'option est coupée, sans clé, ou si un envoi est déjà en cours.
     pub async fn flush(&self) {
-        let (main, other) = (self.service().await, self.other().await);
+        let (main, peer) = (self.service().await, self.peer().await);
         if !self.flushing.try_take() {
             return;
         }
-        // Plus d'autre serveur : ses écoutes en attente suivent l'ancien réglage s'il est redevenu le service, sinon elles n'ont plus de destinataire.
-        if other.is_none() && !self.queue2.lock().unwrap().is_empty() {
-            let rest: Vec<Value> = self.queue2.lock().unwrap().drain(..).collect();
-            if main.as_ref().is_some_and(|s| s.source.is_empty()) {
-                self.queue.lock().unwrap().extend(rest);
-            }
+        let waiting = peer.as_ref().is_some_and(|(_, p)| *p == crate::greg::Peer::Unknown);
+        let other = peer.filter(|(_, p)| *p == crate::greg::Peer::Other).map(|(s, _)| s);
+        // Ni autre serveur ni doute : ses écoutes en attente n'ont pas de destinataire (même serveur :
+        // la source les a déjà reçues ; source retirée avant de savoir : on ne risque pas un doublon).
+        if other.is_none() && !waiting && !self.queue2.lock().unwrap().is_empty() {
+            self.queue2.lock().unwrap().clear();
             self.save_queue();
         }
         match &main {
@@ -459,6 +486,7 @@ pub async fn listens_configure(
             return Err("Logiciel inconnu".into());
         }
     }
+    let key_changed = key.is_some();
     if let Some(k) = key {
         st.set_key(if k.trim().is_empty() { None } else { Some(k.trim().to_string()) }).await?;
     }
@@ -468,6 +496,11 @@ pub async fn listens_configure(
         }
         if let Some(u) = url {
             c.url = norm_url(&u);
+        }
+        // Adresse ou clé changée : ce qu'on savait de ce serveur ne vaut plus.
+        if c.peer_url != c.url || key_changed {
+            c.peer.clear();
+            c.peer_url.clear();
         }
         if let Some(v) = enabled {
             c.enabled = v;
@@ -503,7 +536,8 @@ pub async fn listens_test(url: String, key: Option<String>, st: State<'_, Listen
 #[tauri::command]
 pub async fn listens_add(play: Value, from_source: Option<String>, st: State<'_, Listens>) -> Result<(), String> {
     let main = st.service().await;
-    let other = st.other().await.is_some_and(|o| o.plays);
+    // Autre serveur, ou pas encore su : l'écoute est rangée pour lui (elle attend dans le doute).
+    let other = st.peer().await.is_some_and(|(o, p)| o.plays && p != crate::greg::Peer::Same);
     // Titre lu depuis la source gregoarr liée : son serveur le compte déjà (scrobble Subsonic), on ne le lui renvoie pas.
     let counted = main.as_ref().is_some_and(|s| !s.source.is_empty() && from_source.as_deref() == Some(s.source.as_str()));
     let on = !counted && match &main {
