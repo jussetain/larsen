@@ -355,7 +355,7 @@ pub async fn serve_subsonic(http: Client, conn: Result<crate::subsonic::Conn, St
     }
 }
 
-async fn fetch_subsonic(http: Client, c: crate::subsonic::Conn, id: String, br: u32) -> Result<Arc<Vec<u8>>, String> {
+pub(crate) async fn fetch_subsonic(http: Client, c: crate::subsonic::Conn, id: String, br: u32) -> Result<Arc<Vec<u8>>, String> {
     let u = crate::subsonic::stream_url(&c, &id, Some(br))?;
     let r = http.get(u).timeout(Duration::from_secs(900)).send().await.map_err(|e| format!("Transcodage impossible : {e}"))?;
     if !r.status().is_success() {
@@ -434,7 +434,7 @@ pub(crate) fn from_disk(path: &std::path::Path, ctype: &str, key: &str, req: &Re
 
 /// Récupère (une seule fois, même si plusieurs plages arrivent en même temps)
 /// le MP3 transcodé d'une piste.
-async fn transcoded(http: Client, cid: String, s: ServerInfo, rk: String, br: u32) -> Result<Arc<Vec<u8>>, String> {
+pub(crate) async fn transcoded(http: Client, cid: String, s: ServerInfo, rk: String, br: u32) -> Result<Arc<Vec<u8>>, String> {
     let key = format!("{}|{rk}|{br}", s.machine_id);
     let fut = {
         let mut c = cache().lock().unwrap();

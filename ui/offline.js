@@ -23,7 +23,8 @@
     grandparentRatingKey: t.grandparentRatingKey, thumb: t.thumb, parentThumb: t.parentThumb, userRating: t.userRating, _srv: t._srv,
     Media: [{ audioCodec: t.Media?.[0]?.audioCodec, bitrate: t.Media?.[0]?.bitrate, Part: [{ key: partKey(t) }] }],
   });
-  const wantOf = (t, group = '') => ({ prefix: prefixOf(t), key: partKey(t), kind: 'track', title: t.title || '', sub: [trackArtist(t), t.parentTitle].filter(Boolean).join(' · '), group, meta: slim(t) });
+  // `label` : nom de la playlist demandée, pour la retrouver sans réseau.
+  const wantOf = (t, group = '', label = '') => ({ prefix: prefixOf(t), key: partKey(t), kind: 'track', title: t.title || '', sub: [trackArtist(t), t.parentTitle].filter(Boolean).join(' · '), group, meta: label ? { ...slim(t), _pl: label } : slim(t) });
 
   function adopt(st) {
     if (!st) return;
@@ -38,8 +39,8 @@
   const has = (t) => hasOwn(t) || !!t?._alts?.some(hasOwn);
   const hasVideo = (ref) => VIDEOS.has(String(ref));
 
-  async function add(tracks, group = '') {
-    const items = (tracks || []).map((t) => (t?._alts?.length ? pickSource(t) : t)).filter((t) => partKey(t) && !has(t)).map((t) => wantOf(t, group));
+  async function add(tracks, group = '', label = '') {
+    const items = (tracks || []).map((t) => (t?._alts?.length ? pickSource(t) : t)).filter((t) => partKey(t) && !has(t)).map((t) => wantOf(t, group, label));
     if (!items.length) return toast(tracks?.length ? 'Déjà disponible hors ligne' : 'Rien à télécharger ici');
     try { const n = await invoke('offline_add', { items }); toast(n ? `${n} titre${n > 1 ? 's' : ''} en cours de téléchargement` : 'Déjà dans la file de téléchargement'); }
     catch (e) { toast(String(e)); }
@@ -71,24 +72,91 @@
     auth.classList.add('hidden');
     $('#serverName').textContent = 'Hors ligne';
     H.stack = []; H.i = -1;
+    offMode = true;
     go('offline');
     return true;
   }
-  VIEWS.offline = async () => ({
-    html: `<div class="page"><div class="page-head"><h1 class="page-title">Hors ligne<span class="count">${ST.items.length}</span></h1></div>
-      <div class="set-row"><div class="set-lbl"><div class="set-t">Serveur injoignable</div><p>Vos téléchargements restent lisibles. Les écoutes et les positions seront envoyées au retour du réseau.</p></div>
-        <div class="set-ctl"><button class="btn-pill set-btn sm" data-off="retry">${I.refresh || ''}Réessayer</button></div></div>
-      <div data-off="box">${boxHtml()}</div></div>`,
-  });
+  /* ── Bibliothèque hors ligne : albums, artistes, playlists et vidéos téléchargés, parcourus comme
+     la bibliothèque. Serveur injoignable (offMode) : les pages d'album et d'artiste en viennent aussi. ── */
+  let offMode = false;
+  const offTracks = () => ST.items.filter((e) => e.kind === 'track' && e.meta?.title).map((e) => ({ ...e.meta, _group: e.group }));
+  const inOrder = (a, b) => (a.parentIndex || 1) - (b.parentIndex || 1) || (a.index || 0) - (b.index || 0);
+  const byName = (a, b) => String(a.title).localeCompare(String(b.title), 'fr', { sensitivity: 'base' });
+  const albumId = (t) => (t.parentRatingKey ? ref(t.parentRatingKey, t._srv) : `~${t.parentTitle || ''}`);
+  const artistId = (t) => (t.grandparentRatingKey ? ref(t.grandparentRatingKey, t._srv) : `~${t.grandparentTitle || ''}`);
+  function grouped(tracks, idOf, make) {
+    const m = new Map();
+    for (const t of tracks) { const id = idOf(t); if (id == null) continue; if (!m.has(id)) m.set(id, { id, tracks: [], ...make(t) }); m.get(id).tracks.push(t); }
+    return [...m.values()].sort(byName);
+  }
+  const offAlbums = (tracks = offTracks()) => grouped(tracks, albumId, (t) => ({ title: t.parentTitle || 'Album inconnu', artist: t.grandparentTitle || '', artistId: artistId(t), thumb: t.parentThumb || t.thumb, srv: t._srv })).map((a) => ({ ...a, tracks: a.tracks.sort(inOrder) }));
+  const offArtists = () => grouped(offTracks(), artistId, (t) => ({ title: t.grandparentTitle || 'Artiste inconnu', srv: t._srv }));
+  const offPlaylists = () => grouped(offTracks(), (t) => (t._group?.startsWith('playlist:') ? t._group.slice(9) : null), (t) => ({ title: t._pl || 'Playlist', thumb: t.parentThumb || t.thumb, srv: t._srv }));
+  const groupOf = (kind, id) => ({ album: offAlbums, artist: offArtists, playlist: offPlaylists })[kind]?.().find((g) => g.id === id);
+  const offCard = (kind, g, sub, icon) => `<div class="card${kind === 'artist' ? ' round' : ''}" data-off-go="${kind}" data-id="${esc(g.id)}">
+    <div class="cover">${img(g.thumb, 360, icon, g.srv)}<button class="card-play" data-off="play-group" data-kind="${kind}" data-id="${esc(g.id)}" title="Lire">${I.play}</button></div>
+    <div class="card-title" title="${esc(g.title)}">${esc(g.title)}</div><div class="card-sub">${esc(sub)}</div></div>`;
+  const albumCardOff = (a) => offCard('album', a, a.artist, 'disc');
+  const total = (tracks) => tracks.reduce((s, t) => s + (t.duration || 0), 0);
+  const groupActions = (kind, id) => `<div class="actions"><button class="btn-play-big" data-off="play-group" data-kind="${kind}" data-id="${esc(id)}" title="Lire">${I.play}</button>
+    <button class="btn-pill" data-off="play-group" data-shuffle="1" data-kind="${kind}" data-id="${esc(id)}">${I.shuffle}Aléatoire</button></div>`;
+  const missing = (what) => ({ html: emptyState('Pas disponible hors ligne', `${what} n’est pas téléchargé sur cet ordinateur.`) });
+  const section = (title, body) => (body ? `<section class="shelf"><div class="shelf-head"><h2>${esc(title)}</h2></div>${body}</section>` : '');
+  function offHome() {
+    const tracks = offTracks(), albums = offAlbums(tracks), artists = offArtists(), lists = offPlaylists();
+    const videos = (kind) => [...ST.items].filter((e) => e.kind === kind).sort(byName).map(itemRow).join('');
+    return { html: `<div class="page"><div class="page-head"><h1 class="page-title">Hors ligne<span class="count">${ST.items.length}</span></h1></div>
+      ${offMode ? `<div class="set-row"><div class="set-lbl"><div class="set-t">Serveur injoignable</div><p>Vos téléchargements restent lisibles. Les écoutes et les positions seront envoyées au retour du réseau.</p></div>
+        <div class="set-ctl"><button class="btn-pill set-btn sm" data-off="retry">${I.refresh || ''}Réessayer</button></div></div>` : ''}
+      ${shelf('Albums', albums, albumCardOff)}
+      ${shelf('Artistes', artists, (a) => offCard('artist', a, plural(a.tracks.length, 'titre'), 'user'))}
+      ${shelf('Playlists', lists, (p) => offCard('playlist', p, plural(p.tracks.length, 'titre'), 'playlist'))}
+      ${section('Films', videos('movie') && `<div class="off-list">${videos('movie')}</div>`)}
+      ${section('Épisodes', videos('episode') && `<div class="off-list">${videos('episode')}</div>`)}
+      ${section('Titres', tracks.length ? trackList([...tracks].sort(byName), { album: true, cover: true }) : '')}
+      <div data-off="box"${ST.items.length ? ' data-nolist="1"' : ''}>${boxHtml(!ST.items.length)}</div></div>` };
+  }
+  VIEWS.offline = async (arg) => {
+    if (!arg) return offHome();
+    const at = String(arg).indexOf(':'), kind = String(arg).slice(0, at), id = String(arg).slice(at + 1);
+    const g = groupOf(kind, id);
+    if (kind === 'album') {
+      if (!g) return missing('Cet album');
+      return { html: `<div class="page"><div class="page-tint"></div><div class="album-head">
+        <div class="album-cover">${img(g.thumb, 520, 'disc', g.srv)}</div>
+        <div class="album-meta"><div class="kicker">Album · hors ligne</div><h1 class="album-title" title="${esc(g.title)}">${esc(g.title)}</h1>
+          <div class="album-sub"><a data-off-go="artist" data-id="${esc(g.artistId)}">${esc(g.artist)}</a><span>· ${plural(g.tracks.length, 'titre')}, ${fmtLong(total(g.tracks))}</span></div>
+          ${groupActions('album', id)}</div></div>
+        ${trackList(g.tracks, { discs: true, albumArtist: g.artist })}</div>` };
+    }
+    if (kind === 'artist') {
+      if (!g) return missing('Cet artiste');
+      return { html: `<div class="page"><div class="page-head"><h1 class="page-title">${esc(g.title)}<span class="count">${g.tracks.length}</span></h1>${groupActions('artist', id)}</div>
+        ${shelf('Albums', offAlbums(g.tracks), albumCardOff)}
+        ${section('Titres', trackList([...g.tracks].sort(byName), { album: true, cover: true }))}</div>` };
+    }
+    if (kind === 'playlist') {
+      if (!g) return missing('Cette playlist');
+      return { html: `<div class="page"><div class="page-head"><h1 class="page-title">${esc(g.title)}<span class="count">${g.tracks.length}</span></h1>${groupActions('playlist', id)}</div>
+        ${trackList(g.tracks, { album: true, cover: true })}</div>` };
+    }
+    return offHome();
+  };
+  // Sans serveur, les pages de la bibliothèque mènent aux téléchargements.
+  for (const k of ['album', 'artist', 'playlist']) { const prev = VIEWS[k]; VIEWS[k] = (arg) => (offMode ? VIEWS.offline(`${k}:${arg}`) : prev(arg)); }
+  for (const k of ['home', 'albums', 'artists', 'tracks', 'recent', 'playlists', 'liked', 'explore']) { const prev = VIEWS[k]; if (prev) VIEWS[k] = (...a) => (offMode ? VIEWS.offline() : prev(...a)); }
 
-  // Préchargement : les trois prochains titres de la file, en fichier d'origine.
+  // Préchargement : les trois prochains titres de la file, dans la qualité où ils seront lus
+  // (fichier d'origine, ou flux converti quand la qualité est plafonnée ou le format non lisible).
+  const preWant = (t) => { const p = window.OndeEngine?.plan?.(t); return p?.transcode ? { ...wantOf(t), rk: String(t.ratingKey), br: p.br } : wantOf(t); };
   let lastPre = '';
   function preloadNext() {
     const next = [1, 2, 3].map((k) => P.queue[P.i + k]).filter((t) => t && partKey(t) && !has(t));
-    const sig = next.map(idOf).join('\n');
+    const wants = next.map(preWant);
+    const sig = wants.map((w, i) => `${idOf(next[i])}|${w.br || 0}`).join('\n');
     if (!next.length || sig === lastPre) return;
     lastPre = sig;
-    invoke('media_preload', { items: next.map((t) => wantOf(t)) }).catch(() => {});
+    invoke('media_preload', { items: wants }).catch(() => {});
   }
   setInterval(preloadNext, 15000);
 
@@ -104,7 +172,7 @@
       const id = refOf(item), get = kind === 'album' ? albumTracks : playlistTracks;
       const group = `${kind}:${id}`;
       const here = ST.items.some((e) => e.group === group);
-      return ['-', { label: kind === 'album' ? 'Télécharger l’album' : 'Télécharger la playlist', icon: 'download', run: () => withTracks(get(id), (t) => add(t, group)) },
+      return ['-', { label: kind === 'album' ? 'Télécharger l’album' : 'Télécharger la playlist', icon: 'download', run: () => withTracks(get(id), (t) => add(t, group, kind === 'playlist' ? item.title || '' : '')) },
         ...(here ? [{ label: 'Supprimer le téléchargement', icon: 'download', run: () => remove({ group }) }] : [])];
     }
     return [];
@@ -120,7 +188,7 @@
         <p class="reco-src-desc">${esc([e.sub, size(e.size)].filter(Boolean).join(' · '))}</p></div>
       <div class="reco-src-act"><button class="btn-pill set-btn sm" data-off="play">${I.play}Lire</button><button class="btn-pill set-btn sm" data-off="del">${I.trash || ''}Supprimer</button></div></div>`;
   }
-  function boxHtml() {
+  function boxHtml(list = true) {
     const cur = ST.current, pending = ST.queue || [];
     const active = cur ? ST.queue.find((j) => j.name === cur.name) : null;
     const curTxt = cur && (active || pending.length) ? `En cours : ${cur.total ? `${Math.round((cur.got / cur.total) * 100)} %` : size(cur.got)}${pending.length ? ` · ${pending.length} en attente` : ''}` : pending.length ? `${pending.length} en attente` : '';
@@ -130,13 +198,14 @@
         <div class="set-ctl"><select class="sel" data-off="cap" aria-label="Plafond du hors ligne">${caps.map((g) => `<option value="${g}"${g === capGb ? ' selected' : ''}>${g} Go</option>`).join('')}</select></div></div>
       ${ST.paused ? `<div class="set-row"><div class="set-lbl"><div class="set-t">Téléchargements en pause</div><p>${esc(ST.paused)}</p></div><div class="set-ctl"><button class="btn-pill set-btn sm" data-off="resume">${I.play}Reprendre</button></div></div>` : ''}
       ${curTxt && !ST.paused ? `<div class="set-row"><div class="set-lbl"><div class="set-t">Téléchargements</div><p>${esc(curTxt)}</p></div><div class="set-ctl"></div></div>` : ''}
-      <div class="off-list">${ST.items.length ? [...ST.items].sort((a, b) => b.added - a.added).map(itemRow).join('') : '<p class="set-faint">Rien n’est téléchargé. « Télécharger » se trouve dans le menu d’un titre, d’un album, d’une playlist, d’un film, d’un épisode ou d’une saison.</p>'}</div>
+      ${list && ST.items.length ? `<div class="set-row"><div class="set-lbl"><div class="set-t">Bibliothèque hors ligne</div><p>Albums, artistes, playlists et vidéos téléchargés, à parcourir comme la bibliothèque.</p></div><div class="set-ctl"><button class="btn-pill set-btn sm" data-off="browse">Parcourir</button></div></div>` : ''}
+      ${list ? `<div class="off-list">${ST.items.length ? [...ST.items].sort((a, b) => b.added - a.added).map(itemRow).join('') : '<p class="set-faint">Rien n’est téléchargé. « Télécharger » se trouve dans le menu d’un titre, d’un album, d’une playlist, d’un film, d’un épisode ou d’une saison.</p>'}</div>` : ''}
       ${ST.items.length ? `<div class="set-row"><div class="set-lbl"><div class="set-t">Tout supprimer</div><p>Efface tous les fichiers téléchargés de cet ordinateur. Rien n’est supprimé sur les serveurs.</p></div><div class="set-ctl"><button class="btn-pill set-btn sm" data-off="clear">${I.trash || ''}Tout supprimer</button></div></div>` : ''}`;
   }
   function paint() {
     const box = document.querySelector('[data-off="box"]');
     // Pas pendant que le choix du plafond est ouvert.
-    if (box && !(box.contains(document.activeElement) && document.activeElement.tagName === 'SELECT')) box.innerHTML = boxHtml();
+    if (box && !(box.contains(document.activeElement) && document.activeElement.tagName === 'SELECT')) box.innerHTML = boxHtml(!box.dataset.nolist);
   }
   function settingsSection() {
     refresh();
@@ -146,6 +215,13 @@
   }
   document.addEventListener('click', (e) => {
     const b = e.target.closest('[data-off]');
+    if (b?.dataset.off === 'play-group') {
+      const g = groupOf(b.dataset.kind, b.dataset.id);
+      return void (g && playTracks(g.tracks, 0, !!b.dataset.shuffle));
+    }
+    const nav = e.target.closest('[data-off-go]');
+    if (nav) return go('offline', `${nav.dataset.offGo}:${nav.dataset.id}`);
+    if (b?.dataset.off === 'browse') return go('offline');
     if (!b || b.dataset.off === 'box' || b.dataset.off === 'cap') return;
     const name = b.closest('.off-item')?.dataset.name, it = ST.items.find((x) => x.name === name);
     if (b.dataset.off === 'retry') location.reload();

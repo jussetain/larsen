@@ -40,6 +40,9 @@ pub struct Entry {
     pub meta: serde_json::Value,
 }
 
+/// Nombre maximal de fichiers annexes par élément.
+pub const SIDE_MAX: usize = 16;
+
 pub struct Store {
     dir: PathBuf,
     cap: Mutex<u64>,
@@ -112,6 +115,17 @@ impl Store {
         self.dir.join(format!("{name}.part"))
     }
 
+    /// Fichier annexe d'un élément (sous-titres d'une vidéo) : rangé à côté, supprimé avec lui.
+    pub fn side(&self, name: &str, i: usize) -> PathBuf {
+        self.dir.join(format!("{name}.s{i}"))
+    }
+    fn drop_files(&self, name: &str) {
+        let _ = std::fs::remove_file(self.dir.join(name));
+        for i in 0..SIDE_MAX {
+            let _ = std::fs::remove_file(self.side(name, i));
+        }
+    }
+
     /// Valide un téléchargement terminé : le fichier temporaire prend sa place, l'index est écrit.
     pub fn commit(&self, mut e: Entry) -> Result<Entry, String> {
         if !is_name(&e.name) {
@@ -138,7 +152,7 @@ impl Store {
             // Les moins récemment lus d'abord, jamais celui qu'on vient d'écrire.
             while index.iter().map(|x| x.size).sum::<u64>() > cap && index.len() > 1 {
                 let Some(i) = index.iter().enumerate().filter(|(_, x)| x.name != e.name).min_by_key(|(_, x)| x.used).map(|(i, _)| i) else { break };
-                let _ = std::fs::remove_file(self.dir.join(&index[i].name));
+                self.drop_files(&index[i].name);
                 index.remove(i);
             }
         }
@@ -160,7 +174,7 @@ impl Store {
         let mut index = self.index.lock().unwrap();
         let before = index.len();
         for e in index.iter().filter(|e| which(e)) {
-            let _ = std::fs::remove_file(self.dir.join(&e.name));
+            self.drop_files(&e.name);
         }
         index.retain(|e| !which(e));
         self.save(&index);
@@ -194,6 +208,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         d
     }
+    #[test]
+    fn les_fichiers_annexes_partent_avec_leur_element() {
+        let d = dir("annexes");
+        let s = Store::open(&d, 1 << 20, false);
+        let e = s.put(entry("film"), b"video").unwrap();
+        std::fs::write(s.side(&e.name, 0), b"1\n00:00:01,000 --> 00:00:02,000\nBonjour\n").unwrap();
+        std::fs::write(s.side(&e.name, 3), b"x").unwrap();
+        assert!(s.side(&e.name, 0).is_file());
+        assert_eq!(s.remove(|x| x.name == e.name), 1);
+        assert!(!s.side(&e.name, 0).exists() && !s.side(&e.name, 3).exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     fn entry(key: &str) -> Entry {
         Entry { name: name("srv", key, "raw"), server: "srv".into(), key: key.into(), variant: "raw".into(), kind: "track".into(), title: key.into(), ..Default::default() }
     }
