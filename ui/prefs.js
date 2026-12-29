@@ -9,6 +9,7 @@
 (() => {
   const KEY = 'onde.prefs';
   const DEFAULTS = {
+    theme: 'system',          // system | light | dark
     ambient: 'normal',        // off | subtle | normal | intense
     motion: 'normal',         // normal | reduced
     accentMode: 'cover',      // cover | fixed
@@ -25,7 +26,7 @@
     logoMode: 'system',       // system | light | dark
     lrclib: false,            // compléter les paroles avec LRCLIB (service tiers) quand Plex n'en a pas
   };
-  const ENUMS = { ambient: ['off', 'subtle', 'normal', 'intense'], motion: ['normal', 'reduced'], accentMode: ['cover', 'fixed'],
+  const ENUMS = { theme: ['system', 'light', 'dark'], ambient: ['off', 'subtle', 'normal', 'intense'], motion: ['normal', 'reduced'], accentMode: ['cover', 'fixed'],
     logoPalette: ['mire', 'actuelle', 'salle', 'lagon', 'framboise', 'vumetre', 'cobalt'], logoTrait: ['plein', 'fils', 'trois'], logoMode: ['system', 'light', 'dark'] };
   const state = (() => {
     let s = {};
@@ -38,9 +39,13 @@
     return out;
   })();
   const subs = new Set();
+  // Thème affiché : le choix, ou celui du système.
+  const sysLight = window.matchMedia ? matchMedia('(prefers-color-scheme: light)') : null;
+  const theme = () => (state.theme === 'system' ? (sysLight?.matches ? 'light' : 'dark') : state.theme);
 
   function apply() {
     const h = document.documentElement;
+    h.dataset.theme = theme();
     h.dataset.ambient = state.ambient;
     h.classList.toggle('reduce-motion', state.motion === 'reduced');
     h.classList.toggle('compact', !!state.compact);
@@ -53,7 +58,10 @@
     subs.forEach((fn) => { try { fn(patch, state); } catch (e) { console.error(e); } });
   }
   apply();
+  // Le système change de thème : on suit, et on prévient comme pour un réglage.
+  sysLight?.addEventListener?.('change', () => { if (state.theme !== 'system') return; apply(); subs.forEach((fn) => { try { fn({ theme: 'system' }, state); } catch (e) { console.error(e); } }); });
   window.OndePrefs = {
+    theme,
     DEFAULTS,
     get: (k) => (Array.isArray(state[k]) ? state[k].slice() : state[k]),
     all: () => ({ ...state, hiddenShelves: state.hiddenShelves.slice() }),

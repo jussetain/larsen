@@ -18,13 +18,13 @@ body.in-jam .btn-jam { display: none; }
 .btn-pill.sm { height: 34px; padding: 0 14px; font-size: 13px; gap: 7px; }
 .btn-pill.sm svg { width: 15px; height: 15px; }
 
-.jam-box { margin: 6px 12px 4px; padding: 16px 16px 12px; border-radius: 14px; background: rgba(255,255,255,.045);
-  box-shadow: inset 0 0 0 1px rgba(255,255,255,.06); animation: pop .35s var(--spring); }
+.jam-box { margin: 6px 12px 4px; padding: 16px 16px 12px; border-radius: 14px; background: rgb(var(--ink) / .045);
+  box-shadow: inset 0 0 0 1px rgb(var(--ink) / .06); animation: pop .35s var(--spring); }
 .jam-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
 .jam-live { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--accent); font-weight: 800; }
 .jam-live i { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: none; animation: jam-pulse 2s ease-in-out infinite; }
 .jam-live.off i { background: var(--cue); box-shadow: none; }
-.jam-code { font: 800 13px var(--font); letter-spacing: .18em; padding: 4px 10px; border-radius: 99px; background: rgba(255,255,255,.07); color: var(--text); user-select: text; }
+.jam-code { font: 800 13px var(--font); letter-spacing: .18em; padding: 4px 10px; border-radius: 99px; background: rgb(var(--ink) / .07); color: var(--text); user-select: text; }
 
 .jam-people { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; }
 .jam-p { display: flex; align-items: center; gap: 10px; padding: 4px 4px; border-radius: 10px; min-width: 0; }
@@ -34,9 +34,9 @@ body.in-jam .btn-jam { display: none; }
 .jam-pn { flex: 1; min-width: 0; font-weight: 700; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .jam-pn small { color: var(--faint); font-weight: 600; font-size: 12px; }
 .jam-badge { flex: none; font-size: 12px; font-weight: 800; padding: 2px 8px; border-radius: 99px; color: var(--bg); background: var(--accent); }
-.jam-badge.dim { color: var(--muted); background: rgba(255,255,255,.08); }
+.jam-badge.dim { color: var(--muted); background: rgb(var(--ink) / .08); }
 
-.jam-share { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 12px; border-radius: 99px; background: rgba(0,0,0,.22); margin-bottom: 12px; }
+.jam-share { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 12px; border-radius: 99px; background: rgb(var(--ink) / .08); margin-bottom: 12px; }
 .jam-url { flex: 1; min-width: 0; font-size: 12px; font-weight: 600; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: text; }
 .jam-set { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
 .jam-set > span { white-space: nowrap; font-size: 12px; font-weight: 700; color: var(--muted); }
@@ -57,4 +57,4 @@ body.in-jam .btn-jam { display: none; }
 
 /* Titres indisponibles pour au moins un participant */
 .trow.jam-na { opacity: .38; }
-.trow.jam-na .ttitle::after { content: "indisponible dans la jam"; margin-left: 8px; font-size: 12px; font-weight: 700; padding: 1px 7px; border-radius: 99px; background: rgba(255,255,255,.08); color: var(--muted); vertical-align: 1px; }
+.trow.jam-na .ttitle::after { content: "indisponible dans la jam"; margin-left: 8px; font-size: 12px; font-weight: 700; padding: 1px 7px; border-radius: 99px; background: rgb(var(--ink) / .08); color: var(--muted); vertical-align: 1px; }

@@ -162,16 +162,18 @@ async function paletteFor(thumb, srv) {
     return p;
   } catch { return null; }
 }
+const lightTheme = () => document.documentElement.dataset.theme === 'light';
 function accentFrom(p) {
   const [h, s, l] = hexToHsl(p[0]);
+  const light = lightTheme();
   const [h2, s2, l2] = hexToHsl(p[1]);
   const sat = s < 12 ? s : Math.max(s, 55);
   const sat2 = s2 < 12 ? s2 : Math.max(s2, 45);
   return {
-    accent: `hsl(${h} ${sat}% ${clamp(l, 62, 74)}%)`,
+    accent: light ? `hsl(${h} ${sat}% ${clamp(l, 28, 36)}%)` : `hsl(${h} ${sat}% ${clamp(l, 62, 74)}%)`,
     soft: `hsl(${h} ${sat}% 45% / .30)`,
     glow2: `hsl(${h2} ${Math.max(s2, 40)}% 50% / .14)`,
-    tint: `hsl(${h} ${Math.min(sat, 70)}% ${clamp(l, 26, 40)}% / .75)`,
+    tint: light ? `hsl(${h} ${Math.min(sat, 60)}% ${clamp(l, 80, 88)}% / .8)` : `hsl(${h} ${Math.min(sat, 70)}% ${clamp(l, 26, 40)}% / .75)`,
     // Ambiance « Aura » : trois halos de lumière tirés de la pochette
     c1: `hsl(${h} ${sat}% ${clamp(l, 42, 58)}%)`,
     c2: `hsl(${h2} ${sat2}% ${clamp(l2, 30, 50)}%)`,
