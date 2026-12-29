@@ -215,6 +215,18 @@
     }
   }
 
+  // Journal de lecture (Réglages) : une ligne par événement, jamais d'adresse.
+  const jlog = (s) => window.OndePlayLog?.log(s);
+  const dB = (x) => `${x >= 0 ? '+' : '−'}${Math.abs(x).toFixed(1).replace('.', ',')} dB`;
+  // Une ligne par titre, et une autre si son volume change en route.
+  let loggedLevel = '';
+  function logLevel(d) {
+    if (d !== A() || !d.track || !Number.isFinite(d.db)) return;
+    const k = `${loudKey(d.track)}|${d.db.toFixed(1)}`;
+    if (k === loggedLevel) return;
+    loggedLevel = k;
+    jlog(`Volume : ${cfg.leveling === 'off' ? 'égalisation coupée' : `${dB(d.db)} (${d.info ? (d.album ? 'album' : 'titre') : 'jamais mesuré'})`}`);
+  }
   function applyLevel(d) {
     const t = d.track;
     if (!t) return;
@@ -227,6 +239,7 @@
       d.db = levelDb(info, d.album);
       const v = 10 ** (d.db / 20);
       if (!d.el.paused) { d.lvl.gain.cancelScheduledValues(0); d.lvl.gain.setTargetAtTime(v, ctx.currentTime, 0.08); } else setParam(d.lvl.gain, v);
+      logLevel(d);
     };
     const rk = loudKey(t);
     if (LOUD.has(rk)) return set(LOUD.get(rk));
@@ -294,6 +307,8 @@
     if (!up || to.track !== up.track || to.upI !== up.i || to.failed) return false;
     const now = ctx.currentTime;
     ai = to.id;
+    jlog(`${secs > 0 ? `Fondu enchaîné (${Math.round(secs)} s)` : 'Enchaînement sans blanc'} : ${to.track?.title || '?'}`);
+    logLevel(to);
     to.upI = -1;
     to.want = true;
     to.around = { before: from.track, after: hooks.trackAt(up.i + 1) };
@@ -345,6 +360,7 @@
       if (!d.track || !d.el.getAttribute('src')) return;
       if (!d.transcoding) {
         // format non lu par WebView2 (ou lecture directe refusée) : transcodage MP3
+        jlog('Fichier non lu tel quel : conversion par le serveur');
         d.transcoding = true; d.br = 320;
         d.el.src = streamUrl(d.track, true, d.br);
         if (d.want) d.el.play().catch(() => {});
@@ -352,17 +368,20 @@
       }
       if (d.capped && !needsTranscode(d.track)) {
         // transcodage « qualité » refusé par le serveur : on retente le fichier original
+        jlog('Conversion refusée par le serveur : fichier d’origine');
         d.capped = false; d.transcoding = false; d.br = 0;
         d.el.src = streamUrl(d.track, false);
         if (d.want) d.el.play().catch(() => {});
         return;
       }
       d.failed = true;
+      jlog(`Erreur : lecture impossible${d === A() ? '' : ' (titre suivant, préchargé)'}`);
     }
     if (d !== A()) {
       if (type === 'ended' && xfade?.from === d) endXfade();
       return;
     }
+    if (type === 'ended') jlog(`Fin du titre (suivant prêt : ${B().upI >= 0 && !B().failed ? 'oui' : 'non'})`);
     if (type === 'ended' && stopAfter) {
       // « Arrêter après ce titre » : pas d'enchaînement, l'app décide de la suite
       stopAfter = false;
@@ -420,6 +439,8 @@
       applyLevel(d);
     } else loadInto(d, t, around);
     ai = d.id;
+    jlog(`Chargement : ${t?.title || '?'} (flux ${d.transcoding ? `converti${d.br ? `, ${d.br} kbit/s` : ''}` : 'direct'}, lecture ${play ? 'auto' : 'non'})`);
+    logLevel(d);
     if (old.track && !old.el.paused) fadeOutRelease(old, 0.2); else release(old);
     d.want = play;
     if (play) { ctx.resume(); d.el.play().catch(() => {}); }

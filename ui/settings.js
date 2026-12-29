@@ -633,7 +633,7 @@
     ['systeme', 'Système', 'monitor'], ['integrations', 'Intégrations', 'plug'], ['recommandations', 'Recommandations', 'sparkle'], ['sources', 'Sources', 'server'],
     ['video', 'Vidéo', 'film'], // affichée seulement si un serveur vidéo répond (video.js)
     ...(window.__TAURI__ && !window.LARSEN_MOBILE ? [['horsligne', 'Hors ligne', 'download']] : []),
-    ['raccourcis', 'Raccourcis', 'keyboard'], ['apropos', 'À propos', 'info'],
+    ['journal', 'Journal de lecture', 'info'], ['raccourcis', 'Raccourcis', 'keyboard'], ['apropos', 'À propos', 'info'],
   ];
   I.download = I.download || stroke('<path d="M12 4v11M7.5 11l4.5 4.5 4.5-4.5"/><path d="M5 19.5h14"/>');
   const fmtHz = (f) => (f >= 1000 ? `${f / 1000}k` : String(f));
@@ -763,6 +763,13 @@
 
       ${window.OndeOffline?.settingsSection() || ''}
 
+      <section class="set-sec" id="set-journal" aria-labelledby="h-journal">
+        <h2 id="h-journal">Journal de lecture</h2>
+        <p class="set-note set-faint">Derniers événements du lecteur, du plus récent au plus ancien, pour comprendre un blocage. Il n’est gardé que le temps de la séance et ne contient ni adresse ni jeton.</p>
+        <pre class="playlog sel-text" data-live="playlog"></pre>
+        <div class="set-actions">${btn('playlog-copy', 'Copier', '', 'sm')}</div>
+      </section>
+
       <section class="set-sec" id="set-raccourcis" aria-labelledby="h-raccourcis">
         <h2 id="h-raccourcis">Raccourcis</h2>
         <dl class="kb-list">${SHORTCUTS.map(([k, d]) => `<dt>${kb(k)}</dt><dd>${esc(d)}</dd>`).join('')}</dl>
@@ -787,6 +794,12 @@
   LIVE.version = () => (SYS
     ? `Version ${esc(SYS.version)} · Tauri ${esc(SYS.tauri)} · WebView2 ${esc(SYS.webview || '?')}<br><span class="set-faint">Réglages : <code class="sel-text">${esc(SYS.config_dir)}</code></span>`
     : 'Version inconnue (aperçu)');
+  LIVE.playlog = () => { const l = window.OndePlayLog?.lines() || []; return l.length ? l.reverse().map(esc).join('\n') : 'Rien pour l’instant : lancez un titre.'; };
+  document.addEventListener('onde:playlog', () => { const el = root && $('[data-live="playlog"]', root); if (el) live(el); });
+  SET_ACTIONS['playlog-copy'] = async () => {
+    if (!window.OndePlayLog?.lines().length) return toast('Rien pour l’instant : lancez un titre.');
+    try { await navigator.clipboard.writeText(window.OndePlayLog.text(SYS?.version)); toast('Journal copié'); } catch (e) { toast(String(e)); }
+  };
   SET_ACTIONS.swatch = (b) => C.accentColor.set(b.dataset.c);
 
   /* ── Navigation interne : défilement doux + section active ── */

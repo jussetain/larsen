@@ -622,3 +622,6 @@ body.paused .np-art, body.paused .np-art::before { animation-play-state: paused;
 
 /* Accueil sans réseau : accès au hors ligne. */
 .net-off { margin-bottom: 20px; }
+
+/* Réglages : journal de lecture. */
+.playlog { max-height: 280px; overflow: auto; margin: 0; padding: 12px 14px; border-radius: 10px; background: var(--panel); font: 12px/1.5 ui-monospace, Consolas, monospace; white-space: pre-wrap; }

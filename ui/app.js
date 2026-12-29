@@ -776,6 +776,7 @@ audio.addEventListener('ended', () => {
 });
 // Dernière position connue du titre en cours (une erreur de lecture peut remettre le lecteur à zéro).
 audio.addEventListener('timeupdate', () => { if (P.cur && audio.currentTime > 0) P.pos = { t: P.cur, s: audio.currentTime }; });
+for (const ev of ['online', 'offline']) window.addEventListener(ev, () => window.OndePlayLog?.log(`Réseau : ${ev === 'online' ? 'revenu' : 'coupé'}`));
 audio.addEventListener('error', () => {
   // Le moteur a déjà tenté le transcodage avant de signaler l'erreur.
   const t = P.cur;
