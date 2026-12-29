@@ -387,6 +387,10 @@ body:has(#np.open) .player { opacity: 0; transform: translateX(-50%) translateY(
 /* ── En lecture : plein écran ── */
 .np { position: fixed; inset: 0; z-index: 40; background: var(--bg); display: flex; opacity: 0; visibility: hidden; transform: scale(1.03); transition: opacity .5s ease, transform .6s var(--ease), visibility .5s; }
 .np.open { opacity: 1; visibility: visible; transform: none; }
+/* Écran fermé : ses fonds flous ne bougent pas dans le vide (ils occupaient un cinquième de cœur en permanence). */
+.np:not(.open) .np-bg img, .np:not(.open) .np-art, .np:not(.open) .np-art::before { animation-play-state: paused; }
+/* Fenêtre dans la zone de notification : plus rien ne s'anime tant qu'on ne la voit pas. */
+html.win-hidden *, html.win-hidden *::before, html.win-hidden *::after { animation-play-state: paused !important; }
 .np-bg { position: absolute; inset: 0; overflow: hidden; }
 .np-bg img { position: absolute; width: 150%; height: 150%; left: -25%; top: -25%; object-fit: cover; filter: blur(100px) saturate(1.8) brightness(.5); animation: drift 36s ease-in-out infinite alternate; transition: opacity 1.4s ease; }
 .np-bg img.b { animation-duration: 49s; animation-direction: alternate-reverse; mix-blend-mode: screen; opacity: .4; }

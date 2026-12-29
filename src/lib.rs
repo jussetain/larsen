@@ -433,6 +433,7 @@ pub fn run() {
             desktop::desktop_playback,
             desktop::desktop_set_close_to_tray,
             desktop::desktop_quit,
+            desktop::desktop_visible,
             desktop::desktop_mini,
             desktop::desktop_set_icon,
             plex_get_text,

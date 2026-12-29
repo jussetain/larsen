@@ -170,6 +170,8 @@ pub fn on_window_event(w: &Window, ev: &WindowEvent) {
         if w.label() == MAIN && w.state::<Desktop>().close_to_tray.load(Ordering::Relaxed) {
             api.prevent_close();
             let _ = w.hide();
+            // La page ne sait pas qu'on ne la voit plus : on le lui dit, elle cesse de dessiner.
+            let _ = w.emit_to(MAIN, "onde://window", serde_json::json!({ "visible": false }));
         }
     }
 }
@@ -232,6 +234,12 @@ pub fn desktop_set_close_to_tray(on: bool, d: State<Desktop>) {
     if let Some(i) = d.close_item.lock().unwrap().as_ref() {
         let _ = i.set_checked(on);
     }
+}
+
+/// La fenêtre principale est-elle à l'écran ? (Cachée dans la zone de notification : non.)
+#[tauri::command]
+pub fn desktop_visible(app: AppHandle) -> bool {
+    app.get_webview_window(MAIN).map(|w| w.is_visible().unwrap_or(true)).unwrap_or(true)
 }
 
 #[tauri::command]
