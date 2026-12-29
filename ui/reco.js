@@ -424,6 +424,8 @@
     const mine = PLS.filter((p) => (isDaily(p) || isWeekly(p)) && window.OndeRules.recoListed(plTitle(p), titles));
     if (!mine.length) return;
     const html = mine.map((p) => smallCard(p).replace('class="card reco-card"', 'class="card reco-card reco-listed"')).join('');
+    const count = $('.page-title .count', root);
+    if (count) count.textContent = String((parseInt(count.textContent, 10) || 0) + mine.length);
     const grid = $('.page .grid', root);
     if (grid) return grid.insertAdjacentHTML('afterbegin', html);
     $('.page .empty', root)?.remove();
