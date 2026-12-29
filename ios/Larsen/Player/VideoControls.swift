@@ -38,6 +38,8 @@ final class VideoControlsView: UIView, UIGestureRecognizerDelegate {
     private let skip = VideoControlsView.pill()
     private let card = UIStackView()
     private let cardTitle = UILabel()
+    private let note = NoteLabel()
+    private var noteTask: Task<Void, Never>?
     private let cardNow = VideoControlsView.pill()
     private let cardCancel = VideoControlsView.pill()
     private var hideTask: Task<Void, Never>?
@@ -79,7 +81,16 @@ final class VideoControlsView: UIView, UIGestureRecognizerDelegate {
         card.addArrangedSubview(buttons)
         card.isHidden = true
 
-        for v in [bar, skip, card] {
+        note.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .systemFont(ofSize: 13, weight: .semibold))
+        note.adjustsFontForContentSizeCategory = true
+        note.textColor = .white
+        note.numberOfLines = 0
+        note.backgroundColor = UIColor(white: 0.08, alpha: 0.92)
+        note.layer.cornerRadius = AuraRadius.card
+        note.clipsToBounds = true
+        note.isHidden = true
+
+        for v in [bar, skip, card, note] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
@@ -94,6 +105,10 @@ final class VideoControlsView: UIView, UIGestureRecognizerDelegate {
             card.bottomAnchor.constraint(equalTo: g.bottomAnchor, constant: -128),
             card.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -16),
             card.widthAnchor.constraint(lessThanOrEqualToConstant: 320),
+            note.topAnchor.constraint(equalTo: g.topAnchor, constant: 128),
+            note.centerXAnchor.constraint(equalTo: g.centerXAnchor),
+            note.widthAnchor.constraint(lessThanOrEqualToConstant: 360),
+            note.leadingAnchor.constraint(greaterThanOrEqualTo: g.leadingAnchor, constant: 16),
         ])
     }
 
@@ -174,6 +189,18 @@ final class VideoControlsView: UIView, UIGestureRecognizerDelegate {
         skip.isHidden = kind == nil || !card.isHidden
     }
 
+    /// Information affichée quelques secondes sur l'image.
+    func notice(_ text: String) {
+        note.text = text
+        note.isHidden = false
+        UIAccessibility.post(notification: .announcement, argument: text)
+        noteTask?.cancel()
+        noteTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            if !Task.isCancelled { self?.note.isHidden = true }
+        }
+    }
+
     /// Compte à rebours avant l'épisode suivant ; nil le retire.
     func countdown(_ seconds: Int?, title: String) {
         let appearing = card.isHidden && seconds != nil
@@ -234,5 +261,17 @@ enum VideoQuality {
     /// Réglage du réseau en cours.
     @MainActor static var current: UInt32 {
         UInt32(clamping: UserDefaults.standard.integer(forKey: NetworkKind.shared.cellular ? cellularKey : wifiKey))
+    }
+}
+
+/// Texte avec une marge ; laisse passer les touches.
+private final class NoteLabel: UILabel {
+    private let inset = UIEdgeInsets(top: 10, left: 14, bottom: 10, right: 14)
+
+    override func drawText(in rect: CGRect) { super.drawText(in: rect.inset(by: inset)) }
+
+    override func textRect(forBounds bounds: CGRect, limitedToNumberOfLines n: Int) -> CGRect {
+        let r = super.textRect(forBounds: bounds.inset(by: inset), limitedToNumberOfLines: n)
+        return CGRect(x: r.minX - inset.left, y: r.minY - inset.top, width: r.width + inset.left + inset.right, height: r.height + inset.top + inset.bottom)
     }
 }

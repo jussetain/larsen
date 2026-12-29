@@ -786,7 +786,7 @@ fn media(c: &Conn, cid: &str, t: &Track, max_bitrate: u32, session: &str, file: 
     .iter()
     .map(|(k, v)| (k.to_string(), v.to_string()))
     .collect();
-    Ok(StreamInfo { url: url.to_string(), headers, transcoded: direct.is_none(), session: direct.is_none().then(|| session.to_string()) })
+    Ok(StreamInfo { url: url.to_string(), headers, transcoded: direct.is_none(), session: direct.is_none().then(|| session.to_string()), h264_instead: false })
 }
 
 /// /:/timeline : « en cours de lecture » dans Plex.
@@ -831,9 +831,27 @@ pub fn rate_path(id: &str, halves: u8) -> String {
 
 /* ───────────────────────── Vidéo ───────────────────────── */
 
-/// Cible de conversion vidéo pour AVPlayer : HLS / MPEG-TS, vidéo H.264 ou HEVC (copiée quand
-/// c'est possible), audio AAC, AC-3 ou E-AC-3. Les sous-titres choisis sont incrustés.
-pub const VIDEO_PROFILE_EXTRA: &str = "add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mpegts&videoCodec=h264,hevc&audioCodec=aac,ac3,eac3)";
+/// Ce qu'on demande au serveur pour AVPlayer, en HLS ; l'image est copiée quand c'est possible, le
+/// son en AAC, AC-3 ou E-AC-3.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VideoTarget {
+    /// Source H.264 : MPEG-TS.
+    Ts,
+    /// Source HEVC : Apple ne lit le HEVC en HLS qu'en MP4 fragmenté.
+    Fmp4,
+    /// Repli lisible partout : H.264 en MPEG-TS, quitte à réencoder.
+    H264,
+}
+
+impl VideoTarget {
+    fn profile(self) -> String {
+        let (container, video) = match self {
+            VideoTarget::Ts | VideoTarget::H264 => ("mpegts", "h264"),
+            VideoTarget::Fmp4 => ("mp4", "hevc,h264"),
+        };
+        format!("add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container={container}&videoCodec={video}&audioCodec=aac,ac3,eac3&replace=true)")
+    }
+}
 
 /// Arrêt d'une conversion vidéo.
 pub fn video_stop_path(session: &str) -> Option<String> {
@@ -854,7 +872,7 @@ pub fn part_select_path(part_id: i64, audio: Option<i64>, subtitle: Option<i64>)
 }
 
 /// Flux HLS d'un film ou d'un épisode (fichier `media_index`), à partir de `offset_ms`.
-pub fn video_stream(c: &Conn, cid: &str, id: &str, media_index: u32, offset_ms: u64, cap: Option<(u32, &str)>, session: &str) -> Result<StreamInfo, String> {
+pub fn video_stream(c: &Conn, cid: &str, id: &str, media_index: u32, offset_ms: u64, cap: Option<(u32, &str)>, session: &str, target: VideoTarget) -> Result<StreamInfo, String> {
     if id.is_empty() || !id.chars().all(|x| x.is_ascii_digit()) {
         return Err("Vidéo Plex invalide.".into());
     }
@@ -871,7 +889,7 @@ pub fn video_stream(c: &Conn, cid: &str, id: &str, media_index: u32, offset_ms: 
         .append_pair("videoQuality", "100")
         .append_pair("subtitles", "burn")
         .append_pair("offset", &(offset_ms / 1000).to_string())
-        .append_pair("X-Plex-Client-Profile-Extra", VIDEO_PROFILE_EXTRA);
+        .append_pair("X-Plex-Client-Profile-Extra", &target.profile());
     // Plafond choisi : Plex ne réencode que si le fichier le dépasse. Sans plafond : l'original.
     if let Some((kbps, size)) = cap {
         u.query_pairs_mut().append_pair("maxVideoBitrate", &kbps.to_string()).append_pair("videoResolution", size);
@@ -887,7 +905,7 @@ pub fn video_stream(c: &Conn, cid: &str, id: &str, media_index: u32, offset_ms: 
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
-    Ok(StreamInfo { url: u.to_string(), headers, transcoded: true, session: Some(session.to_string()) })
+    Ok(StreamInfo { url: u.to_string(), headers, transcoded: true, session: Some(session.to_string()), h264_instead: false })
 }
 
 /// Fichier qu'AVPlayer lit sans conversion : MP4 ou MOV, H.264 ou HEVC (étiqueté « hvc1 » : il
@@ -928,6 +946,7 @@ pub fn queue_media(c: &Conn, cid: &str, queue: i64, item: i64) -> StreamInfo {
         headers: headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
         transcoded: true,
         session: None,
+        h264_instead: false,
     }
 }
 
@@ -938,7 +957,7 @@ pub fn original_file(c: &Conn, cid: &str, part_key: &str) -> Result<StreamInfo, 
     }
     let url = reqwest::Url::parse(&format!("{}{part_key}", c.uri)).map_err(|e| e.to_string())?;
     let headers = [("X-Plex-Token", c.token.as_str()), ("X-Plex-Client-Identifier", cid), ("X-Plex-Product", PRODUCT)];
-    Ok(StreamInfo { url: url.to_string(), headers: headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), transcoded: false, session: None })
+    Ok(StreamInfo { url: url.to_string(), headers: headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), transcoded: false, session: None, h264_instead: false })
 }
 
 /// Versions d'une copie (GET /library/metadata/{id}) : un fichier par Media, avec ses pistes.
@@ -989,6 +1008,7 @@ pub fn parse_versions(v: &Value, copy: &VideoItem, server_name: &str) -> Vec<Vid
                 part_key: s(part, "key"),
                 size: n(part, "size").max(0) as u64,
                 bitrate: u32_of(media, "bitrate"),
+                hevc: s(media, "videoCodec") == "hevc",
             })
         })
         .collect()

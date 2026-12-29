@@ -218,7 +218,7 @@ fn media(c: &Conn, t: &Track, max_bitrate: u32, file: bool) -> Result<StreamInfo
         p.push(("format", "raw".into()));
     }
     let url = c.url("stream", &p)?;
-    Ok(StreamInfo { url: url.to_string(), headers: HashMap::new(), transcoded: transcode, session: None })
+    Ok(StreamInfo { url: url.to_string(), headers: HashMap::new(), transcoded: transcode, session: None, h264_instead: false })
 }
 
 /// Pochette (sel stable : même URL d'un appel à l'autre).

@@ -46,3 +46,31 @@ final class OfflineTests: XCTestCase {
         XCTAssertEqual(data.count, 10)
     }
 }
+
+private final class MemoryStore: SecretStore, @unchecked Sendable {
+    var values: [String: String] = [:]
+    func get(key: String) -> String? { values[key] }
+    func set(key: String, value: String) -> Bool { values[key] = value; return true }
+    func delete(key: String) { values[key] = nil }
+}
+
+@MainActor
+final class ResumeStoreTests: XCTestCase {
+    func testReprise() {
+        let list = UserDefaults(suiteName: "larsen.test.reprise")!
+        list.removePersistentDomain(forName: "larsen.test.reprise")
+        let secrets = MemoryStore(), store = ResumeStore(store: secrets, list: list), data = Data([1, 2, 3])
+        store.keep("a", data, url: "http://s/1", cellular: false)
+        XCTAssertEqual(ResumeStore(store: secrets, list: list).take("a", url: "http://s/1", cellular: false), data, "survit à la fermeture")
+        XCTAssertNil(store.take("a", url: "http://s/1", cellular: false), "ne sert qu'une fois")
+        XCTAssertTrue(secrets.values.isEmpty)
+        store.keep("a", data, url: "http://s/1", cellular: false)
+        XCTAssertNil(store.take("a", url: "http://t/1", cellular: false), "autre adresse")
+        store.keep("a", data, url: "http://s/1", cellular: true)
+        XCTAssertNil(store.take("a", url: "http://s/1", cellular: false), "données mobiles interdites depuis")
+        store.keep("a", data, url: "u", cellular: true)
+        store.keep("b", data, url: "u", cellular: true)
+        store.forget(except: ["b"])
+        XCTAssertEqual(secrets.values.count, 1)
+    }
+}

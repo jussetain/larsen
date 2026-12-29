@@ -15,6 +15,7 @@ struct VideoDetailView: View {
     /// Feuille « Version » ouverte, avec les versions chargées. Portées par l'élément présenté : avec
     /// `isPresented`, la feuille pouvait être construite avec la liste d'avant le chargement (vide).
     @State private var choice: VersionChoice?
+    @State private var chosen: VideoRequest?
     @State private var loadingVersions = false
     @State private var starting = false
     @State private var details: VideoDetails?
@@ -88,10 +89,14 @@ struct VideoDetailView: View {
                 .accessibilityLabel("Plus")
             }
         }
-        .sheet(item: $choice) { c in
+        .sheet(item: $choice, onDismiss: {
+            // Le lecteur s'ouvre une fois la feuille fermée, sinon elle l'emporterait avec elle.
+            if let req = chosen { video.play(req) }
+            chosen = nil
+        }) { c in
             VersionSheet(entry: entry, versions: c.versions, preferred: c.versions.map { model.core.videoTracks(version: $0) }) { req in
+                chosen = req
                 choice = nil
-                video.play(req)
             }
             .presentationDetents([.medium, .large])
         }

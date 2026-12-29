@@ -140,7 +140,7 @@ struct OfflineView: View {
             Button {
                 Task { await video.play(v, startMs: v.resumeMs) }
             } label: {
-                OfflineVideoRow(entry: v, bytes: e.bytes)
+                OfflineVideoRow(entry: v, bytes: e.bytes, h264Instead: e.h264Instead)
             }
             .contextMenu { WatchedMenu(entry: v) }
             .auraRow()
@@ -161,6 +161,7 @@ struct OfflineView: View {
 private struct OfflineVideoRow: View {
     let entry: VideoEntry
     let bytes: UInt64
+    let h264Instead: Bool
 
     var body: some View {
         let v = entry.item
@@ -173,6 +174,9 @@ private struct OfflineVideoRow: View {
                     .font(.aura(.footnote, .semibold))
                     .foregroundStyle(Color.auraMuted)
                     .lineLimit(1)
+                if h264Instead {
+                    Text("Convertie en H.264 : ce serveur n'envoie pas le HEVC dans un format lisible sur iPhone.").auraNote()
+                }
                 if entry.resumeMs > 0 { ProgressBar(entry: entry) }
             }
             Spacer(minLength: 0)

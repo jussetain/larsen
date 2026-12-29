@@ -71,7 +71,7 @@ struct Localized {
 }
 
 /// Première variante d'une liste principale ; None si c'est déjà la liste des segments.
-fn variant(text: &str) -> Result<Option<&str>, String> {
+pub(crate) fn variant(text: &str) -> Result<Option<&str>, String> {
     let mut lines = text.lines().map(str::trim);
     if text.contains("#EXT-X-MEDIA:") && text.lines().any(|l| l.starts_with("#EXT-X-MEDIA:") && l.contains("TYPE=AUDIO") && l.contains("URI=")) {
         return Err("Le son de cette vidéo est servi à part : impossible de la garder hors ligne.".into());
@@ -118,7 +118,7 @@ fn localize(text: &str) -> Result<Localized, String> {
                 out.text.push('\n');
             }
         } else {
-            let name = format!("s{:05}.{}", out.files.len(), ext(line, "ts"));
+            let name = format!("s{:05}.{}", out.files.len(), ext(line, if maps.is_empty() { "ts" } else { "m4s" }));
             out.text.push_str(&name);
             out.text.push('\n');
             out.files.push((line.to_string(), name));
@@ -127,7 +127,7 @@ fn localize(text: &str) -> Result<Localized, String> {
     Ok(out)
 }
 
-async fn get(http: &Client, url: &reqwest::Url, headers: &HashMap<String, String>) -> Result<Vec<u8>, String> {
+pub(crate) async fn get(http: &Client, url: &reqwest::Url, headers: &HashMap<String, String>) -> Result<Vec<u8>, String> {
     let mut r = http.get(url.clone()).timeout(SEGMENT_TIMEOUT);
     for (k, v) in headers {
         r = r.header(k, v);
@@ -253,6 +253,7 @@ fn add(list: &mut Vec<OfflineEntry>, track: Option<Track>, video: Option<VideoEn
         error: String::new(),
         queue: None,
         by_app: false,
+        h264_instead: false,
     });
     true
 }
@@ -536,7 +537,7 @@ impl LarsenCore {
         let e = self.inner.offline_get(&key)?;
         let v = e.version.ok_or("Version à choisir d'abord.")?;
         let turn = self.inner.offline_turn.load(Ordering::SeqCst);
-        let s = self.video_stream(v.clone(), e.audio, e.subtitle, 0, max_kbps).await?;
+        let s = self.video_stream(v.clone(), e.audio, e.subtitle, 0, max_kbps, false).await?;
         let i = self.inner.clone();
         let session = s.session.clone();
         let source = v.copy.source_id.clone();
@@ -554,7 +555,7 @@ impl LarsenCore {
             let bytes = r?;
             i.offline_edit(|l| {
                 if let Some(e) = l.iter_mut().find(|e| e.key == key) {
-                    (e.file, e.bytes, e.error) = (PLAYLIST.into(), bytes, String::new());
+                    (e.file, e.bytes, e.error, e.h264_instead) = (PLAYLIST.into(), bytes, String::new(), s.h264_instead);
                 }
             });
             Ok(())
@@ -646,8 +647,8 @@ mod tests {
 
         let l = localize("#EXTM3U\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-MAP:URI=\"init.mp4?X-Plex-Token=secret\"\n#EXTINF:4,\n00000.m4s?t=secret\n#EXTINF:4,\n../b/00001\n#EXT-X-ENDLIST\n").unwrap();
         assert!(l.complete);
-        assert_eq!(l.text, "#EXTM3U\n#EXT-X-MAP:URI=\"i0.mp4\"\n#EXTINF:4,\ns00001.m4s\n#EXTINF:4,\ns00002.ts\n");
-        assert_eq!(l.files[2], ("../b/00001".into(), "s00002.ts".into()));
+        assert_eq!(l.text, "#EXTM3U\n#EXT-X-MAP:URI=\"i0.mp4\"\n#EXTINF:4,\ns00001.m4s\n#EXTINF:4,\ns00002.m4s\n");
+        assert_eq!(l.files[2], ("../b/00001".into(), "s00002.m4s".into()));
         assert!(localize("#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\n").is_err());
         assert!(localize("<html>").is_err());
     }

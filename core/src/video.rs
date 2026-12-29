@@ -21,7 +21,8 @@ use crate::model::{PlaybackState, StreamInfo, VideoEntry, VideoItem, VideoKind, 
 use crate::CoreError;
 use reqwest::Method;
 use crate::store::Config;
-use crate::{parse_library, plex, Lib, Res};
+use crate::plex::VideoTarget;
+use crate::{offline, parse_library, plex, Lib, Res};
 use crate::pending::What;
 use crate::util::norm;
 use std::collections::{BTreeMap, HashMap};
@@ -55,6 +56,48 @@ pub fn parse_server(source_id: &str, name: &str, v: &Value) -> Option<VideoSourc
     let method = ios_method(&features)?;
     let sid = v["sid"].as_str().filter(|s| sid_ok(s)).map(str::to_string);
     Some(VideoSource { source_id: source_id.to_string(), name: name.to_string(), sid, method })
+}
+
+/* ───────── HEVC ───────── */
+
+/// Codec annoncé par un segment d'initialisation MP4 : AVPlayer lit « hvc1 » et « avc1 », pas « hev1 ».
+fn playable_init(init: &[u8]) -> bool {
+    let has = |tag: &[u8]| init.windows(tag.len()).any(|w| w == tag);
+    (has(b"hvc1") || has(b"dvh1") || has(b"avc1")) && !has(b"hev1") && !has(b"dvhe")
+}
+
+/// Vérifie ce que le serveur envoie pour une vidéo HEVC : du MP4 fragmenté au bon format (ou du
+/// H.264). Rend alors l'adresse de la liste des segments, déjà ouverte. None : autre format, ou
+/// pas de réponse en 25 s.
+async fn hevc_stream(http: &reqwest::Client, s: &StreamInfo) -> Option<String> {
+    let check = async {
+        let mut url = reqwest::Url::parse(&s.url).ok()?;
+        let read = |b: Vec<u8>| String::from_utf8(b).ok();
+        let mut text = read(offline::get(http, &url, &s.headers).await.ok()?)?;
+        let codecs = text.lines().find(|l| l.starts_with("#EXT-X-STREAM-INF")).unwrap_or("").to_string();
+        if let Some(v) = offline::variant(&text).ok()? {
+            url = url.join(v).ok()?;
+            text = read(offline::get(http, &url, &s.headers).await.ok()?)?;
+        }
+        // La conversion démarre : la liste peut être vide un instant.
+        while !text.contains("#EXTINF") {
+            if !text.starts_with("#EXTM3U") {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            text = read(offline::get(http, &url, &s.headers).await.ok()?)?;
+        }
+        let ok = match text.lines().find_map(|l| l.trim().strip_prefix("#EXT-X-MAP:")) {
+            Some(map) => {
+                let uri = map.split_once("URI=\"")?.1.split_once('"')?.0;
+                playable_init(&offline::get(http, &url.join(uri).ok()?, &s.headers).await.ok()?)
+            }
+            // MPEG-TS : lisible seulement si le serveur a choisi le H.264.
+            None => codecs.contains("avc1") && !codecs.contains("hvc1") && !codecs.contains("hev1"),
+        };
+        ok.then(|| url.to_string())
+    };
+    tokio::time::timeout(Duration::from_secs(25), check).await.ok().flatten()
 }
 
 /* ───────── Plex : regroupement des copies ───────── */
@@ -369,8 +412,8 @@ impl LarsenCore {
 
     /// Flux HLS d'une version, à partir de `offset_ms`. `audio` / `subtitle` : pistes choisies
     /// (sous-titre 0 : aucun), enregistrées sur le serveur avant la lecture. `max_kbps` : plafond de
-    /// débit, 0 pour l'original.
-    pub async fn video_stream(&self, version: VideoVersion, audio: Option<i64>, subtitle: Option<i64>, offset_ms: u64, max_kbps: u32) -> Res<StreamInfo> {
+    /// débit, 0 pour l'original. `h264` : l'essai précédent n'a pas pu être lu, demander du H.264.
+    pub async fn video_stream(&self, version: VideoVersion, audio: Option<i64>, subtitle: Option<i64>, offset_ms: u64, max_kbps: u32, h264: bool) -> Res<StreamInfo> {
         let i = self.inner.clone();
         on_rt(async move {
             let src = version.copy.source_id.clone();
@@ -382,9 +425,23 @@ impl LarsenCore {
                 i.plex_send(&src, Method::PUT, &plex::part_select_path(version.part_id, audio, subtitle)).await?;
             }
             let c = i.plex_live(&m).await?;
-            let session = uuid::Uuid::new_v4().to_string();
             let cap = larsen_index::rules::cap_for(max_kbps, version.bitrate.into());
-            Ok(plex::video_stream(&c, &i.cfg().client_id, &version.copy.id, version.media_index, offset_ms, cap, &session)?)
+            let cid = i.cfg().client_id;
+            let ask = |target| plex::video_stream(&c, &cid, &version.copy.id, version.media_index, offset_ms, cap, &uuid::Uuid::new_v4().to_string(), target);
+            if !version.hevc {
+                return Ok(ask(if h264 { VideoTarget::H264 } else { VideoTarget::Ts })?);
+            }
+            if !h264 {
+                let mut s = ask(VideoTarget::Fmp4)?;
+                if let Some(url) = hevc_stream(&i.http, &s).await {
+                    s.url = url;
+                    return Ok(s);
+                }
+                if let Some(p) = s.session.as_deref().and_then(plex::video_stop_path) {
+                    let _ = tokio::time::timeout(Duration::from_secs(4), plex::send(&i.http, &cid, &c, Method::GET, &p)).await;
+                }
+            }
+            Ok(StreamInfo { h264_instead: true, ..ask(VideoTarget::H264)? })
         })
         .await
     }
@@ -712,5 +769,37 @@ mod tests {
         assert_eq!(parse_server("ss-a", "Maison", &json!({"api":2,"features":["hls"]})), None, "API inconnue");
         assert_eq!(parse_server("ss-a", "Maison", &json!({"api":1})), None);
         assert_eq!(parse_server("ss-a", "Maison", &Value::Null), None);
+    }
+
+    /// Petit serveur HLS : `start.m3u8`, sa liste de segments et le segment d'initialisation.
+    fn hls(master: &'static str, list: &'static str, init: &'static str) -> StreamInfo {
+        use std::io::{Read, Write};
+        let s = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/start.m3u8", s.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for c in s.incoming() {
+                let mut c = c.unwrap();
+                let mut b = [0u8; 4096];
+                let n = c.read(&mut b).unwrap_or(0);
+                let path = String::from_utf8_lossy(&b[..n]).split(' ').nth(1).unwrap_or("").to_string();
+                let body = if path.ends_with("start.m3u8") { master } else if path.ends_with("m3u8") { list } else { init };
+                let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        StreamInfo { url, headers: Default::default(), transcoded: true, session: None, h264_instead: false }
+    }
+
+    #[test]
+    fn format_du_hevc() {
+        const TS: &str = "#EXTM3U\n#EXTINF:1,\n0.ts\n";
+        const MP4: &str = "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:1,\n0.m4s\n";
+        const HEVC: &str = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS=\"hvc1.2.4.L120\"\ns/index.m3u8\n";
+        const AVC: &str = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS=\"avc1.640028\"\ns/index.m3u8\n";
+        let ok = |s: StreamInfo| crate::runtime().block_on(async { hevc_stream(&reqwest::Client::new(), &s).await });
+        assert!(ok(hls(HEVC, MP4, "ftyp stsd hvc1")).unwrap().ends_with("/s/index.m3u8"), "liste déjà ouverte");
+        assert!(ok(hls(HEVC, MP4, "ftyp stsd hev1")).is_none(), "étiquette refusée par AVPlayer");
+        assert!(ok(hls(HEVC, TS, "")).is_none(), "HEVC en MPEG-TS");
+        assert!(ok(hls(AVC, TS, "")).is_some(), "le serveur a choisi le H.264");
+        assert!(ok(hls("non", TS, "")).is_none());
     }
 }

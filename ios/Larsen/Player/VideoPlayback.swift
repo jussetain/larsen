@@ -114,6 +114,8 @@ final class VideoSession: NSObject, VideoRemote, AVPlayerViewControllerDelegate 
     private var local = false
     /// Fichiers gardés mais illisibles : lus depuis le serveur.
     private var badFiles: Set<String> = []
+    /// Vidéos HEVC que l'iPhone n'a pas su lire : redemandées en H.264.
+    private var h264: Set<String> = []
     private let music: Player
     private let onEnd: (VideoSession, String?) -> Void
     private let engine = AVPlayer()
@@ -242,12 +244,13 @@ final class VideoSession: NSObject, VideoRemote, AVPlayerViewControllerDelegate 
                     try await begin(AVURLAsset(url: file), at: ms, turn: turn)
                     return
                 }
-                let info = try await core.videoStream(version: version, audio: audio, subtitle: subtitle, offsetMs: 0, maxKbps: kbps)
+                let info = try await core.videoStream(version: version, audio: audio, subtitle: subtitle, offsetMs: 0, maxKbps: kbps, h264: h264.contains(version.copy.uid))
                 guard !stopped, turn == opening else {
                     if let id = info.session { await core.videoStop(sourceId: version.copy.sourceId, session: id) }
                     return
                 }
                 session = info.session
+                if info.h264Instead { controls.notice("Ce serveur n'envoie pas le HEVC dans un format lisible sur iPhone : image convertie en H.264.") }
                 guard let url = URL(string: info.url) else { throw CoreError.Failure(message: "Adresse de flux invalide.") }
                 let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": info.headers])
                 try await begin(asset, at: ms, turn: turn)
@@ -452,6 +455,7 @@ final class VideoSession: NSObject, VideoRemote, AVPlayerViewControllerDelegate 
                 // Suivant : du début, sauf épisode déjà commencé.
                 request = VideoRequest(entry: next, version: first, audio: t.audio, subtitle: t.subtitle, startMs: next.watched ? 0 : next.resumeMs, versions: versions)
                 (marked, nextCancelled, failed, skipped, poster) = (false, false, [], [], nil)
+                h264 = []
                 loadPoster()
                 open(first, audio: t.audio, subtitle: t.subtitle, at: request.startMs)
             } catch {
@@ -533,6 +537,11 @@ final class VideoSession: NSObject, VideoRemote, AVPlayerViewControllerDelegate 
                 if let all = try? await core.videoVersions(copies: request.entry.copies), !all.isEmpty { request.versions = all }
                 if !stopped, turn == opening { open(v, audio: a, subtitle: s, at: at) }
             }
+            return
+        }
+        if version.hevc, h264.insert(copy.uid).inserted {
+            closeStream()
+            open(version, audio: audio, subtitle: subtitleTrack, at: at)
             return
         }
         failed.insert(copy.uid)

@@ -89,6 +89,7 @@ final class Offline {
         transfer.onDone = { [weak self] key, file, bytes in await self?.finish(key, file, bytes) }
         Task {
             await transfer.reconnect()
+            transfer.forget(except: Set(entries.map(\.key)))
             // Réveillée par la fin d'un transfert, l'app en reçoit d'abord le résultat.
             try? await Task.sleep(for: .seconds(1))
             start()
@@ -157,6 +158,7 @@ final class Offline {
         reload()
         let keys = Set(entries.map(\.key))
         transfer.cancel { !keys.contains($0) }
+        transfer.forget(except: keys)
         progress = progress.filter { keys.contains($0.key) }
         start()
     }
@@ -190,7 +192,8 @@ final class Offline {
         hold = waiting.isEmpty ? nil : blocked
         core.offlineStop()
         // Les transferts confiés à iOS attendent d'eux-mêmes le bon réseau ; la pause les arrête.
-        if paused { transfer.cancel { _ in true } }
+        // Ce qui est déjà reçu est gardé : la suite reprendra là, si le serveur le permet.
+        if paused { transfer.pause() }
     }
 
     func start() {
@@ -382,6 +385,7 @@ final class BackgroundTransfer: NSObject, URLSessionDownloadDelegate, @unchecked
     @MainActor private var waiters: [String: CheckedContinuation<Void, Error>] = [:]
     /// Tâches qu'iOS relancera plus tard : le serveur convertit encore.
     @MainActor private var delayed: Set<String> = []
+    @MainActor private let saved = ResumeStore()
     /// Résultat du déplacement, posé par le délégué avant la fin de la tâche.
     private let lock = NSLock()
     private var moved: [Int: Result<(String, UInt64), Error>] = [:]
@@ -416,8 +420,20 @@ final class BackgroundTransfer: NSObject, URLSessionDownloadDelegate, @unchecked
 
     @MainActor func fetch(_ key: String, _ s: StreamInfo, cellular: Bool) async throws {
         guard let r = Self.request(s, cellular: cellular) else { throw URLError(.badURL) }
-        launch(key, r)
-        try await wait(key)
+        guard let kept = saved.take(key, url: s.url, cellular: cellular) else {
+            launch(key, r)
+            return try await wait(key)
+        }
+        do {
+            begin(key, session.downloadTask(withResumeData: kept))
+            try await wait(key)
+        } catch let e where !Self.stopped(e) && tasks[key] == nil {
+            // Fichier changé, début perdu ou serveur sans reprise : du début, une fois. Simple coupure
+            // (nouvelle reprise gardée) : le prochain essai continuera.
+            guard NetworkKind.shared.online, !saved.has(key) else { throw e }
+            launch(key, r)
+            try await wait(key)
+        }
     }
 
     /// Remplace la tâche en attente ; `wait` suit la nouvelle.
@@ -428,13 +444,34 @@ final class BackgroundTransfer: NSObject, URLSessionDownloadDelegate, @unchecked
     }
 
     @MainActor private func launch(_ key: String, _ r: URLRequest, after delay: TimeInterval? = nil) {
-        let t = session.downloadTask(with: r)
+        begin(key, session.downloadTask(with: r), after: delay)
+    }
+
+    @MainActor private func begin(_ key: String, _ t: URLSessionDownloadTask, after delay: TimeInterval? = nil) {
         t.taskDescription = key
         t.earliestBeginDate = delay.map { Date(timeIntervalSinceNow: $0) }
         tasks[key] = t
         if delay == nil { delayed.remove(key) } else { delayed.insert(key) }
         t.resume()
     }
+
+    private static func stopped(_ e: Error) -> Bool { (e as? URLError)?.code == .cancelled }
+
+    /// Arrête tout en gardant de quoi reprendre chaque fichier où il en était (iOS n'en donne le
+    /// moyen que si le serveur accepte les plages et date son fichier).
+    @MainActor func pause() {
+        for (k, t) in tasks {
+            guard let r = t.originalRequest, let url = r.url?.absoluteString else { t.cancel(); continue }
+            let cellular = t.currentRequest?.allowsCellularAccess ?? r.allowsCellularAccess
+            t.cancel { data in
+                guard let data else { return }
+                Task { @MainActor in self.saved.keep(k, data, url: url, cellular: cellular) }
+            }
+        }
+    }
+
+    /// Oublie les reprises des éléments qui ne sont plus demandés.
+    @MainActor func forget(except keys: Set<String>) { saved.forget(except: keys) }
 
     private static func request(_ s: StreamInfo, cellular: Bool) -> URLRequest? {
         guard let url = URL(string: s.url) else { return nil }
@@ -509,6 +546,10 @@ final class BackgroundTransfer: NSObject, URLSessionDownloadDelegate, @unchecked
                 return
             }
             var failure = error
+            // Coupure : iOS peut avoir gardé le début du fichier.
+            if let u = error as? URLError, u.code != .cancelled, let data = u.downloadTaskResumeData, let q = t.originalRequest, let url = q.url?.absoluteString {
+                saved.keep(k, data, url: url, cellular: t.currentRequest?.allowsCellularAccess ?? q.allowsCellularAccess)
+            }
             switch r {
             case .success(let f)? where error == nil: await onDone?(k, f.0, f.1)
             case .failure(let e)?: failure = failure ?? e
@@ -528,5 +569,56 @@ final class BackgroundTransfer: NSObject, URLSessionDownloadDelegate, @unchecked
             Self.wakeHandler?()
             Self.wakeHandler = nil
         }
+    }
+}
+
+/// De quoi reprendre un téléchargement arrêté, app fermée comprise. Ces données d'iOS contiennent
+/// la requête, donc le jeton du serveur : elles vont au Trousseau, jamais dans un fichier.
+@MainActor
+final class ResumeStore {
+    private struct Kept: Codable {
+        let url: String
+        let cellular: Bool
+        let data: Data
+    }
+
+    private let store: SecretStore
+    private let list: UserDefaults
+    private static let index = "larsen.offline.resume"
+
+    init(store: SecretStore = KeychainStore(), list: UserDefaults = .standard) {
+        (self.store, self.list) = (store, list)
+    }
+
+    private var keys: [String] {
+        get { list.stringArray(forKey: Self.index) ?? [] }
+        set { list.set(newValue, forKey: Self.index) }
+    }
+
+    func keep(_ key: String, _ data: Data, url: String, cellular: Bool) {
+        guard let v = try? JSONEncoder().encode(Kept(url: url, cellular: cellular, data: data)),
+              store.set(key: "resume.\(key)", value: v.base64EncodedString()) else { return }
+        if !keys.contains(key) { keys.append(key) }
+    }
+
+    func has(_ key: String) -> Bool { keys.contains(key) }
+
+    /// Rend et oublie la reprise d'un élément. Rien si l'adresse n'est plus la même ou si le droit
+    /// aux données mobiles a changé : la tâche reprise garderait l'ancienne requête.
+    func take(_ key: String, url: String, cellular: Bool) -> Data? {
+        guard keys.contains(key) else { return nil }
+        let raw = store.get(key: "resume.\(key)").flatMap { Data(base64Encoded: $0) }
+        drop(key)
+        guard let k = raw.flatMap({ try? JSONDecoder().decode(Kept.self, from: $0) }), k.url == url, k.cellular == cellular else { return nil }
+        return k.data
+    }
+
+    func forget(except wanted: Set<String>) {
+        for k in keys where !wanted.contains(k) { drop(k) }
+    }
+
+    private func drop(_ key: String) {
+        store.delete(key: "resume.\(key)")
+        keys.removeAll { $0 == key }
     }
 }

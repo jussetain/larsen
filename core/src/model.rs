@@ -299,6 +299,8 @@ pub struct StreamInfo {
     /// Conversion Plex : identifiant de session, à fermer (`stream_stop`) quand le lecteur
     /// abandonne ce flux.
     pub session: Option<String>,
+    /// Vidéo HEVC que le serveur n'envoie pas dans un format lisible ici : demandée en H.264.
+    pub h264_instead: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -683,6 +685,9 @@ pub struct VideoVersion {
     /// Taille du fichier, en octets, et débit, en kbit/s (0 : inconnus).
     pub size: u64,
     pub bitrate: u32,
+    /// Image en HEVC : son flux est vérifié avant la lecture (voir `hevc_stream`).
+    #[serde(default)]
+    pub hevc: bool,
 }
 
 /* ───────── Hors ligne (offline.rs) ───────── */
@@ -730,6 +735,9 @@ pub struct OfflineEntry {
     /// Le serveur a échoué ou refusé : conversion suivie par l'app.
     #[serde(default)]
     pub by_app: bool,
+    /// Gardée en H.264, faute de HEVC lisible (voir `StreamInfo::h264_instead`).
+    #[serde(default)]
+    pub h264_instead: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]

@@ -414,6 +414,7 @@ impl Inner {
             part_key: String::new(),
             size: 0,
             bitrate: 0,
+            hevc: false,
         }])
     }
 
@@ -433,7 +434,7 @@ impl Inner {
             self.gregoarr_sessions.lock().unwrap().insert(copy.uid.clone(), s.clone());
         }
         let hls = v["method"].as_str() == Some("hls");
-        Ok(StreamInfo { url, headers: Default::default(), transcoded: hls, session: session.filter(|_| hls) })
+        Ok(StreamInfo { url, headers: Default::default(), transcoded: hls, session: session.filter(|_| hls), h264_instead: false })
     }
 
     /// Adresse d'une image gregoarr (affiche, photo) : URL signée, à charger sans la clé.
