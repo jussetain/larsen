@@ -1,10 +1,25 @@
-// « Découvertes du jour » : playlist quotidienne d'un service compatible gregoarr (optionnel).
+// Découvertes du jour et de la semaine : playlists d'un service compatible gregoarr (optionnel).
 // Ses titres viennent de plusieurs serveurs (les siens, ceux des amis) : le cœur les a déjà
 // cherchés dans les sources ; un titre introuvable est affiché grisé et sauté à la lecture.
 
 import SwiftUI
 
-/// Ce que l'app sait de la playlist du jour. `off` : service non branché ou option coupée, seul cas
+/// Playlists recommandées par le service.
+enum RecoKind: String, CaseIterable {
+    case daily, weekly
+
+    var title: String { self == .daily ? "Découvertes du jour" : "Découvertes de la semaine" }
+    var rhythm: String { self == .daily ? "Nouveau chaque matin" : "Nouveau chaque lundi" }
+    var empty: String { self == .daily ? "Pas encore de playlist aujourd'hui. Elle arrive chaque matin." : "Pas encore de playlist. Elle arrive chaque lundi." }
+
+    /// À montrer en tête de la page Playlists ? Le service écrit aussi celle de la semaine dans
+    /// Plex : si elle est déjà dans la liste, une seule ligne suffit.
+    func listed(_ state: DailyState, among titles: [String]) -> Bool {
+        state != .off && !titles.contains(state.playlist?.title ?? title)
+    }
+}
+
+/// Ce que l'app sait d'une de ces playlists. `off` : service non branché ou option coupée, seul cas
 /// où l'on n'affiche rien.
 enum DailyState: Equatable {
     case off, loading, empty
@@ -26,11 +41,11 @@ enum DailyState: Equatable {
     }
 
     /// Explication affichée à la place de la playlist.
-    var note: String? {
+    func note(_ kind: RecoKind) -> String? {
         switch self {
         case .off, .ready: nil
         case .loading: "Chargement…"
-        case .empty: "Pas encore de playlist aujourd'hui. Elle arrive chaque matin."
+        case .empty: kind.empty
         case let .failed(m): m
         }
     }
@@ -89,12 +104,13 @@ struct DailyCover: View {
 /// Carte mise en avant sur l'Accueil.
 struct DailyCard: View {
     @Environment(Player.self) private var player
+    let kind: RecoKind
     let daily: DailyPlaylist
 
     var body: some View {
         let covers = Array(daily.tracks.filter { $0.track?.artwork != nil || $0.cover != nil }.prefix(4))
         VStack(alignment: .leading, spacing: 12) {
-            NavigationLink(value: LibraryRoute.daily) {
+            NavigationLink(value: LibraryRoute.reco(kind)) {
                 HStack(spacing: 16) {
                     Grid(horizontalSpacing: 4, verticalSpacing: 4) {
                         ForEach(0..<2, id: \.self) { r in
@@ -113,7 +129,7 @@ struct DailyCard: View {
                     .frame(width: 116, height: 116)
                     .clipShape(RoundedRectangle(cornerRadius: AuraRadius.art, style: .continuous))
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Nouveau chaque matin")
+                        Text(kind.rhythm)
                             .auraKicker(player.palette.accent)
                         Text(daily.title)
                             .auraTitle()
@@ -153,22 +169,31 @@ struct DailyCard: View {
     }
 }
 
-/// Découvertes du jour à l'Accueil : la carte, ou la raison de son absence.
+/// Découvertes à l'Accueil : la carte, ou la raison de son absence.
 struct DailyHomeSection: View {
     @Environment(AppModel.self) private var model
+    @AppStorage(HomeRow.key) private var hidden = ""
+    let kind: RecoKind
+
+    /// Même explication déjà donnée par la carte du jour (service en panne) : une fois suffit.
+    private var note: String? {
+        let n = model.reco(kind).note(kind)
+        let said = kind == .weekly && HomeRow.shown(RecoKind.daily.rawValue, hidden) && n == model.reco(.daily).note(.daily)
+        return said ? nil : n
+    }
 
     var body: some View {
-        if let daily = model.daily {
-            DailyCard(daily: daily)
-        } else if let note = model.dailyState.note {
+        if let daily = model.reco(kind).playlist {
+            DailyCard(kind: kind, daily: daily)
+        } else if let note {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Découvertes du jour")
+                Text(kind.title)
                     .auraTitle()
                     .accessibilityAddTraits(.isHeader)
                 Text(note)
                     .font(.aura(.subheadline, .semibold))
                     .foregroundStyle(Color.auraMuted)
-                if model.dailyState != .loading {
+                if model.reco(kind) != .loading {
                     Button("Réessayer") { Task { await model.loadDaily(force: true) } }
                         .buttonStyle(AuraSecondaryButtonStyle())
                 }
@@ -181,14 +206,16 @@ struct DailyHomeSection: View {
     }
 }
 
-/// Découvertes du jour en tête de la page Playlists.
+/// Découvertes en tête de la page Playlists.
 struct DailyPlaylistRow: View {
     @Environment(AppModel.self) private var model
+    let kind: RecoKind
+    private var daily: DailyPlaylist? { model.reco(kind).playlist }
 
     var body: some View {
         HStack(spacing: 12) {
             Group {
-                if let first = model.daily?.tracks.first(where: { $0.track?.artwork != nil || $0.cover != nil }) {
+                if let first = daily?.tracks.first(where: { $0.track?.artwork != nil || $0.cover != nil }) {
                     DailyCover(item: first)
                 } else {
                     Image(systemName: "sparkles")
@@ -199,8 +226,8 @@ struct DailyPlaylistRow: View {
             }
             .frame(width: 52, height: 52)
             VStack(alignment: .leading, spacing: 4) {
-                Text(model.daily?.title ?? "Découvertes du jour").font(.aura(.body, .bold)).lineLimit(1)
-                Text(model.dailyState.note ?? "\(model.daily?.playable.count ?? 0) titres · nouveau chaque matin")
+                Text(daily?.title ?? kind.title).font(.aura(.body, .bold)).lineLimit(1)
+                Text(model.reco(kind).note(kind) ?? "\(daily?.playable.count ?? 0) titres · \(kind.rhythm.lowercased())")
                     .font(.aura(.subheadline, .semibold))
                     .foregroundStyle(Color.auraMuted)
                     .lineLimit(2)
@@ -213,13 +240,14 @@ struct DailyPlaylistRow: View {
 struct DailyView: View {
     @Environment(AppModel.self) private var model
     @Environment(Player.self) private var player
+    let kind: RecoKind
 
     var body: some View {
         List {
-            if let daily = model.daily {
+            if let daily = model.reco(kind).playlist {
                 Section {
                     VStack(spacing: 8) {
-                        Text("Nouveau chaque matin · \(daily.playable.count) titres")
+                        Text("\(kind.rhythm) · \(daily.playable.count) titres")
                             .auraKicker(player.palette.accent)
                         Text(daily.title)
                             .auraTitle(.title)
@@ -246,7 +274,7 @@ struct DailyView: View {
                         }
                         .disabled(daily.playable.isEmpty)
                         .padding(.top, 8)
-                        Text("Gardez un titre pour l'ajouter à votre bibliothèque ; les autres disparaissent au bout de 7 jours.")
+                        Text("Gardez un titre pour l'ajouter à votre bibliothèque\(kind == .daily ? " ; les autres disparaissent au bout de 7 jours" : "").")
                             .font(.aura(.footnote, .semibold))
                             .foregroundStyle(Color.auraFaint)
                             .multilineTextAlignment(.center)
@@ -259,7 +287,7 @@ struct DailyView: View {
                 .listRowSeparator(.hidden)
                 Section {
                     ForEach(daily.tracks, id: \.position) { item in
-                        DailyRow(item: item) {
+                        DailyRow(kind: kind, item: item) {
                             guard let t = item.track, let i = daily.playable.firstIndex(where: { $0.uid == t.uid }) else { return }
                             player.play(daily.playable, startAt: i)
                         }
@@ -267,7 +295,7 @@ struct DailyView: View {
                         .listRowSeparator(.hidden)
                         .swipeActions(edge: .leading) {
                             Button {
-                                Task { await model.setDailyKept(position: item.position, kept: !item.kept) }
+                                Task { await model.setKept(kind, position: item.position, kept: !item.kept) }
                             } label: {
                                 Label(item.kept ? "Ne plus garder" : "Garder", systemImage: item.kept ? "minus.circle" : "plus.circle")
                             }
@@ -280,17 +308,17 @@ struct DailyView: View {
         .listStyle(.plain)
         .auraScreen()
         .overlay {
-            switch model.dailyState {
+            switch model.reco(kind) {
             case .ready: EmptyView()
             case .loading: AuraSkeleton(shape: .rows).page()
             case let .failed(m): AuraErrorView("Découvertes indisponibles", m) { await model.loadDaily(force: true) }
-            case .off: AuraEmptyView("Découvertes coupées", systemImage: "sparkles", message: "Branchez le service musical et ouvrez l'option « Découvertes du jour » dans les Réglages.")
+            case .off: AuraEmptyView("Découvertes coupées", systemImage: "sparkles", message: "Branchez le service musical et ouvrez l'option « Découvertes » dans les Réglages.")
             case .empty:
                 AuraEmptyView("Pas encore de découvertes", systemImage: "sparkles",
-                                       message: "La playlist du jour arrive chaque matin.") { await model.loadDaily(force: true) }
+                                       message: kind.empty) { await model.loadDaily(force: true) }
             }
         }
-        .navigationTitle("Découvertes du jour")
+        .navigationTitle(kind.title)
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await model.loadDaily(force: true) }
     }
@@ -299,6 +327,7 @@ struct DailyView: View {
 struct DailyRow: View {
     @Environment(AppModel.self) private var model
     @Environment(Player.self) private var player
+    let kind: RecoKind
     let item: DailyTrack
     let play: () -> Void
 
@@ -338,7 +367,7 @@ struct DailyRow: View {
             .accessibilityElement(children: .combine)
             .accessibilityValue(isCurrent ? "En lecture" : "")
             Button {
-                Task { await model.setDailyKept(position: item.position, kept: !item.kept) }
+                Task { await model.setKept(kind, position: item.position, kept: !item.kept) }
             } label: {
                 Image(systemName: item.kept ? "checkmark.circle.fill" : "plus.circle")
                     .font(.title3)

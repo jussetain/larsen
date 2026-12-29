@@ -74,7 +74,7 @@ struct HomeRow: Identifiable {
 
     static let video = [HomeRow(id: "video-resume", title: "Reprendre"), HomeRow(id: "video-ongoing", title: "Séries en cours"), HomeRow(id: "video-recent", title: "Ajouts récents")]
     static let music = [
-        HomeRow(id: "daily", title: "Découvertes du jour"), HomeRow(id: "recent-added", title: "Ajouts récents"), HomeRow(id: "recent-played", title: "Écoutés récemment"),
+        HomeRow(id: "daily", title: "Découvertes du jour"), HomeRow(id: "weekly", title: "Découvertes de la semaine"), HomeRow(id: "recent-added", title: "Ajouts récents"), HomeRow(id: "recent-played", title: "Écoutés récemment"),
         HomeRow(id: "most-played", title: "Les plus écoutés"), HomeRow(id: "liked", title: "Albums aimés"), HomeRow(id: "top-rated", title: "Les mieux notés"),
         HomeRow(id: "random", title: "À découvrir"), HomeRow(id: "playlists", title: "Playlists"),
     ]

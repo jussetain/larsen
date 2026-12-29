@@ -329,7 +329,7 @@ struct ListensSection: View {
                 .autocorrectionDisabled()
             SecureField(status?.hasKey == true ? "Clé d'API (enregistrée)" : "Clé d'API", text: $key)
             Toggle("Recherche et téléchargements", isOn: $acquire)
-            Toggle("Découvertes du jour", isOn: $daily)
+            Toggle("Découvertes du jour et de la semaine", isOn: $daily)
             Toggle("Envoyer mes écoutes", isOn: $enabled)
             HStack {
                 Button("Tester") { test() }
@@ -358,7 +358,7 @@ struct ListensSection: View {
         } header: {
             Text("Service musical").auraNote()
         } footer: {
-            Text("Ce réglage relie Larsen à un logiciel qui trouve et télécharge de la musique (Gregoarr). Recherche et téléchargements : la recherche propose aussi ce qui manque à votre bibliothèque, à télécharger puis écouter. Découvertes du jour : une playlist quotidienne sur l'Accueil. Envoyer mes écoutes : chaque écoute (artiste, titre, album, durée écoutée) est transmise au service. La clé d'API est gardée dans le trousseau de l'iPhone.").auraNote()
+            Text("Ce réglage relie Larsen à un logiciel qui trouve et télécharge de la musique (Gregoarr). Recherche et téléchargements : la recherche propose aussi ce qui manque à votre bibliothèque, à télécharger puis écouter. Découvertes : une playlist par jour et une par semaine, sur l'Accueil et parmi les playlists. Envoyer mes écoutes : chaque écoute (artiste, titre, album, durée écoutée) est transmise au service. La clé d'API est gardée dans le trousseau de l'iPhone.").auraNote()
         }
         .onAppear { refresh(fill: true) }
     }

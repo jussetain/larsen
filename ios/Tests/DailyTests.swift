@@ -9,17 +9,32 @@ final class DailyTests: XCTestCase {
     }
 
     func testEnTeteDeLAccueil() {
-        XCTAssertEqual(HomeBlock.allCases.first, .daily)
+        XCTAssertEqual(HomeBlock.allCases.first, .recommended)
         XCTAssertTrue(HomeBlock.allCases.contains(.playlists))
     }
 
     func testVideOuEnEchecResteVisible() {
         for s in [DailyState.loaded(nil), .loaded(playlist(titres: 0)), .loading, DailyState.loading.failing("Clé refusée")] {
             XCTAssertNil(s.playlist)
-            XCTAssertFalse(s.note?.isEmpty ?? true, "\(s) disparaîtrait de l'Accueil")
+            for k in RecoKind.allCases {
+                XCTAssertFalse(s.note(k)?.isEmpty ?? true, "\(k) : \(s) disparaîtrait de l'Accueil")
+                XCTAssertTrue(k.listed(s, among: ["Ma playlist"]))
+            }
         }
-        XCTAssertEqual(DailyState.loading.failing("Clé refusée").note, "Clé refusée")
-        XCTAssertNil(DailyState.off.note)
+        XCTAssertEqual(DailyState.loading.failing("Clé refusée").note(.daily), "Clé refusée")
+        XCTAssertNil(DailyState.off.note(.daily))
+    }
+
+    /// Celle de la semaine est aussi dans Plex : une seule ligne, sauf si Plex ne la montre pas.
+    func testSemaineDejaDansPlex() {
+        XCTAssertFalse(RecoKind.weekly.listed(.empty, among: ["Découvertes de la semaine"]))
+        XCTAssertTrue(RecoKind.weekly.listed(.empty, among: ["Découvertes du jour"]))
+        XCTAssertFalse(RecoKind.weekly.listed(.off, among: []))
+    }
+
+    /// Chaque recommandée a son interrupteur dans « Rangées de l'accueil ».
+    func testInterrupteurs() {
+        for k in RecoKind.allCases { XCTAssertTrue(HomeRow.music.contains { $0.id == k.rawValue }) }
     }
 
     /// Titres introuvables dans les sources : la playlist reste affichée, titres grisés.

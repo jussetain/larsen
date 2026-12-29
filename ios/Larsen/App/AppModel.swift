@@ -185,41 +185,46 @@ final class AppModel {
         }
     }
 
-    // MARK: Découvertes du jour (service compatible gregoarr, optionnel)
+    // MARK: Découvertes du jour et de la semaine (service compatible gregoarr, optionnel)
 
     /// État affiché à l'Accueil et parmi les playlists : jamais de disparition sans explication.
-    private(set) var dailyState = DailyState.off
-    /// Playlist du jour, titres déjà cherchés dans les sources ; nil sans service ou sans playlist.
-    var daily: DailyPlaylist? { dailyState.playlist }
+    private(set) var recos: [RecoKind: DailyState] = [:]
+    func reco(_ kind: RecoKind) -> DailyState { recos[kind] ?? .off }
     @ObservationIgnored private var dailyLoadedAt: Date?
 
-    /// Recharge la playlist (au lancement, au retour dans l'app, après un réglage). Sans `force`,
+    /// Recharge les deux playlists (au lancement, au retour dans l'app, après un réglage). Sans `force`,
     /// pas plus d'une fois toutes les 5 minutes : chaque chargement interroge tous les serveurs.
     func loadDaily(force: Bool = false) async {
         guard hasSources, core.dailyEnabled() else {
-            dailyState = .off
+            recos = [:]
             return
         }
         if !force, let t = dailyLoadedAt, Date().timeIntervalSince(t) < 300 { return }
         dailyLoadedAt = Date()
-        if daily == nil { dailyState = .loading }
+        for k in RecoKind.allCases where reco(k).playlist == nil { recos[k] = .loading }
+        async let d: Void = load(.daily) { try await $0.dailyPlaylist() }
+        async let w: Void = load(.weekly) { try await $0.weeklyPlaylist() }
+        _ = await (d, w)
+    }
+
+    private func load(_ kind: RecoKind, _ fetch: (LarsenCore) async throws -> DailyPlaylist?) async {
         do {
-            dailyState = .loaded(try await core.dailyPlaylist())
+            recos[kind] = .loaded(try await fetch(core))
         } catch {
-            dailyState = dailyState.failing(describe(error))
+            recos[kind] = reco(kind).failing(describe(error))
             dailyLoadedAt = nil // réessai au prochain retour dans l'app ; playlist connue gardée
         }
     }
 
     /// « Garder » un titre : le service l'ajoute à la bibliothèque (affichage immédiat, annulé en cas d'échec).
-    func setDailyKept(position: UInt32, kept: Bool) async {
-        guard let id = daily?.id else { return }
-        dailyState.setKept(id: id, position: position, kept)
+    func setKept(_ kind: RecoKind, position: UInt32, kept: Bool) async {
+        guard let id = reco(kind).playlist?.id else { return }
+        recos[kind]?.setKept(id: id, position: position, kept)
         do {
             try await core.dailyKeep(playlistId: id, position: position, kept: kept)
             toast(kept ? "Gardé : ajouté à la bibliothèque" : "Ne sera pas gardé")
         } catch {
-            dailyState.setKept(id: id, position: position, !kept)
+            recos[kind]?.setKept(id: id, position: position, !kept)
             toast(describe(error))
         }
     }
@@ -278,7 +283,7 @@ final class AppModel {
         selectedLibraryID = nil
         UserDefaults.standard.removeObject(forKey: "larsen.library")
         ratings = [:]
-        dailyState = .off
+        recos = [:]
         reload()
         toast("Déconnecté")
     }

@@ -1,12 +1,12 @@
-// Accueil : Découvertes du jour, films et séries à reprendre ou ajoutés récemment, puis rangées d'albums (ajoutés / écoutés récemment, plus écoutés, mieux notés, à
+// Accueil : Découvertes du jour et de la semaine, films et séries à reprendre ou ajoutés récemment, puis rangées d'albums (ajoutés / écoutés récemment, plus écoutés, mieux notés, à
 // découvrir) et playlists de la bibliothèque choisie.
 
 import SwiftUI
 
-/// Blocs de l'Accueil, dans l'ordre d'affichage. Les Découvertes du jour ouvrent la page : placées
+/// Blocs de l'Accueil, dans l'ordre d'affichage. Les Découvertes ouvrent la page : placées
 /// sous les films et séries, elles ne se voyaient plus sans faire défiler.
 enum HomeBlock: CaseIterable {
-    case daily, video, library, albums, playlists
+    case recommended, video, library, albums, playlists
 }
 
 struct HomeView: View {
@@ -93,7 +93,8 @@ struct HomeView: View {
 
     @ViewBuilder private func block(_ b: HomeBlock) -> some View {
         switch b {
-        case .daily: if HomeRow.shown("daily", hidden) { DailyHomeSection() }
+        case .recommended:
+            ForEach(RecoKind.allCases.filter { HomeRow.shown($0.rawValue, hidden) }, id: \.self) { DailyHomeSection(kind: $0) }
         case .video: VideoHomeShelves()
         case .library: libraryHeader
         case .albums: albumShelves

@@ -285,8 +285,8 @@ struct PlaylistsListView: View {
 
     var body: some View {
         List {
-            if model.dailyState != .off {
-                NavigationLink(value: LibraryRoute.daily) { DailyPlaylistRow() }
+            ForEach(RecoKind.allCases.filter { $0.listed(model.reco($0), among: playlists.map(\.title)) }, id: \.self) { k in
+                NavigationLink(value: LibraryRoute.reco(k)) { DailyPlaylistRow(kind: k) }
                     .auraRow()
             }
             ForEach(playlists, id: \.uid) { p in

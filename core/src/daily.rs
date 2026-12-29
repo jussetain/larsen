@@ -1,5 +1,6 @@
-//! « Découvertes du jour » : playlist quotidienne d'un service compatible avec l'API de gregoarr.
+//! Playlists recommandées (du jour, de la semaine) d'un service compatible avec l'API de gregoarr.
 //! - `GET {url}/api/music/daily` : 204 tant qu'il n'y en a pas, 200 avec la playlist sinon ;
+//! - `GET {url}/api/music/playlists?kind=discovery` : celles de la semaine, la plus récente d'abord ;
 //! - `PUT {url}/api/music/playlists/{id}/tracks/{position}` `{"kept": bool}` : garder un titre.
 //!
 //! Même adresse et même clé d'API que l'historique d'écoute (listens.rs) : sans elles, la
@@ -27,10 +28,10 @@ pub fn hint(server: &str, rating_key: &str) -> Hint {
     (ok(server) && ok(rating_key)).then(|| (server.to_string(), rating_key.to_string()))
 }
 
-pub async fn fetch(http: &Client, url: &str, key: &str) -> Result<Option<Value>, String> {
+async fn get(http: &Client, url: &str, key: &str, path: &str) -> Result<Option<Value>, String> {
     let base = crate::listens::norm_url(url);
     let r = http
-        .get(format!("{base}/api/music/daily"))
+        .get(format!("{base}{path}"))
         .header("X-Api-Key", key)
         .timeout(Duration::from_secs(20))
         .send()
@@ -38,9 +39,9 @@ pub async fn fetch(http: &Client, url: &str, key: &str) -> Result<Option<Value>,
         .map_err(|e| format!("Service injoignable : {}", e.without_url()))?;
     match r.status().as_u16() {
         204 => Ok(None),
-        404 => Err("Ce service ne propose pas les Découvertes du jour.".into()),
-        200..=299 => r.json::<Value>().await.map(Some).map_err(|e| format!("Réponse illisible : {e}")),
-        401 | 403 => Err("Clé d'API refusée.".into()),
+        404 => Err("Ce service ne propose pas cette playlist.".into()),
+        200..=299 => r.json::<Value>().await.map(Some).map_err(|e| format!("Réponse illisible : {}", e.without_url())),
+        401 | 403 => Err("Clé d'API du service musical refusée : saisissez-la de nouveau dans les Réglages.".into()),
         s => Err(format!("Le service a répondu {s}.")),
     }
 }
@@ -73,7 +74,12 @@ pub fn parse(v: &Value) -> Option<(DailyPlaylist, Vec<Hint>)> {
         if title.trim().is_empty() {
             continue;
         }
-        let src = &t["source"];
+        // Fichier disparu du service : plus rien à lire.
+        if util::s(t, "state") == "gone" {
+            continue;
+        }
+        // Emplacement : dans `source` (du jour), ou à plat (de la semaine).
+        let src = if t["server"].is_string() { t } else { &t["source"] };
         hints.push(hint_of(src));
         tracks.push(DailyTrack {
             position: util::u32_of(t, "position"),
@@ -92,6 +98,11 @@ pub fn parse(v: &Value) -> Option<(DailyPlaylist, Vec<Hint>)> {
     let seeds = v["seeds"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
     let title = util::opt(&v, "title").unwrap_or_else(|| "Découvertes du jour".into());
     Some((DailyPlaylist { id, title, available_at: util::s(v, "availableAt"), seeds, tracks }, hints))
+}
+
+/// Playlist de la semaine à montrer : la plus récente qui n'est pas en cours de préparation.
+pub fn latest(v: &Value) -> Option<&Value> {
+    v.as_array()?.iter().find(|p| util::s(p, "state") != "downloading" && p["tracks"].as_array().is_some_and(|t| !t.is_empty()))
 }
 
 /* ───────── Côté cœur ───────── */
@@ -119,26 +130,22 @@ impl LarsenCore {
     pub async fn daily_playlist(&self) -> Res<Option<DailyPlaylist>> {
         let i = self.inner.clone();
         on_rt(async move {
-            let c = i.cfg().listens;
-            if !c.daily || c.url.is_empty() {
-                return Ok(None);
+            match i.recommended("/api/music/daily").await? {
+                Some(v) => i.resolved(&v).await.map(Some),
+                None => Ok(None),
             }
-            let (url, key) = i.daily_service().ok_or("Clé d'API du service musical absente : saisissez-la de nouveau dans les Réglages.")?;
-            let Some(v) = fetch(&i.http, &url, &key).await? else { return Ok(None) };
-            let (mut p, hints) = parse(&v).ok_or("Playlist du jour illisible.")?;
-            let libs: std::sync::Arc<Vec<String>> = std::sync::Arc::new(i.libraries().into_iter().map(|l| l.id).collect());
-            let jobs = p.tracks.clone().into_iter().zip(hints).map(|(d, h)| {
-                let (i, libs) = (i.clone(), libs.clone());
-                async move { i.resolve(&d.title, &d.artist, h, &libs).await }
-            });
-            let found: Vec<Option<Track>> = stream::iter(jobs)
-                .buffered(PARALLEL)
-                .collect()
-                .await;
-            for (d, t) in p.tracks.iter_mut().zip(found) {
-                d.track = t;
+        })
+        .await
+    }
+
+    /// Playlist de la semaine, mêmes règles.
+    pub async fn weekly_playlist(&self) -> Res<Option<DailyPlaylist>> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            match i.recommended("/api/music/playlists?kind=discovery").await?.as_ref().and_then(latest) {
+                Some(v) => i.resolved(v).await.map(Some),
+                None => Ok(None),
             }
-            Ok(Some(p))
         })
         .await
     }
@@ -155,6 +162,31 @@ impl LarsenCore {
 }
 
 impl Inner {
+    /// Réponse du service ; `None` : rien aujourd'hui, service non branché ou option coupée.
+    async fn recommended(&self, path: &str) -> Res<Option<Value>> {
+        let c = self.cfg().listens;
+        if !c.daily || c.url.is_empty() {
+            return Ok(None);
+        }
+        let (url, key) = self.daily_service().ok_or("Clé d'API du service musical absente : saisissez-la de nouveau dans les Réglages.")?;
+        Ok(get(&self.http, &url, &key, path).await?)
+    }
+
+    /// Titres cherchés dans les sources de Larsen ; un titre introuvable reste, sans copie à lire.
+    async fn resolved(self: &std::sync::Arc<Self>, v: &Value) -> Res<DailyPlaylist> {
+        let (mut p, hints) = parse(v).ok_or("Playlist recommandée illisible.")?;
+        let libs: std::sync::Arc<Vec<String>> = std::sync::Arc::new(self.libraries().into_iter().map(|l| l.id).collect());
+        let jobs = p.tracks.clone().into_iter().zip(hints).map(|(d, h)| {
+            let (i, libs) = (self.clone(), libs.clone());
+            async move { i.resolve(&d.title, &d.artist, h, &libs).await }
+        });
+        let found: Vec<Option<Track>> = stream::iter(jobs).buffered(PARALLEL).collect().await;
+        for (d, t) in p.tracks.iter_mut().zip(found) {
+            d.track = t;
+        }
+        Ok(p)
+    }
+
     pub(crate) fn daily_service(&self) -> Option<(String, String)> {
         // Service branché : une adresse et une clé (les options se règlent à part).
         let c = self.cfg().listens;
@@ -265,8 +297,32 @@ mod tests {
         let p = get(service("200 OK", r#"{"id":5,"tracks":[{"position":1,"title":"Un","artist":"A"}]}"#)).unwrap().unwrap();
         assert_eq!((p.tracks.len(), p.tracks[0].track.is_none()), (1, true), "titre introuvable gardé, sans copie à lire");
 
+        core.inner.update(|c| c.listens.url = service("200 OK", r#"[{"id":8,"state":"ready","tracks":[{"position":0,"title":"Un","artist":"A"}]}]"#));
+        assert_eq!(crate::runtime().block_on(core.weekly_playlist()).unwrap().unwrap().id, 8);
+        core.inner.update(|c| c.listens.url = service("401 Unauthorized", ""));
+        assert!(crate::runtime().block_on(core.weekly_playlist()).is_err());
+
         core.inner.update(|c| c.listens.daily = false);
         assert!(!core.daily_enabled());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Format de `/api/music/playlists` : emplacement à plat, titres disparus écartés.
+    #[test]
+    fn de_la_semaine() {
+        let v = json!([
+            {"id": 9, "state": "downloading", "tracks": [{"position": 0, "title": "Pas prêt"}]},
+            {"id": 8, "title": "Découvertes de la semaine", "state": "ready", "seeds": ["Artiste A"], "tracks": [
+                {"position": 0, "title": "Un", "artist": "A", "state": "done", "server": "abc123def", "serverName": "Serveur", "ratingKey": "12", "kept": true},
+                {"position": 1, "title": "Disparu", "artist": "B", "state": "gone"},
+                {"position": 2, "title": "Sans emplacement", "artist": "C", "state": "done"}]},
+            {"id": 7, "state": "past", "tracks": [{"position": 0, "title": "Ancien"}]}
+        ]);
+        let (p, h) = parse(latest(&v).unwrap()).unwrap();
+        assert_eq!((p.id, p.tracks.len()), (8, 2));
+        assert_eq!(h, vec![Some(("abc123def".into(), "12".into())), None]);
+        assert!(p.tracks[0].kept && p.tracks[0].server_name == "Serveur");
+        assert_eq!(latest(&json!([])), None);
+        assert_eq!(latest(&json!({"error": "x"})), None);
     }
 }
