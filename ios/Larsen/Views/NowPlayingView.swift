@@ -377,13 +377,13 @@ struct AuraSeekBar: View {
     }
 }
 
-/// Barre d'avancement et temps : seule vue du lecteur qui suit la position (4 fois par seconde).
+/// Barre d'avancement et temps : seule vue du lecteur qui suit la position.
 struct PlaybackProgress: View {
     @Environment(Player.self) private var player
     @State private var scrub: Double?
 
     var body: some View {
-        let shown = scrub ?? player.position
+        let shown = scrub ?? player.shown
         let total = max(player.duration, 1)
         VStack(spacing: 2) {
             AuraSeekBar(
@@ -413,6 +413,20 @@ struct PlaybackProgress: View {
             .font(.aura(.footnote, .bold).monospacedDigit())
             .accessibilityHidden(true)
         }
+        .modifier(FollowsPlayback(.bar))
+    }
+}
+
+/// Vue qui suit la lecture de près tant qu'elle est affichée.
+struct FollowsPlayback: ViewModifier {
+    @Environment(Player.self) private var player
+    let detail: Player.Detail
+    init(_ d: Player.Detail) { detail = d }
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { player.follow(detail, true) }
+            .onDisappear { player.follow(detail, false) }
     }
 }
 
@@ -502,12 +516,13 @@ private struct LyricsClock: View {
     var body: some View {
         let line = current
         Color.clear
+            .modifier(FollowsPlayback(.lyrics))
             .onChange(of: line, initial: true) { _, new in if new != active { active = new } }
     }
 
     private var current: Int? {
         guard lyrics.synced else { return nil }
-        let p = player.position + 0.3
+        let p = player.shown + 0.3
         return lyrics.lines.lastIndex { ($0.time ?? .infinity) <= p }
     }
 }

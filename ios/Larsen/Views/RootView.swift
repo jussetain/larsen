@@ -229,14 +229,13 @@ private struct ProgressRing: View {
     var color: Color
 
     var body: some View {
-        let k = player.duration > 0 ? min(1, max(0, player.position / player.duration)) : 0
+        let k = player.duration > 0 ? min(1, max(0, player.shown / player.duration)) : 0
         ZStack {
             Circle().stroke(Color.auraTrack, lineWidth: 2.5)
             Circle()
                 .trim(from: 0, to: k)
                 .stroke(color, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-                .animation(.linear(duration: 0.5), value: k)
         }
         .accessibilityHidden(true)
     }

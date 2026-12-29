@@ -362,53 +362,132 @@ private struct AuraHalos: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var phase
-    @State private var drift = false
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
 
     /// La dérive tourne seulement au premier plan, hors économie d'énergie et « Réduire les animations ».
     private var moving: Bool { !reduceMotion && !Looks.shared.still && !lowPower && phase == .active }
 
     var body: some View {
-        let w = size.width, h = size.height
-        ZStack {
-            halo(palette.c1, opacity: 0.36, diameter: w * 1.45)
-                .offset(x: -w * 0.42 + (drift ? w * 0.22 : 0), y: -h * 0.42 + (drift ? h * 0.08 : 0))
-                .scaleEffect(drift ? 1.15 : 1)
-                .animation(motion(28), value: drift)
-            halo(palette.c2, opacity: 0.30, diameter: w * 1.25)
-                .offset(x: w * 0.45 - (drift ? w * 0.26 : 0), y: -h * 0.02 - (drift ? h * 0.06 : 0))
-                .scaleEffect(drift ? 0.9 : 1)
-                .animation(motion(33), value: drift)
-            halo(palette.c3, opacity: 0.16, diameter: w * 1.0)
-                .offset(x: w * 0.12 + (drift ? w * 0.2 : 0), y: h * 0.48 - (drift ? h * 0.08 : 0))
-                .scaleEffect(drift ? 1.2 : 1)
-                .animation(motion(24), value: drift)
-            RadialGradient(colors: [.clear, Color.auraBG.opacity(0.6)], center: UnitPoint(x: 0.5, y: 0.3),
-                           startRadius: 0, endRadius: max(w, h) * 0.78)
-        }
-        .frame(width: w, height: h)
-        .animation(.easeInOut(duration: 1.4), value: palette)
-        .drawingGroup()
-        .onAppear { drift = moving }
-        .onChange(of: moving) { _, on in drift = on }
-        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
-            lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
-        }
+        HaloLayer(look: HaloLook(size: size, palette: palette, intensity: intensity, light: scheme == .light), moving: moving)
+            .frame(width: size.width, height: size.height)
+            .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
+                lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+            }
+    }
+}
+
+/// Ce que les halos montrent à un instant donné. Ce sont des dégradés très doux : dessinés en petit
+/// puis agrandis, ils sont identiques à l'œil et ne coûtent presque rien.
+struct HaloLook: Equatable {
+    var size: CGSize
+    var palette: AuraPalette
+    var intensity: Double
+    var light: Bool
+    static let shrink: CGFloat = 6
+
+    /// Aller-retour adouci entre 0 et 1, en `seconds` par trajet.
+    static func drift(_ t: TimeInterval, _ seconds: Double) -> CGFloat {
+        CGFloat(0.5 - 0.5 * cos(.pi * t / seconds))
     }
 
-    private func halo(_ color: Color, opacity: Double, diameter: CGFloat) -> some View {
-        Circle()
-            .fill(RadialGradient(colors: [color, color.opacity(0.5), .clear], center: .center, startRadius: 0, endRadius: diameter / 2))
-            .frame(width: diameter, height: diameter)
+    /// `t` nil : au repos.
+    @MainActor func image(at t: TimeInterval?) -> CGImage? {
+        let w = size.width / Self.shrink, h = size.height / Self.shrink
+        guard w >= 1, h >= 1, let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(data: nil, width: Int(w.rounded(.up)), height: Int(h.rounded(.up)), bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        // Repère de l'écran : origine en haut.
+        ctx.translateBy(x: 0, y: CGFloat(ctx.height))
+        ctx.scaleBy(x: 1, y: -1)
+        let trait = UITraitCollection(userInterfaceStyle: light ? .light : .dark)
+        let scheme: ColorScheme = light ? .light : .dark
+        func halo(_ color: Color, _ opacity: Double, _ diameter: CGFloat, _ x: CGFloat, _ y: CGFloat, _ zoom: CGFloat) {
             // Sur fond sombre les halos éclairent (screen) ; sur fond clair, simple voile coloré plus léger.
             // Jamais plus vive que ce que permet la lecture du texte posé dessus.
-            .opacity(color.ambient(opacity * intensity * (scheme == .light ? 0.6 : 1),
-                                   intensity > 1 ? .auraMuted : .auraFaint, 4.8, scheme))
-            .blendMode(scheme == .light ? .normal : .screen)
+            let a = color.ambient(opacity * intensity * (light ? 0.6 : 1), intensity > 1 ? .auraMuted : .auraFaint, 4.8, scheme)
+            let c = UIColor(color).resolvedColor(with: trait).cgColor
+            guard let g = CGGradient(colorsSpace: space, colors: [1, 0.5, 0].map { c.copy(alpha: a * $0)! } as CFArray, locations: [0, 0.5, 1]) else { return }
+            let o = CGPoint(x: w / 2 + x * zoom, y: h / 2 + y * zoom)
+            ctx.drawRadialGradient(g, startCenter: o, startRadius: 0, endCenter: o, endRadius: diameter / 2 * zoom, options: [])
+        }
+        let (a, b, c) = t.map { (Self.drift($0, 28), Self.drift($0, 33), Self.drift($0, 24)) } ?? (0, 0, 0)
+        ctx.setBlendMode(light ? .normal : .screen)
+        halo(palette.c1, 0.36, w * 1.45, -w * 0.42 + a * w * 0.22, -h * 0.42 + a * h * 0.08, 1 + 0.15 * a)
+        halo(palette.c2, 0.30, w * 1.25, w * 0.45 - b * w * 0.26, -h * 0.02 - b * h * 0.06, 1 - 0.1 * b)
+        halo(palette.c3, 0.16, w, w * 0.12 + c * w * 0.2, h * 0.48 - c * h * 0.08, 1 + 0.2 * c)
+        ctx.setBlendMode(.normal)
+        let bg = UIColor(Color.auraBG).resolvedColor(with: trait).cgColor
+        if let g = CGGradient(colorsSpace: space, colors: [bg.copy(alpha: 0)!, bg.copy(alpha: 0.6)!] as CFArray, locations: [0, 1]) {
+            let o = CGPoint(x: w / 2, y: h * 0.3)
+            ctx.drawRadialGradient(g, startCenter: o, startRadius: 0, endCenter: o, endRadius: max(w, h) * 0.78, options: .drawsAfterEndLocation)
+        }
+        return ctx.makeImage()
+    }
+}
+
+/// Fait dériver les halos sans travail continu de l'app : une image toutes les deux secondes, et
+/// c'est le système qui passe de l'une à l'autre, dix fois par seconde (la dérive avance de moins
+/// d'un demi-point entre deux). Auparavant, tout l'écran était recomposé 60 fois par seconde.
+private struct HaloLayer: UIViewRepresentable {
+    let look: HaloLook
+    let moving: Bool
+
+    func makeUIView(context _: Context) -> HaloView { HaloView() }
+    func updateUIView(_ v: HaloView, context _: Context) { v.set(look, moving: moving) }
+}
+
+final class HaloView: UIView {
+    /// Même horloge pour tous les écrans : les halos ne sautent pas en changeant de page.
+    private static let start = CACurrentMediaTime()
+    private static let step: TimeInterval = 2
+    private var look: HaloLook?
+    private var moving = false
+    private var timer: Timer?
+
+    func set(_ l: HaloLook, moving m: Bool) {
+        guard l != look || m != moving else { return }
+        let first = look == nil
+        (look, moving) = (l, m)
+        // Changement de titre : les couleurs passent de l'une à l'autre.
+        show(after: first ? 0 : 1.4, .easeInEaseOut)
+        restart(after: first ? 0 : 1.4)
     }
 
-    private func motion(_ seconds: Double) -> Animation? {
-        moving ? .easeInOut(duration: seconds).repeatForever(autoreverses: true) : .easeInOut(duration: 1.2)
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        restart(after: 0)
+    }
+
+    private func restart(after delay: TimeInterval) {
+        timer?.invalidate()
+        timer = nil
+        // Hors de l'écran (autre onglet, page recouverte) : rien ne tourne.
+        guard moving, window != nil else { return }
+        let t = Timer(fire: Date(timeIntervalSinceNow: delay), interval: Self.step, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.show(after: Self.step, .linear) }
+        }
+        t.tolerance = 0.1
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    /// Va, en `seconds`, jusqu'à l'image que les halos auront à ce moment-là.
+    private func show(after seconds: TimeInterval, _ curve: CAMediaTimingFunctionName) {
+        guard let next = look?.image(at: moving ? CACurrentMediaTime() - Self.start + seconds : nil) else { return }
+        let now = layer.presentation()?.contents ?? layer.contents
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.contents = next
+        CATransaction.commit()
+        layer.removeAnimation(forKey: "halo")
+        guard let now, seconds > 0, window != nil else { return }
+        let a = CABasicAnimation(keyPath: "contents")
+        a.fromValue = now
+        a.toValue = next
+        a.duration = seconds
+        a.timingFunction = CAMediaTimingFunction(name: curve)
+        a.preferredFrameRateRange = CAFrameRateRange(minimum: 8, maximum: 15, preferred: 10)
+        layer.add(a, forKey: "halo")
     }
 }
 
@@ -616,28 +695,74 @@ struct AuraPressStyle: ButtonStyle {
 
 // MARK: - Signes
 
-/// Égaliseur animé du titre en cours (trois barres d'accent), figé en pause.
+/// Égaliseur animé du titre en cours (trois barres d'accent), figé en pause. Le mouvement est confié
+/// au système : l'app ne redessine rien.
 struct EqualizerBars: View {
     var color: Color
     var active: Bool
     @Environment(\.accessibilityReduceMotion) private var systemStill
-    private var reduceMotion: Bool { systemStill || Looks.shared.still }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: !active || reduceMotion)) { ctx in
-            let t = ctx.date.timeIntervalSinceReferenceDate
-            HStack(alignment: .center, spacing: 2) {
-                ForEach(0..<3, id: \.self) { i in
-                    let phase = t * (2 * .pi / 0.9) + Double(i) * 1.9
-                    let k = active && !reduceMotion ? 0.35 + 0.65 * (0.5 + 0.5 * sin(phase)) : 0.45
-                    Capsule()
-                        .fill(color)
-                        .frame(width: 3, height: 14 * k)
-                }
-            }
+        Bars(color: UIColor(color), moving: active && !systemStill && !Looks.shared.still)
             .frame(width: 13, height: 14)
+            .accessibilityHidden(true)
+    }
+
+    private struct Bars: UIViewRepresentable {
+        let color: UIColor
+        let moving: Bool
+        func makeUIView(context _: Context) -> BarsView { BarsView() }
+        func updateUIView(_ v: BarsView, context _: Context) { v.set(color, moving) }
+    }
+
+    final class BarsView: UIView {
+        private let bars = (0..<3).map { _ in CALayer() }
+        private var moving = false
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            for (i, b) in bars.enumerated() {
+                b.cornerRadius = 1.5
+                b.bounds = CGRect(x: 0, y: 0, width: 3, height: 14 * 0.45)
+                b.position = CGPoint(x: 1.5 + CGFloat(i) * 5, y: 7)
+                layer.addSublayer(b)
+            }
         }
-        .accessibilityHidden(true)
+
+        @available(*, unavailable) required init?(coder _: NSCoder) { fatalError() }
+
+        func set(_ color: UIColor, _ on: Bool) {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for b in bars { b.backgroundColor = color.resolvedColor(with: traitCollection).cgColor }
+            CATransaction.commit()
+            guard on != moving else { return }
+            moving = on
+            animate()
+        }
+
+        /// iOS retire les animations d'une vue qui quitte l'écran, ou d'une app en arrière-plan.
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil { animate() }
+        }
+
+        private func animate() {
+            for (i, b) in bars.enumerated() {
+                b.removeAllAnimations()
+                guard moving else { continue }
+                let a = CAKeyframeAnimation(keyPath: "bounds.size.height")
+                a.values = (0...12).map { (k: Int) -> Double in
+                    let phase: Double = Double(k) / 12 * 2 * Double.pi + Double(i) * 1.9
+                    return 14 * (0.35 + 0.325 * (1 + sin(phase)))
+                }
+                a.duration = 0.9
+                a.repeatCount = .infinity
+                a.isRemovedOnCompletion = false
+                a.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
+                b.add(a, forKey: "bars")
+            }
+        }
     }
 }
 

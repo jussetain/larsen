@@ -43,7 +43,10 @@ final class Player {
     private(set) var index = 0 { didSet { schedulePrefetch() } }
     private(set) var isPlaying = false
     private(set) var isBuffering = false
-    private(set) var position: Double = 0
+    /// Position exacte (à un tick près). Les écrans lisent `shown`.
+    @ObservationIgnored private(set) var position: Double = 0 { didSet { publish() } }
+    /// Position affichée : ne change que si l'écran en serait différent, jamais en arrière-plan.
+    private(set) var shown: Double = 0
     private(set) var duration: Double = 0
     private(set) var shuffle = false
     private(set) var repeatMode: RepeatMode = .off { didSet { schedulePrefetch() } }
@@ -61,6 +64,7 @@ final class Player {
     var fadeSeconds: Double = UserDefaults.standard.double(forKey: "larsen.fade") {
         didSet {
             UserDefaults.standard.set(fadeSeconds, forKey: "larsen.fade")
+            setPace()
             preloadNext()
         }
     }
@@ -121,6 +125,7 @@ final class Player {
     @ObservationIgnored private var pendingSeek: Double = 0
     @ObservationIgnored private var errors = 0
     @ObservationIgnored private var timeObservers: [Any] = []
+    @ObservationIgnored private var tickers: [AVQueuePlayer] = []
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private var notes: [NSObjectProtocol] = []
     /// Journal de lecture (Réglages › Journal de lecture) : derniers événements du lecteur, pour
@@ -129,6 +134,12 @@ final class Player {
 
     /// Vidéo en cours (lecteur vidéo ouvert) : l'écran verrouillé et ses commandes sont à elle.
     weak var video: VideoRemote?
+    /// Vues affichées qui suivent la lecture de près (barre du lecteur, paroles).
+    enum Detail { case bar, lyrics }
+    @ObservationIgnored private var followers: [Detail: Int] = [:]
+    @ObservationIgnored private var background = false
+    /// Observateurs de position, et leur cadence.
+    @ObservationIgnored private var pace: Double = 0
     @ObservationIgnored private var watchdog: Task<Void, Never>?
     @ObservationIgnored private var watchPos: Double = -1
     @ObservationIgnored private var stuckSince: Date?
@@ -159,13 +170,6 @@ final class Player {
             p.actionAtItemEnd = .advance
             p.automaticallyWaitsToMinimizeStalling = true
             // Seule la platine active compte ; l'autre se prépare ou s'éteint.
-            timeObservers.append(p.addPeriodicTimeObserver(
-                forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main
-            ) { [weak self, weak p] time in
-                MainActor.assumeIsolated {
-                    if let self, self.engine === p { self.tick(time) }
-                }
-            })
             observations.append(p.observe(\.timeControlStatus, options: [.new]) { [weak self] p, _ in
                 Task { @MainActor in
                     if let self, self.engine === p { self.statusChanged() }
@@ -177,12 +181,23 @@ final class Player {
                 }
             })
         }
+        setPace()
         applyEqualizer()
         let nc = NotificationCenter.default
         notes.append(nc.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] n in
             let item = n.object as? TrackItem
             MainActor.assumeIsolated { self?.didFinish(item) }
         })
+        for (name, away) in [(UIApplication.didEnterBackgroundNotification, true), (UIApplication.willEnterForegroundNotification, false)] {
+            notes.append(nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.background = away
+                    self.setPace()
+                    if !away, self.engine.currentItem != nil { self.position = self.exactPosition }
+                }
+            })
+        }
         // Lecture interrompue avant la fin (flux coupé, fichier illisible) : sans cela, le lecteur
         // restait figé sur un titre mort.
         notes.append(nc.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] n in
@@ -224,12 +239,61 @@ final class Player {
         setupRemoteCommands()
         watchdog = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
+                // Seule la fin d'un titre se bloque : inutile de vérifier chaque seconde avant.
+                let s = self?.untilWatch ?? 5
+                try? await Task.sleep(for: .seconds(s), tolerance: .seconds(s / 5))
                 self?.watch()
             }
         }
         prefetch.onReady = { [weak self] uid in self?.prefetched(uid) }
         // La file enregistrée est relue après le premier affichage (RootView → restoreQueue).
+    }
+
+    // MARK: - Position affichée et cadence
+
+    func follow(_ d: Detail, _ on: Bool) {
+        followers[d, default: 0] += on ? 1 : -1
+        if on { publish(force: true) }
+    }
+
+    private func publish(force: Bool = false) {
+        guard !background else { return }
+        let gap = position - shown
+        // Retour en arrière, saut, début : tout de suite.
+        if !force, gap >= 0, gap < 2, position > 0, duration > 0 {
+            if followers[.lyrics, default: 0] > 0 {
+                // Paroles : à chaque tick.
+            } else if followers[.bar, default: 0] > 0 {
+                // Barre large : un changement de seconde, ou un demi-point.
+                guard Int(position) != Int(shown) || gap / duration >= 0.0014 else { return }
+            } else {
+                // Anneau du mini-lecteur : un demi-point.
+                guard gap / duration >= 0.0045 else { return }
+            }
+        }
+        if shown != position { shown = position }
+    }
+
+    /// Quatre ticks par seconde à l'écran, ou si un volume ou un fondu en dépend ; un seul sinon.
+    private func setPace() {
+        let p = background && fadeSeconds == 0 && sleep == nil && shared == nil ? 1 : 0.25
+        guard p != pace else { return }
+        pace = p
+        for (o, player) in zip(timeObservers, tickers) { player.removeTimeObserver(o) }
+        tickers = [engine, deck]
+        timeObservers = tickers.map { p in
+            p.addPeriodicTimeObserver(forInterval: CMTime(seconds: pace, preferredTimescale: 600), queue: .main) { [weak self, weak p] time in
+                MainActor.assumeIsolated {
+                    if let self, self.engine === p { self.tick(time) }
+                }
+            }
+        }
+    }
+
+    /// Délai avant la prochaine vérification du chien de garde.
+    private var untilWatch: Double {
+        guard isPlaying else { return 5 }
+        return min(5, max(1, duration - position - 10))
     }
 
     // MARK: - Commandes
@@ -1038,6 +1102,7 @@ final class Player {
     /// Lance (ou coupe, avec nil) le minuteur de sommeil.
     func setSleep(_ timer: SleepTimer?) {
         sleep = timer
+        setPace()
         stopAfterTrack = timer == .endOfTrack || (timer == .endOfAlbum && isLastOfAlbum)
         refreshPreload()
         applyVolume()
@@ -1103,7 +1168,7 @@ final class Player {
         if let item = engine.currentItem {
             let d = seconds(item.duration)
             // Fichier préchargé : la durée du serveur fait foi (voir makeItem).
-            if d > 0, !((item as? TrackItem)?.local == true && (current?.durationMs ?? 0) > 0) { duration = d }
+            if d > 0, !((item as? TrackItem)?.local == true && (current?.durationMs ?? 0) > 0) { if duration != d { duration = d } }
         }
         if case .at(let end) = sleep, isPlaying, end.timeIntervalSinceNow <= 0 {
             // Minuteur écoulé : pause (le volume est déjà descendu à zéro).
