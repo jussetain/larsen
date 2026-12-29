@@ -268,6 +268,8 @@ pub fn track(v: &Value, src: &str) -> Track {
         mbid: opt(v, "musicBrainzId"),
         gain_db: fopt(&v["replayGain"], "trackGain").or_else(|| fopt(&v["replayGain"], "fallbackGain")).map(|g| g as f32),
         album_gain_db: fopt(&v["replayGain"], "albumGain").map(|g| g as f32),
+        peak: fopt(&v["replayGain"], "trackPeak").map(|g| g as f32),
+        album_peak: fopt(&v["replayGain"], "albumPeak").map(|g| g as f32),
         playlist_item_id: None,
         id,
     }

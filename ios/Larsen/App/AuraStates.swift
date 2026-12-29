@@ -72,7 +72,8 @@ struct AuraSkeleton: View {
 
     let shape: Shape
     var count = 8
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var systemStill
+    private var reduceMotion: Bool { systemStill || Looks.shared.still }
     @State private var dim = false
 
     var body: some View {

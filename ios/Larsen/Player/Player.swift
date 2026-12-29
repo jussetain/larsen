@@ -25,6 +25,8 @@ final class TrackItem: AVPlayerItem {
     var statusObservation: NSKeyValueObservation?
     /// L'égaliseur peut-il s'appliquer ? (nil : pas encore su, false : flux HLS)
     var equalizable: Bool?
+    /// Amplification du titre s'il est trop calme (sans effet sur un flux HLS).
+    let boost = ItemBoost()
 }
 
 private func seconds(_ t: CMTime) -> Double {
@@ -79,7 +81,7 @@ final class Player {
     /// L'égaliseur agit-il sur le titre en cours ? (nil : rien en lecture, ou pas encore su)
     private(set) var equalizable: Bool?
     @ObservationIgnored private let equalizer = EqualizerSettings()
-    /// Atténuation de normalisation (ReplayGain) du titre en cours, 0…1.
+    /// Volume de normalisation du titre en cours, 0…1 (au-dessus, voir `ItemBoost`).
     @ObservationIgnored private var gainFactor: Float = 1
     /// Fondu prévu avec le titre suivant, en secondes (0 dans un même album, ou sans suivant).
     @ObservationIgnored private var fadeOut: Double = 0
@@ -235,7 +237,7 @@ final class Player {
     /// Lance une liste de titres à partir de `startAt` (mélangée si `shuffled`).
     func play(_ tracks: [Track], startAt: Int = 0, shuffled: Bool = false) {
         guard !tracks.isEmpty else { return }
-        if let jam = guest { return jam.propose(Array(tracks[min(max(startAt, 0), tracks.count - 1)...]), mode: "now") }
+        if let jam = shared { return jam.propose(Array(tracks[min(max(startAt, 0), tracks.count - 1)...]), mode: "now") }
         let start = min(max(startAt, 0), tracks.count - 1)
         original = tracks
         shuffle = shuffled
@@ -354,6 +356,7 @@ final class Player {
     }
 
     private func move(to s: Double) {
+        defer { jam?.host?.syncSoon() }
         let target = max(0, duration > 0 ? min(s, duration - 0.5) : s)
         position = target
         lastTick = nil
@@ -376,7 +379,7 @@ final class Player {
 
     func playNext(_ tracks: [Track]) {
         guard !tracks.isEmpty else { return }
-        if let jam = guest { return jam.propose(tracks, mode: "next") }
+        if let jam = shared { return jam.propose(tracks, mode: "next") }
         guard current != nil else { return play(tracks) }
         queue.insert(contentsOf: tracks, at: index + 1)
         if let cur = current, let oi = original.firstIndex(where: { $0.uid == cur.uid }) {
@@ -391,7 +394,7 @@ final class Player {
 
     func enqueue(_ tracks: [Track]) {
         guard !tracks.isEmpty else { return }
-        if let jam = guest { return jam.propose(tracks, mode: "end") }
+        if let jam = shared { return jam.propose(tracks, mode: "end") }
         guard current != nil else { return play(tracks) }
         queue.append(contentsOf: tracks)
         original.append(contentsOf: tracks)
@@ -438,7 +441,7 @@ final class Player {
     }
 
     func toggleShuffle() {
-        if guest != nil { return model.toast("Lecture aléatoire indisponible pendant une écoute à plusieurs") }
+        if shared != nil { return model.toast("Lecture aléatoire indisponible pendant une écoute à plusieurs") }
         shuffle.toggle()
         if let cur = current {
             if shuffle {
@@ -457,7 +460,7 @@ final class Player {
     }
 
     func cycleRepeat() {
-        if guest != nil { return model.toast("Répétition indisponible pendant une écoute à plusieurs") }
+        if shared != nil { return model.toast("Répétition indisponible pendant une écoute à plusieurs") }
         switch repeatMode {
         case .off: repeatMode = .all
         case .all: repeatMode = .one
@@ -520,7 +523,7 @@ final class Player {
     /// Prolonge la radio quand il reste moins de 4 titres (comme l'ordinateur), sans reprendre ceux
     /// déjà dans la file.
     private func extendRadio() {
-        guard let fetch = radio, !extending, queue.count - index - 1 < 4 else { return }
+        guard let fetch = radio, shared == nil, !extending, queue.count - index - 1 < 4 else { return }
         extending = true
         Task {
             defer { extending = false }
@@ -568,6 +571,41 @@ final class Player {
     weak var jam: Jam?
     /// Session rejointe : les commandes passent par l'hôte.
     private var guest: Jam? { beforeJam == nil ? nil : jam }
+    /// Session en cours, rejointe ou lancée ici : les ajouts sont vérifiés auprès de tous.
+    private var shared: Jam? { guest ?? (jam?.host == nil ? nil : jam) }
+    /// Position lue à l'instant dans le lecteur (`position` a jusqu'à un quart de seconde de retard).
+    var exactPosition: Double { engine.currentItem == nil || pendingSeek > 0 ? position : seconds(engine.currentTime()) }
+
+    /// Session lancée ici : la file à partir du titre en cours devient celle de tous.
+    func jamHosting() {
+        radio = nil
+        shuffle = false
+        repeatMode = .off
+        queue = Array(queue.dropFirst(index).prefix(301))
+        original = queue
+        index = 0
+        preloadNext()
+        persist()
+    }
+
+    /// Titres acceptés par tous les participants.
+    func jamInsert(_ tracks: [Track], mode: String) {
+        let idle = current == nil
+        let at = idle || mode == "end" ? queue.count : index + 1
+        queue.insert(contentsOf: tracks, at: at)
+        original = queue
+        if idle || mode == "now" { return load(at, autoplay: true) }
+        if at == index + 1 { preloadNext() } else { schedulePrefetch() }
+        persist()
+    }
+
+    func jamReorder(_ next: [Track]) {
+        queue = Array(queue.prefix(index + 1)) + next
+        original = queue
+        preloadNext()
+        persist()
+    }
+
     /// File d'avant la session, rendue en la quittant.
     @ObservationIgnored private var beforeJam: SavedQueue?
     /// Identifiant de chaque élément de la file dans la session.
@@ -675,6 +713,9 @@ final class Player {
                     close(item)
                     return
                 }
+                setLevel(item, index)
+                let gain = String(format: "%+.1f dB", 20 * log10(level(index)))
+                log("Volume : \(gain)\(level(index) > 1 && item.equalizable == false ? " (flux converti : pas remonté)" : "")")
                 engine.insert(item, after: nil)
                 if autoplay {
                     activateSession()
@@ -733,10 +774,10 @@ final class Player {
             return
         }
         item.equalizable = true
-        guard equalizerOn, item.audioMix == nil else { return }
-        let settings = equalizer
+        guard equalizerOn || item.boost.current > 1, item.audioMix == nil else { return }
+        let settings = equalizer, boost = item.boost
         Task {
-            guard let mix = await EqualizerMix.make(for: item.asset, settings: settings) else {
+            guard let mix = await EqualizerMix.make(for: item.asset, settings: settings, boost: boost) else {
                 item.equalizable = false
                 updateEqualizable()
                 return
@@ -792,6 +833,8 @@ final class Player {
                 close(item)
                 return
             }
+            setLevel(item, ni)
+            learnLevel(track)
             if fadeOut > 0 {
                 deck.removeAllItems()
                 deck.volume = 0
@@ -1320,10 +1363,36 @@ final class Player {
             (gainFactor, fadeOut) = (1, 0)
             return
         }
-        let before = index > 0 ? queue[index - 1] : nil
-        let after = nextIndex(auto: true).map { queue[$0] }
-        gainFactor = volumeFactor(mode: model.volumeMode, track: t, previous: before, next: after)
-        fadeOut = guest != nil ? 0 : preloadTarget.map { fadeBetween(settingSecs: fadeSeconds, a: t, b: queue[$0]) } ?? 0
+        gainFactor = min(1, level(index))
+        if let item = engine.currentItem as? TrackItem, item.uid == t.uid { setLevel(item, index) }
+        if let p = preloaded, queue.indices.contains(preloadedIndex) { setLevel(p, preloadedIndex) }
+        learnLevel(t)
+        // À plusieurs, pas de fondu : chacun change de titre au même moment.
+        fadeOut = shared != nil ? 0 : preloadTarget.map { fadeBetween(settingSecs: fadeSeconds, a: t, b: queue[$0]) } ?? 0
+    }
+
+    /// Volume d'un titre de la file (règle du cœur) ; au-dessus de 1, à amplifier.
+    private func level(_ i: Int) -> Float {
+        let after = i == index ? nextIndex(auto: true) : (i + 1 < queue.count ? i + 1 : nil)
+        return core.levelFactor(mode: model.volumeMode, track: queue[i], previous: i > 0 ? queue[i - 1] : nil, next: after.map { queue[$0] }, preampDb: model.preampDb)
+    }
+
+    private func setLevel(_ item: TrackItem, _ i: Int) {
+        let boost = max(1, level(i))
+        guard item.boost.current != boost else { return }
+        item.boost.current = boost
+        attachEqualizer(item)
+    }
+
+    /// La liste ne donnait pas le volume mesuré du titre : on le demande au serveur, une fois.
+    private func learnLevel(_ t: Track) {
+        guard model.volumeMode != .off, t.gainDb == nil, t.albumGainDb == nil, t.sourceId != Self.absent else { return }
+        let core = self.core
+        Task {
+            guard await core.learnLevel(track: t) else { return }
+            updateNeighbours()
+            applyVolume()
+        }
     }
 
     // MARK: - Titre en cours : pochette, note, écran verrouillé
@@ -1528,8 +1597,9 @@ final class Player {
     func restoreQueue() async {
         guard !restored else { return }
         restored = true
-        guard queue.isEmpty, let saved = await core.loadQueue(), !saved.tracks.isEmpty, queue.isEmpty else { return }
+        guard Looks.shared.resume, queue.isEmpty, let saved = await core.loadQueue(), !saved.tracks.isEmpty, queue.isEmpty else { return }
         restore(saved)
+        if Looks.shared.autoplay { resume() }
     }
 
     private func restore(_ saved: SavedQueue) {

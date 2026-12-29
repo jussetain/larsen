@@ -5,7 +5,7 @@ import SwiftUI
 
 /// Pages ouvertes depuis les réglages.
 enum SettingsPage: Hashable {
-    case logo, equalizer, home, offline, service
+    case logo, equalizer, home, offline, service, looks
 }
 
 struct SettingsView: View {
@@ -13,7 +13,7 @@ struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(Downloads.self) private var downloads
     @Environment(Player.self) private var player
-    private static let bitrates: [UInt32] = [0, 320, 256, 192, 128]
+    private static let bitrates: [UInt32] = [0, 320, 256, 192, 128, 96]
     @State private var addSheet: SourceSheet?
     /// « Se reconnecter » : source gregoarr dont la clé a été révoquée (adresse reprise).
     @State private var relink: Relink?
@@ -122,6 +122,23 @@ struct SettingsView: View {
                         }
                     }
                     .disabled(model.refreshing)
+                    if let lib = model.selectedLibrary, lib.owned {
+                        Button {
+                            Task { await model.scan(lib) }
+                        } label: {
+                            Label("Analyser « \(lib.title) »", systemImage: "waveform.badge.magnifyingglass")
+                        }
+                    }
+                    if model.libraries.count > 1 {
+                        Picker("Au lancement", selection: Binding(get: { Looks.shared.library }, set: { Looks.shared.library = $0 })) {
+                            Text("La dernière ouverte").tag("")
+                            ForEach(model.libraries, id: \.id) { Text("\($0.title) · \($0.serverName)").tag($0.id) }
+                        }
+                    }
+                    Picker("Tri des albums", selection: Binding(get: { Looks.shared.albumSort }, set: { Looks.shared.albumSort = $0 })) {
+                        Text("Le dernier choisi").tag("")
+                        ForEach(AlbumSort.choices, id: \.1) { Text($0.2).tag($0.1) }
+                    }
                 } header: {
                     Text("Bibliothèque").auraNote()
                 } footer: {
@@ -134,6 +151,7 @@ struct SettingsView: View {
                     Picker("Thème", selection: $appearance) {
                         ForEach(AppearanceChoice.allCases) { Text($0.label).tag($0.rawValue) }
                     }
+                    NavigationLink("Affichage", value: SettingsPage.looks)
                     NavigationLink("Logo", value: SettingsPage.logo)
                     NavigationLink("Rangées de l'accueil", value: SettingsPage.home)
                 } header: {
@@ -165,6 +183,7 @@ struct SettingsView: View {
                         Text("Titre").tag(VolumeMode.track)
                         Text("Album").tag(VolumeMode.album)
                     }
+                    if model.volumeMode != .off { PreampRow() }
                     Picker("Fondu enchaîné", selection: Binding(get: { player.fadeSeconds }, set: { player.fadeSeconds = $0 })) {
                         Text("Aucun").tag(0.0)
                         ForEach([2.0, 4.0, 6.0, 8.0, 10.0, 12.0], id: \.self) { Text("\(Int($0)) s").tag($0) }
@@ -177,10 +196,14 @@ struct SettingsView: View {
                             Text(n == 0 ? "Désactivé" : "\(n) titres").tag(n)
                         }
                     }
+                    Toggle("Reprendre la file au lancement", isOn: Binding(get: { Looks.shared.resume }, set: { Looks.shared.resume = $0 }))
+                    if Looks.shared.resume {
+                        Toggle("Relancer la lecture au lancement", isOn: Binding(get: { Looks.shared.autoplay }, set: { Looks.shared.autoplay = $0 }))
+                    }
                 } header: {
                     Text("Lecture").auraNote()
                 } footer: {
-                    Text("« Originale » lit le fichier tel quel (FLAC, ALAC…) ; les formats que l'iPhone ne lit pas sont convertis par le serveur. Un titre préchargé en Wi-Fi garde sa qualité en déplacement. « Auto » garde les écarts de volume d'un album lu dans l'ordre et égalise les titres sinon. Le fondu enchaîné superpose la fin d'un titre et le début du suivant, sauf entre deux titres d'un même album. « Précharger » télécharge à l'avance les prochains titres de la file : ils se lisent même sans réseau.").auraNote()
+                    Text("« Originale » lit le fichier tel quel (FLAC, ALAC…) ; les formats que l'iPhone ne lit pas sont convertis par le serveur. Un titre préchargé en Wi-Fi garde sa qualité en déplacement. « Auto » garde les écarts de volume d'un album lu dans l'ordre et égalise les titres sinon. La pré-amplification s'y ajoute, sans jamais dépasser le pic du titre. Un titre converti en direct par Plex peut être baissé, mais pas remonté. Le fondu enchaîné superpose la fin d'un titre et le début du suivant, sauf entre deux titres d'un même album. « Précharger » télécharge à l'avance les prochains titres de la file : ils se lisent même sans réseau.").auraNote()
                 }
 
                 if catalog.hasVideo { OfflineSettingsSection()
@@ -205,10 +228,16 @@ struct SettingsView: View {
 
                 Section {
                     NavigationLink("Journal de lecture") { PlaybackLogView() }
+                    Button("Vider les caches") {
+                        ArtworkLoader.shared.purge()
+                        URLCache.shared.removeAllCachedResponses()
+                        player.prefetch.purge()
+                        model.toast("Caches vidés")
+                    }
                 } header: {
                     Text("Diagnostic").auraNote()
                 } footer: {
-                    Text("Ce que fait le lecteur (chargements, états, erreurs), pour comprendre un blocage. Reste sur l'iPhone ; « Copier » pour le transmettre.").auraNote()
+                    Text("Ce que fait le lecteur (chargements, états, erreurs), pour comprendre un blocage. Reste sur l'iPhone ; « Copier » pour le transmettre. « Vider les caches » efface les pochettes et les titres préchargés ; les fichiers hors ligne restent.").auraNote()
                 }
 
                 Section {
@@ -229,6 +258,7 @@ struct SettingsView: View {
         .navigationDestination(for: SettingsPage.self) { page in
             switch page {
             case .logo: LogoSettingsView()
+            case .looks: LooksSettingsView()
             case .equalizer: EqualizerView()
             case .home: HomeSettingsView()
             case .offline: OfflineView()
@@ -452,4 +482,30 @@ struct PlaybackLogView: View {
 private struct Relink: Identifiable {
     let url: String
     var id: String { url }
+}
+
+/// Pré-amplification : ajoutée au gain de normalisation (mêmes bornes que l'ordinateur).
+private struct PreampRow: View {
+    @Environment(AppModel.self) private var model
+    @Environment(Player.self) private var player
+
+    private var text: String {
+        model.preampDb.formatted(.number.precision(.fractionLength(0...1)).sign(strategy: .always(includingZero: false))) + " dB"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            LabeledContent("Pré-amplification", value: text)
+            Slider(value: Binding(get: { model.preampDb }, set: {
+                model.preampDb = $0
+                player.updateNeighbours()
+            }), in: -12...12, step: 0.5)
+            .accessibilityLabel("Pré-amplification")
+            .accessibilityValue(text)
+        }
+        .onTapGesture(count: 2) {
+            model.preampDb = 0
+            player.updateNeighbours()
+        }
+    }
 }

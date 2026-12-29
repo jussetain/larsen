@@ -146,7 +146,7 @@ mod tests {
         Track {
             uid: format!("{src}|{title}"), source_id: src.into(), id: "1".into(), title: title.into(), artist: artist.into(), album: "B".into(),
             album_id: None, artist_id: None, duration_ms: ms, track_number: 1, disc_number: 1, artwork: None, rating: 0, liked: false,
-            part_key: Some("/library/parts/1".into()), codec: String::new(), bitrate: 0, guid: None, mbid: None, gain_db: None, album_gain_db: None, playlist_item_id: None,
+            part_key: Some("/library/parts/1".into()), codec: String::new(), bitrate: 0, guid: None, mbid: None, gain_db: None, album_gain_db: None, peak: None, album_peak: None, playlist_item_id: None,
         }
     }
 

@@ -162,10 +162,11 @@ struct TrackRow: View {
     var body: some View {
         let state = model.state(track)
         let accent = player.palette.accent
+        let missing = player.jam?.missing(track) ?? []
         HStack(spacing: 12) {
             if showArtwork {
                 ArtworkView(key: track.artwork, size: 120)
-                    .frame(width: 46, height: 46)
+                    .frame(width: Looks.shared.compact ? 34 : 46, height: Looks.shared.compact ? 34 : 46)
             } else {
                 ZStack {
                     if isCurrent {
@@ -206,10 +207,12 @@ struct TrackRow: View {
                 .font(.aura(.footnote, .semibold).monospacedDigit())
                 .foregroundStyle(Color.auraFaint)
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, Looks.shared.compact ? 0 : 2)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-        .accessibilityValue(isCurrent ? "En lecture" : "")
+        .accessibilityValue(isCurrent ? "En lecture" : missing.isEmpty ? "" : "Indisponible pour \(missing.joined(separator: ", "))")
+        // Écoute à plusieurs : titre qu'un participant n'a pas.
+        .opacity(missing.isEmpty ? 1 : 0.4)
     }
 }
 

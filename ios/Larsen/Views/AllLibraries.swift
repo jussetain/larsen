@@ -9,7 +9,7 @@ import SwiftUI
 struct AllLibrariesSection: View {
     @Environment(AppModel.self) private var model
     @Environment(Player.self) private var player
-    private let columns = [GridItem(.adaptive(minimum: 150), spacing: 12)]
+    private var columns: [GridItem] { [GridItem(.adaptive(minimum: Looks.shared.column(150)), spacing: 12)] }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -143,7 +143,7 @@ struct AllAlbumsView: View {
     @State private var pager: IndexPager<MergedAlbum>?
     @State private var scrollID: String?
     @State private var loadedKey = ""
-    private let columns = [GridItem(.adaptive(minimum: 150), spacing: 12)]
+    private var columns: [GridItem] { [GridItem(.adaptive(minimum: Looks.shared.column(150)), spacing: 12)] }
 
     var body: some View {
         ScrollViewReader { proxy in

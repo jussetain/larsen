@@ -364,7 +364,7 @@ mod tests {
         let t = |id: &str, artist: &str| Track {
             uid: format!("plex:a|{id}"), source_id: "plex:a".into(), id: id.into(), title: id.into(), artist: artist.into(), album: String::new(),
             album_id: None, artist_id: None, duration_ms: 0, track_number: 0, disc_number: 1, artwork: None, rating: 0, liked: false,
-            part_key: None, codec: String::new(), bitrate: 0, guid: None, mbid: None, gain_db: None, album_gain_db: None, playlist_item_id: None,
+            part_key: None, codec: String::new(), bitrate: 0, guid: None, mbid: None, gain_db: None, album_gain_db: None, peak: None, album_peak: None, playlist_item_id: None,
         };
         let list = vec![t("1", "A"), t("2", "A"), t("3", "A"), t("4", "B"), t("1", "A")];
         assert_eq!(cap_per_artist(list.clone(), 2).len(), 3, "au plus deux de A (le doublon compte) + B");

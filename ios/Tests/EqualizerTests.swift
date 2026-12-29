@@ -54,10 +54,10 @@ final class EqualizerTests: XCTestCase {
     }
 
     /// Niveau de la seconde moitié du fichier, en dB.
-    private static func level(_ url: URL, _ settings: EqualizerSettings) async throws -> Double {
+    private static func level(_ url: URL, _ settings: EqualizerSettings, boost: ItemBoost = ItemBoost()) async throws -> Double {
         let asset = AVURLAsset(url: url)
         let tracks = try await asset.loadTracks(withMediaType: .audio)
-        let mix = await EqualizerMix.make(for: asset, settings: settings)
+        let mix = await EqualizerMix.make(for: asset, settings: settings, boost: boost)
         let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: [
             AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMIsFloatKey: true, AVLinearPCMBitDepthKey: 32, AVLinearPCMIsNonInterleaved: false,
@@ -98,5 +98,49 @@ final class EqualizerTests: XCTestCase {
         let h = HomeRow.toggled("daily", HomeRow.toggled("random", ""))
         XCTAssertFalse(HomeRow.shown("daily", h))
         XCTAssertTrue(HomeRow.shown("random", HomeRow.toggled("random", h)))
+    }
+
+    /// Un titre calme est remonté par le même traitement, égaliseur coupé, et rejoint sa valeur en douceur.
+    func testAmplification() {
+        let boost = ItemBoost(), tap = EqualizerTap(settings: EqualizerSettings(), boost: boost)
+        boost.current = 2
+        tap.prepare(AudioStreamBasicDescription(
+            mSampleRate: 48_000, mFormatID: kAudioFormatLinearPCM, mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsNonInterleaved,
+            mBytesPerPacket: 4, mFramesPerPacket: 1, mBytesPerFrame: 4, mChannelsPerFrame: 2, mBitsPerChannel: 32, mReserved: 0))
+        let list = AudioBufferList.allocate(maximumBuffers: 2)
+        var channels = [[Float](repeating: 0.25, count: 64), [Float](repeating: -0.25, count: 64)]
+        func run() {
+            for c in 0..<2 {
+                channels[c] = [Float](repeating: c == 0 ? 0.25 : -0.25, count: 64)
+                channels[c].withUnsafeMutableBufferPointer { p in
+                    list[c] = AudioBuffer(mNumberChannels: 1, mDataByteSize: 256, mData: UnsafeMutableRawPointer(p.baseAddress!))
+                }
+            }
+            tap.process(list.unsafeMutablePointer, frames: 64)
+        }
+        run()
+        XCTAssertEqual(channels[0][10], 0.5, accuracy: 0.001)
+        XCTAssertEqual(channels[1][63], -0.5, accuracy: 0.001)
+        boost.current = 0.5 // baisser passe par le volume du lecteur : ici, rien
+        run()
+        XCTAssertGreaterThan(channels[0][0], 0.25)
+        for _ in 0..<40 { run() }
+        XCTAssertEqual(channels[0][0], 0.25, accuracy: 0.001)
+        free(list.unsafeMutablePointer)
+    }
+
+    /// Hôte : chaque titre de la file garde son identifiant quand elle change.
+    @MainActor func testIdentifiantsDeLaSession() {
+        var n = 0
+        func ids(_ old: [String], _ ids: [String], _ new: [String]) -> [String] {
+            JamHost.match(old: old, ids: ids, new: new) { _ in n += 1; return "n\(n)" }
+        }
+        XCTAssertEqual(ids([], [], ["a", "b"]), ["n1", "n2"])
+        XCTAssertEqual(ids(["a", "b", "c"], ["1", "2", "3"], ["c", "a"]), ["3", "1"], "réordonné, retiré")
+        XCTAssertEqual(ids(["a", "a"], ["1", "2"], ["a", "x", "a"]), ["1", "n3", "2"], "doublons")
+        XCTAssertEqual(ids(["a", "b"], ["1", "2"], ["a", "b2"]), ["1", "2"], "autre copie au même endroit")
+        XCTAssertEqual(ids(["a", "b"], ["1", "2"], ["b", "x"]), ["2", "n4"], "place dont l'identifiant sert déjà ailleurs")
+        XCTAssertEqual(Jam.clean("  Zoé\n "), "Zoé")
+        XCTAssertEqual(Jam.clean(nil), "Invité")
     }
 }

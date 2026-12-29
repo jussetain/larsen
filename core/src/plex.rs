@@ -383,6 +383,8 @@ pub fn track(v: &Value, src: &str) -> Track {
         mbid: mbid_of(v),
         gain_db: audio.and_then(|a| fopt(a, "gain")).map(|x| x as f32),
         album_gain_db: audio.and_then(|a| fopt(a, "albumGain")).map(|x| x as f32),
+        peak: audio.and_then(|a| fopt(a, "peak")).map(|x| x as f32),
+        album_peak: audio.and_then(|a| fopt(a, "albumPeak")).map(|x| x as f32),
         playlist_item_id: opt(v, "playlistItemID"),
         id,
     }

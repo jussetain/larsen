@@ -39,7 +39,7 @@ struct VideoGridView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal)
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 104, maximum: 170), spacing: 12, alignment: .top)], spacing: 24) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: Looks.shared.column(104), maximum: 170), spacing: 12, alignment: .top)], spacing: 24) {
                 ForEach(shown, id: \.item.uid) { e in
                     NavigationLink(value: e) { PosterCard(entry: e) }
                         .buttonStyle(AuraPressStyle())
@@ -221,7 +221,7 @@ struct PosterShelf: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 12) {
                     ForEach(entries, id: \.item.uid) { e in
-                        NavigationLink(value: e) { PosterCard(entry: e).frame(width: 120) }
+                        NavigationLink(value: e) { PosterCard(entry: e).frame(width: Looks.shared.column(120)) }
                             .buttonStyle(AuraPressStyle())
                             .contextMenu { WatchedMenu(entry: e) }
                     }

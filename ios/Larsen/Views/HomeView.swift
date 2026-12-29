@@ -110,7 +110,7 @@ struct HomeView: View {
     @ViewBuilder private var libraryHeader: some View {
         if let lib = model.selectedLibrary {
             VStack(alignment: .leading, spacing: 12) {
-                Text("\(greeting) · \(lib.title)")
+                Text(Looks.shared.greeting ? "\(greeting) · \(lib.title)" : lib.title)
                     .auraKicker(player.palette.accent)
                     .lineLimit(1)
                 AuraButtonRow {
@@ -156,7 +156,7 @@ struct HomeView: View {
                         ForEach(playlists, id: \.uid) { p in
                             NavigationLink(value: p) {
                                 CoverCard(artwork: p.artwork, title: p.title, subtitle: "\(p.trackCount) titres", placeholder: "music.note.list")
-                                    .frame(width: 150)
+                                    .frame(width: Looks.shared.column(150))
                             }
                             .buttonStyle(AuraPressStyle())
                             .contextMenu {
@@ -232,7 +232,7 @@ struct ShelfView: View {
                 LazyHStack(alignment: .top, spacing: 12) {
                     ForEach(shelf.albums, id: \.uid) { album in
                         NavigationLink(value: album) {
-                            AlbumCard(album: album).frame(width: 150)
+                            AlbumCard(album: album).frame(width: Looks.shared.column(150))
                         }
                         .buttonStyle(AuraPressStyle())
                         .contextMenu { AlbumMenuItems(album: album) }

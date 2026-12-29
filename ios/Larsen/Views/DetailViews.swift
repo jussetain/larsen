@@ -367,7 +367,7 @@ struct ArtistView: View {
     @State private var loading = false
     @State private var errorText: String?
     @State private var tint: AuraPalette?
-    private let columns = [GridItem(.adaptive(minimum: 150), spacing: 16)]
+    private var columns: [GridItem] { [GridItem(.adaptive(minimum: Looks.shared.column(150)), spacing: 16)] }
 
     private var artworkKey: String? { artist.artwork ?? albums.first?.artwork }
 

@@ -265,6 +265,9 @@ struct JamView: View {
     @Environment(Jam.self) private var jam
     @Environment(\.dismiss) private var dismiss
     @State private var code = ""
+    @State private var control = false
+    @State private var edit = false
+    @State private var ending = false
 
     var body: some View {
         @Bindable var jam = jam
@@ -274,7 +277,15 @@ struct JamView: View {
                     Section {
                         LabeledContent("Code", value: jam.code)
                         LabeledContent("État", value: state)
-                        LabeledContent("Lecture", value: jam.canControl ? "Tout le monde commande" : "L'hôte commande")
+                        if let host = jam.host {
+                            ShareLink("Inviter", item: URL(string: "larsen://jam/\(jam.code)")!)
+                            Toggle("Tout le monde commande la lecture", isOn: $control)
+                                .onChange(of: control) { _, on in host.control = on }
+                            Toggle("Tout le monde réorganise la file", isOn: $edit)
+                                .onChange(of: edit) { _, on in host.edit = on }
+                        } else {
+                            LabeledContent("Lecture", value: jam.canControl ? "Tout le monde commande" : "L'hôte commande")
+                        }
                     }
                     if !jam.members.isEmpty {
                         Section {
@@ -286,11 +297,26 @@ struct JamView: View {
                         }
                     }
                     Section {
-                        Button("Quitter la session", role: .destructive) { jam.leave() }
+                        Button(jam.host == nil ? "Quitter la session" : "Terminer la session", role: .destructive) {
+                            if jam.host?.guests.isEmpty == false { ending = true } else { jam.leave() }
+                        }
+                        .confirmationDialog("Terminer la session ?", isPresented: $ending, titleVisibility: .visible) {
+                            Button("Terminer pour tout le monde", role: .destructive) { jam.leave() }
+                        }
                     } footer: {
-                        Text("Vous retrouverez votre file d'avant, en pause.").auraNote()
+                        Text(jam.host == nil ? "Vous retrouverez votre file d'avant, en pause."
+                             : "Donnez le code ou le lien à vos amis. Votre file est celle de tous : un titre ajouté n'y entre que si chacun l'a dans ses bibliothèques. Gardez la lecture en cours : en pause et écran éteint, iOS finit par couper la connexion des invités.").auraNote()
                     }
                 } else {
+                    Section {
+                        Button("Lancer une session") {
+                            (control, edit) = (false, false)
+                            jam.start()
+                        }
+                        .bold()
+                    } footer: {
+                        Text("Votre file, à partir du titre en cours, devient celle de tous.").auraNote()
+                    }
                     Section {
                         TextField("Code ou lien d'invitation", text: $code)
                             .textInputAutocapitalization(.characters)
@@ -303,7 +329,7 @@ struct JamView: View {
                             Text(note).font(.aura(.footnote, .semibold)).foregroundStyle(Color.auraDanger)
                         }
                     } footer: {
-                        Text("Rejoignez une session lancée dans Larsen sur un ordinateur : même file, au même moment, chacun avec ses propres serveurs. Les titres absents de vos bibliothèques restent muets chez vous. Les participants se connectent directement entre eux : chacun peut voir l'adresse IP des autres. Une session ne se lance pas depuis l'iPhone, car iOS couperait la connexion des invités à la mise en veille.").auraNote()
+                        Text("Rejoignez une session lancée dans un autre Larsen : même file, au même moment, chacun avec ses propres serveurs. Les titres absents de vos bibliothèques restent muets chez vous. Les participants se connectent directement entre eux : chacun peut voir l'adresse IP des autres.").auraNote()
                     }
                 }
             }
@@ -313,6 +339,12 @@ struct JamView: View {
         .navigationTitle("Écoute à plusieurs")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("OK") { dismiss() } } }
+        .modifier(JamQuestion())
+        .onAppear {
+            (control, edit) = (jam.host?.control ?? false, jam.host?.edit ?? false)
+            jam.panel = true
+        }
+        .onDisappear { jam.panel = false }
     }
 
     private var state: String {
@@ -321,6 +353,26 @@ struct JamView: View {
         case .connecting: "Connexion…"
         case .joined: "Connecté"
         case .reconnecting: "Reconnexion…"
+        }
+    }
+}
+
+/// Un invité arrive sans avoir certains titres à suivre : l'hôte choisit de les retirer ou non.
+struct JamQuestion: ViewModifier {
+    @Environment(Jam.self) private var jam
+    var active = true
+
+    func body(content: Content) -> some View {
+        content.alert(
+            "Titres absents chez \(jam.missing?.name ?? "")",
+            isPresented: Binding(get: { active && jam.missing != nil }, set: { if !$0 { jam.missing = nil } }),
+            presenting: jam.missing
+        ) { m in
+            Button("Retirer pour tout le monde", role: .destructive) { jam.host?.drop(m.items) }
+            Button("Garder", role: .cancel) {}
+        } message: { m in
+            let names = m.titles.prefix(3).map { "« \($0) »" }.joined(separator: ", ")
+            Text("\(names)\(m.titles.count > 3 ? " et \(m.titles.count - 3) autre\(m.titles.count > 4 ? "s" : "")" : ""). Ces titres à suivre ne sont pas dans ses bibliothèques.")
         }
     }
 }

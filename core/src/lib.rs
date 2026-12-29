@@ -145,6 +145,8 @@ struct Inner {
     latency: Mutex<HashMap<String, u32>>,
     /// Index local de la bibliothèque commune (index.rs).
     index: index::IndexState,
+    /// Volumes mesurés, appris titre par titre (rules.rs).
+    levels: rules::Levels,
     /// Connexions Plex vérifiées récemment (serveur → heure) : le flux confié au lecteur part
     /// sur une adresse qui répond (l'adresse locale enregistrée en Wi-Fi est morte en 4G).
     live: Mutex<HashMap<String, Instant>>,
@@ -211,6 +213,7 @@ impl LarsenCore {
             upgraded: Mutex::new(HashMap::new()),
             link: Mutex::new(None),
             index: Default::default(),
+            levels: Default::default(),
             cellular: AtomicBool::new(false),
             offline: Mutex::new(offline),
             offline_turn: AtomicU64::new(0),
@@ -1611,7 +1614,7 @@ mod tests {
         let t = Track {
             uid: "ss-1|tr-1".into(), source_id: "ss-1".into(), id: "tr-1".into(), title: "T".into(), artist: "A".into(), album: "B".into(),
             album_id: None, artist_id: None, duration_ms: 1000, track_number: 1, disc_number: 1, artwork: None, rating: 0, liked: false,
-            part_key: None, codec: "flac".into(), bitrate: 0, guid: None, mbid: None, gain_db: None, album_gain_db: None, playlist_item_id: None,
+            part_key: None, codec: "flac".into(), bitrate: 0, guid: None, mbid: None, gain_db: None, album_gain_db: None, peak: None, album_peak: None, playlist_item_id: None,
         };
         let s = runtime().block_on(core.stream(t.clone())).unwrap();
         assert!(s.url.starts_with("http://nas:4533/rest/stream.view?") && s.url.contains("maxBitRate=320"));

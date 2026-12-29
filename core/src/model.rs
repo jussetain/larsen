@@ -111,6 +111,13 @@ pub struct Track {
     #[serde(default)]
     #[uniffi(default)]
     pub album_gain_db: Option<f32>,
+    /// Pics du titre et de l'album (linéaires, 1 = pleine échelle) : jamais d'amplification au-delà.
+    #[serde(default)]
+    #[uniffi(default)]
+    pub peak: Option<f32>,
+    #[serde(default)]
+    #[uniffi(default)]
+    pub album_peak: Option<f32>,
     /// Position dans une playlist : playlistItemID Plex, index (base 0) Subsonic.
     #[serde(default)]
     #[uniffi(default)]

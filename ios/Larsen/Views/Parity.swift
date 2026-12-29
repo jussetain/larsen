@@ -164,7 +164,7 @@ struct ExploreView: View {
     @State private var decades: [Tag] = []
     @State private var moods: [Tag] = []
     @State private var loading = false
-    private let columns = [GridItem(.adaptive(minimum: 140), spacing: 12)]
+    private var columns: [GridItem] { [GridItem(.adaptive(minimum: Looks.shared.column(140)), spacing: 12)] }
 
     var body: some View {
         ScrollView {

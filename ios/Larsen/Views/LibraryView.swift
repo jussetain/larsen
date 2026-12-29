@@ -8,7 +8,7 @@ struct LibraryView: View {
     @Environment(AppModel.self) private var model
     @Environment(Player.self) private var player
     @State private var recent: [Album] = []
-    private let columns = [GridItem(.adaptive(minimum: 150), spacing: 12)]
+    private var columns: [GridItem] { [GridItem(.adaptive(minimum: Looks.shared.column(150)), spacing: 12)] }
 
     var body: some View {
         ScrollView {
@@ -123,14 +123,14 @@ struct AlbumsGridView: View {
     /// Filtre fixé par l'écran appelant (genre, décennie d'Explorer).
     var baseFilter = AlbumFilter(genre: nil, decade: nil, unplayed: false, rated: false)
     @State private var albums: [Album] = []
-    @State private var sort: AlbumSort = .title
+    @State private var sort = AlbumSort(stored: Looks.shared.albumSort.isEmpty ? UserDefaults.standard.string(forKey: "larsen.albums.last") ?? "" : Looks.shared.albumSort)
     @State private var unplayed = false
     @State private var rated = false
     @State private var loading = false
     @State private var exhausted = false
     @State private var errorText: String?
     private let page: UInt32 = 120
-    private let columns = [GridItem(.adaptive(minimum: 150), spacing: 16)]
+    private var columns: [GridItem] { [GridItem(.adaptive(minimum: Looks.shared.column(150)), spacing: 16)] }
 
     var body: some View {
         ScrollView {
@@ -166,14 +166,7 @@ struct AlbumsGridView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Picker("Trier par", selection: $sort) {
-                        Text("Titre").tag(AlbumSort.title)
-                        Text("Artiste").tag(AlbumSort.artist)
-                        Text("Année").tag(AlbumSort.year)
-                        Text("Ajout récent").tag(AlbumSort.recentlyAdded)
-                        Text("Écoute récente").tag(AlbumSort.recentlyPlayed)
-                        Text("Plus écoutés").tag(AlbumSort.mostPlayed)
-                        Text("Note").tag(AlbumSort.rating)
-                        Text("Aléatoire").tag(AlbumSort.random)
+                        ForEach(AlbumSort.choices, id: \.1) { Text($0.2).tag($0.0) }
                     }
                     Section("Filtrer") {
                         Toggle("Non écoutés", isOn: $unplayed)
@@ -186,6 +179,7 @@ struct AlbumsGridView: View {
             }
         }
         .refreshable { await reload() }
+        .onChange(of: sort) { _, s in UserDefaults.standard.set(s.stored, forKey: "larsen.albums.last") }
         .task(id: "\(model.libraryTaskID)|\(String(describing: sort))|\(unplayed)|\(rated)") { await reload() }
     }
 

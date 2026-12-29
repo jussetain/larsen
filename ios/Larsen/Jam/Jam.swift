@@ -1,10 +1,7 @@
-// Écoute à plusieurs : l'iPhone rejoint une session lancée sur un ordinateur (mêmes messages que
-// ui/jam.js). L'hôte décide de la file et de la lecture ; ici, on suit : sa file est reflétée avec
-// nos propres copies des titres, et la position recalée au-delà de 1,5 s d'écart.
-//
-// Lancer une session depuis l'iPhone n'est pas proposé : iOS suspend la page qui porte la connexion
-// dès que l'app n'est plus à l'écran, et tous les invités seraient coupés. Pour un invité, la lecture
-// continue sur les titres déjà reçus, et tout se recale au retour dans l'app.
+// Écoute à plusieurs : l'iPhone lance une session (JamHost) ou rejoint celle d'un autre Larsen
+// (mêmes messages que ui/jam.js). L'hôte décide de la file et de la lecture ; l'invité suit : la
+// file de l'hôte est reflétée avec nos propres copies des titres, et la position recalée au-delà
+// de 1,5 s d'écart.
 
 import Foundation
 import Observation
@@ -36,6 +33,14 @@ final class Jam {
         didSet { UserDefaults.standard.set(name, forKey: "larsen.jam.name") }
     }
     var active: Bool { phase != .idle }
+    /// Session lancée ici : nous sommes l'hôte.
+    private(set) var host: JamHost?
+    /// Titres à suivre qu'un nouvel invité n'a pas (question posée à l'hôte).
+    var missing: JamHost.Missing?
+    /// Page « Écoute à plusieurs » ouverte : c'est elle qui pose la question.
+    var panel = false
+    /// Titres refusés pendant la session (clé du titre → qui ne l'a pas) : grisés dans les listes.
+    private(set) var unavailable: [String: [String]] = [:]
 
     private unowned let model: AppModel
     private unowned let player: Player
@@ -78,10 +83,84 @@ final class Jam {
         code = c
         key = Self.random(12)
         note = nil
-        (items, members, found, local, requests) = ([], [], [:], [:], [:])
-        (seq, version, now, me, tries, clock) = (0, 0, "", "", 0, JamClock())
+        reset()
         phase = .connecting
         connect()
+        run()
+    }
+
+    func leave() {
+        guard active else { return }
+        if let host { host.close() } else { send(["t": "bye"]) }
+        end(nil)
+    }
+
+    /// Lance une session : notre file, à partir du titre en cours, devient celle de tous.
+    func start() {
+        guard !active else { return }
+        note = nil
+        reset()
+        phase = .connecting
+        openSession(tries: 3)
+        run()
+    }
+
+    private func openSession(tries: Int) {
+        code = Self.random(6)
+        channel?.close()
+        let ch = JamChannel { [weak self] e in
+            guard let self, self.active else { return }
+            switch e {
+            // Page relancée par iOS : les invités reviennent d'eux-mêmes, sous le même code.
+            case .hosting where self.host != nil: break
+            case .closed: self.host?.allLeft()
+            case .failed where self.host != nil:
+                let code = self.code
+                Task {
+                    try? await Task.sleep(for: .seconds(3))
+                    if self.host != nil, self.code == code { self.channel?.host("larsen-jam-" + code.lowercased()) }
+                }
+            case .hosting: self.opened()
+            case .from(let line, let m): self.host?.receive(m, from: line)
+            case .left(let line): self.host?.left(line)
+            // Code déjà pris : on en tire un autre.
+            case .failed("unavailable-id") where tries > 1: self.openSession(tries: tries - 1)
+            case .failed(let type): self.end(Self.explain(type))
+            default: break
+            }
+        }
+        channel = ch
+        ch.host("larsen-jam-" + code.lowercased())
+    }
+
+    private func opened() {
+        let shown = Self.clean(name.trimmingCharacters(in: .whitespaces).isEmpty ? "iPhone" : name)
+        phase = .joined
+        (canControl, canEdit) = (true, true)
+        host = JamHost(jam: self, model: model, player: player, name: shown,
+                       send: { [weak self] in self?.channel?.send($0, to: $1) }, hangUp: { [weak self] in self?.channel?.hangUp($0) })
+        show([Member(id: "host", name: shown, host: true, away: false)])
+        model.toast("Session lancée · code \(code)")
+    }
+
+    func show(_ people: [Member]) { members = people }
+
+    func learn(_ list: [(String, [String])]) {
+        for (k, who) in list where !k.isEmpty && unavailable.count < 2000 { unavailable[k] = who }
+    }
+
+    /// Participants qui n'ont pas ce titre (vide hors session).
+    func missing(_ t: Track) -> [String] {
+        guard !unavailable.isEmpty else { return [] }
+        return unavailable[Self.key(jamTrack(t: t))] ?? []
+    }
+
+    private func reset() {
+        (items, members, found, local, requests, unavailable, missing) = ([], [], [:], [:], [:], [:], nil)
+        (seq, version, now, me, tries, clock) = (0, 0, "", "", 0, JamClock())
+    }
+
+    private func run() {
         timer = Task { [weak self] in
             var n = 0
             while !Task.isCancelled {
@@ -90,12 +169,6 @@ final class Jam {
                 self?.beat(n)
             }
         }
-    }
-
-    func leave() {
-        guard active else { return }
-        send(["t": "bye"])
-        end(nil)
     }
 
     private func connect() {
@@ -116,7 +189,9 @@ final class Jam {
             try? await Task.sleep(for: .milliseconds(300))
             ch?.close()
         }
-        let joined = phase == .joined || phase == .reconnecting
+        let joined = host == nil && (phase == .joined || phase == .reconnecting)
+        (host, missing, unavailable) = (nil, nil, [:])
+        (canControl, canEdit) = (false, false)
         phase = .idle
         members = []
         note = reason
@@ -144,6 +219,7 @@ final class Jam {
             lastMessage = Date()
             receive(m)
         case .closed: lost()
+        case .hosting, .from, .left: break
         case .failed(let type):
             if phase == .reconnecting { lost() } else { end(Self.explain(type)) }
         }
@@ -176,8 +252,8 @@ final class Jam {
 
     private func send(_ m: [String: Any]) { channel?.send(m) }
     private func ping() { send(["t": "ping", "id": 1, "c": Self.nowMs]) }
-    private static var nowMs: Double { (Date().timeIntervalSince1970 * 1000).rounded() }
-    private static func random(_ n: Int) -> String { String((0..<n).map { _ in "ABCDEFGHJKMNPQRSTUVWXYZ23456789".randomElement()! }) }
+    static var nowMs: Double { (Date().timeIntervalSince1970 * 1000).rounded() }
+    static func random(_ n: Int) -> String { String((0..<n).map { _ in "ABCDEFGHJKMNPQRSTUVWXYZ23456789".randomElement()! }) }
 
     private func receive(_ m: [String: Any]) {
         switch m["t"] as? String {
@@ -214,6 +290,10 @@ final class Jam {
                 send(["t": "avail", "req": req, "ok": ok])
             }
         case "result": result(m)
+        case "na":
+            learn((m["list"] as? [[String: Any]] ?? []).prefix(200).map {
+                (String(($0["k"] as? String ?? "").prefix(200)), ($0["who"] as? [Any] ?? []).prefix(20).map(Self.clean))
+            })
         case "notice":
             switch m["code"] as? String {
             case "no-control": model.toast("Seul l'hôte commande la lecture dans cette session")
@@ -237,8 +317,7 @@ final class Jam {
     private func roster(_ m: [String: Any]) {
         members = (m["members"] as? [[String: Any]] ?? []).prefix(20).compactMap { o in
             guard let id = o["id"] as? String else { return nil }
-            let n = String((o["name"] as? String ?? "").prefix(32))
-            return Member(id: id, name: n.isEmpty ? "Invité" : n, host: o["host"] as? Bool ?? false, away: o["away"] as? Bool ?? false)
+            return Member(id: id, name: Self.clean(o["name"]), host: o["host"] as? Bool ?? false, away: o["away"] as? Bool ?? false)
         }
         settings(m["settings"])
     }
@@ -257,7 +336,21 @@ final class Jam {
         mirror()
     }
 
-    private static func number(_ v: Any?) -> Double {
+    /// Nom reçu d'un participant : court, sans caractère de contrôle.
+    static func clean(_ v: Any?) -> String {
+        let n = String((v as? String ?? "").unicodeScalars.filter { $0.value >= 32 }.map(Character.init).prefix(32)).trimmingCharacters(in: .whitespaces)
+        return n.isEmpty ? "Invité" : n
+    }
+
+    /// Titre tel qu'il circule entre participants.
+    static func message(_ t: JamTrack) -> [String: Any] {
+        ["title": t.title, "artist": t.artist, "album": t.album, "durationMs": t.durationMs, "guid": t.guid, "mbid": t.mbid, "srv": t.srv, "rk": t.rk, "kind": t.kind]
+    }
+
+    /// Même clé que l'ordinateur (dkey).
+    static func key(_ t: JamTrack) -> String { "\(t.kind)|\(t.srv)|\(t.rk)" }
+
+    static func number(_ v: Any?) -> Double {
         let d = (v as? NSNumber)?.doubleValue ?? 0
         return d.isFinite ? d : 0
     }
@@ -275,7 +368,7 @@ final class Jam {
 
     private func id(_ t: JamTrack) -> String { "\(t.kind)|\(t.srv)|\(t.rk)|\(t.title)" }
 
-    private func lookup(_ t: JamTrack) -> Task<Track?, Never> {
+    func lookup(_ t: JamTrack) -> Task<Track?, Never> {
         let k = id(t)
         if let r = found[k] { return r }
         let core = model.core, libs = model.libraries.map(\.id)
@@ -283,7 +376,7 @@ final class Jam {
         found[k] = task
         Task {
             local[k] = .some(await task.value)
-            if active { mirror() }
+            if active, host == nil { mirror() }
         }
         return task
     }
@@ -329,6 +422,10 @@ final class Jam {
 
     private func beat(_ n: Int) {
         guard phase == .joined else { return }
+        if let host {
+            if n % 3 == 0, !host.guests.isEmpty { host.sync() }
+            return
+        }
         if n % 10 == 0 { ping() }
         if playing, player.isPlaying { syncPosition() }
         if Date().timeIntervalSince(lastMessage) > 25 { lost() }
@@ -345,14 +442,21 @@ final class Jam {
     /// Propose des titres ; l'hôte vérifie que tous les participants les ont. `mode` : now, next, end.
     func propose(_ tracks: [Track], mode: String) {
         guard phase == .joined else { return model.toast("Pas de connexion à l'hôte de la session") }
-        let list = tracks.filter { $0.sourceId != Player.absent }.prefix(mode == "now" ? 25 : 100).map(jamTrack)
+        let mine = tracks.filter { $0.sourceId != Player.absent }.prefix(mode == "now" ? 25 : 100)
+        let list = mine.map(jamTrack)
         guard !list.isEmpty else { return }
+        if let host {
+            if host.guests.contains(where: { !$0.away }) { model.toast(Self.checking(list)) }
+            Task {
+                let r = await host.propose(Array(zip(list, mine)), mode: mode)
+                tell(ok: r.ok, title: list[0].title, refused: r.refused)
+            }
+            return
+        }
         let req = Self.random(8)
         requests[req] = list[0].title
-        model.toast(list.count > 1 ? "Vérification de \(list.count) titres auprès des participants…" : "Vérification de « \(list[0].title) » auprès des participants…")
-        send(["t": "propose", "req": req, "mode": mode == "now" && !canControl ? "next" : mode, "items": list.map { t in
-            ["title": t.title, "artist": t.artist, "album": t.album, "durationMs": t.durationMs, "guid": t.guid, "mbid": t.mbid, "srv": t.srv, "rk": t.rk, "kind": t.kind] as [String: Any]
-        }])
+        model.toast(Self.checking(list))
+        send(["t": "propose", "req": req, "mode": mode == "now" && !canControl ? "next" : mode, "items": list.map(Self.message)])
         Task {
             try? await Task.sleep(for: .seconds(45))
             if requests.removeValue(forKey: req) != nil { model.toast("L'hôte n'a pas répondu") }
@@ -369,11 +473,19 @@ final class Jam {
     private func result(_ m: [String: Any]) {
         guard let title = requests.removeValue(forKey: m["req"] as? String ?? "") else { return }
         let ok = Int(Self.number(m["ok"]))
-        let refused = m["refused"] as? [[String: Any]] ?? []
+        let refused = (m["refused"] as? [[String: Any]] ?? []).map { (title: $0["title"] as? String ?? "", who: $0["who"] as? [String] ?? []) }
+        tell(ok: ok, title: title, refused: refused)
+    }
+
+    private static func checking(_ list: [JamTrack]) -> String {
+        list.count > 1 ? "Vérification de \(list.count) titres auprès des participants…" : "Vérification de « \(list[0].title) » auprès des participants…"
+    }
+
+    private func tell(ok: Int, title: String, refused: [(title: String, who: [String])]) {
         if let first = refused.first {
-            let who = Array(Set(refused.flatMap { $0["who"] as? [String] ?? [] })).sorted().joined(separator: ", ")
-            let what = refused.count > 1 ? "\(refused.count) titres indisponibles" : "« \(first["title"] as? String ?? "") » indisponible"
-            model.toast("\(what) pour \(who)")
+            let who = Array(Set(refused.flatMap(\.who))).sorted().joined(separator: ", ")
+            let what = refused.count > 1 ? "\(refused.count) titres indisponibles" : "« \(first.title) » indisponible"
+            model.toast("\(what) pour \(who)\(ok > 0 ? " · \(ok) ajouté\(ok > 1 ? "s" : "")" : "")")
         } else if ok > 0 {
             model.toast(ok > 1 ? "\(ok) titres ajoutés à la session" : "« \(title) » ajouté à la session")
         }

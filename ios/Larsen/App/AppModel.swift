@@ -113,7 +113,7 @@ final class AppModel {
 
     // MARK: Lecture
 
-    /// Normalisation du volume (ReplayGain) : on atténue les titres trop forts. Auto par défaut ;
+    /// Normalisation du volume (ReplayGain) : titres trop forts baissés, trop calmes remontés. Auto par défaut ;
     /// qui avait coupé l'ancien interrupteur garde « Désactivé ».
     var volumeMode: VolumeMode = {
         let d = UserDefaults.standard
@@ -121,6 +121,11 @@ final class AppModel {
         return d.object(forKey: "larsen.normalize") as? Bool == false ? .off : .auto
     }() {
         didSet { UserDefaults.standard.set(volumeMode.stored, forKey: "larsen.volume") }
+    }
+
+    /// Pré-amplification, en dB (-12…+12), ajoutée à la normalisation sans dépasser le pic du titre.
+    var preampDb = UserDefaults.standard.double(forKey: "larsen.preamp") {
+        didSet { UserDefaults.standard.set(preampDb, forKey: "larsen.preamp") }
     }
 
     /// Compte Last.fm connecté (nom d'utilisateur), lu dans le cœur.
@@ -175,7 +180,7 @@ final class AppModel {
         core = LarsenCore(dataDir: dir.path, secrets: secrets)
         ArtworkLoader.shared.core = core
         offline = Offline(core: core)
-        selectedLibraryID = UserDefaults.standard.string(forKey: "larsen.library")
+        selectedLibraryID = Looks.shared.library.isEmpty ? UserDefaults.standard.string(forKey: "larsen.library") : Looks.shared.library
         reload()
         if hasSources {
             Task {
@@ -283,6 +288,16 @@ final class AppModel {
         selectedLibraryID = id
         UserDefaults.standard.set(id, forKey: "larsen.library")
         autoSyncIndex()
+    }
+
+    /// Demande au serveur de rechercher les fichiers ajoutés ou modifiés.
+    func scan(_ lib: Library) async {
+        do {
+            try await core.scanLibrary(libraryId: lib.id)
+            toast("Analyse de « \(lib.title) » lancée sur le serveur")
+        } catch {
+            toast(describe(error))
+        }
     }
 
     func removeSource(_ source: SourceInfo) {

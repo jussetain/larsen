@@ -113,19 +113,37 @@ pub enum Leveling {
     Album,
 }
 
-/// Facteur de volume (ReplayGain), entre 0 et 1 : on atténue ce qui est trop fort, on n'amplifie
-/// jamais. Gain manquant : l'autre sert.
-pub fn volume_factor(mode: Leveling, in_order: bool, track_db: Option<f64>, album_db: Option<f64>) -> f32 {
+/// Volume mesuré d'un titre : gains en dB (façon ReplayGain), pics linéaires (1 = pleine échelle).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Gains {
+    pub track: Option<f64>,
+    pub album: Option<f64>,
+    pub track_peak: Option<f64>,
+    pub album_peak: Option<f64>,
+}
+
+/// Titre dont le volume n'a pas été mesuré : atténuation moyenne prudente, en dB.
+pub const UNKNOWN_DB: f64 = -6.0;
+/// Bornes du réglage « Pré-amplification », en dB (pas de 0,5).
+pub const PREAMP_MAX: f64 = 12.0;
+
+/// Correction de volume d'un titre, en dB : on baisse ce qui est trop fort et on remonte ce qui
+/// est trop calme, sans jamais dépasser le pic connu du titre (pas de saturation). Gain ou pic
+/// manquant : celui de l'album ou du titre sert à l'autre. `in_order` : album lu dans l'ordre.
+pub fn level_db(mode: Leveling, in_order: bool, g: Gains, preamp: f64) -> f64 {
     let album = match mode {
-        Leveling::Off => return 1.0,
+        Leveling::Off => return 0.0,
         Leveling::Track => false,
         Leveling::Album => true,
         Leveling::Auto => in_order,
     };
-    match if album { album_db.or(track_db) } else { track_db.or(album_db) } {
-        Some(g) if g.is_finite() && g < 0.0 => 10f64.powf(g / 20.0) as f32,
-        _ => 1.0,
-    }
+    let ok = |x: Option<f64>| x.filter(|v| v.is_finite());
+    let pick = |t: Option<f64>, a: Option<f64>| if album { ok(a).or(ok(t)) } else { ok(t).or(ok(a)) };
+    let Some(gain) = pick(g.track, g.album) else { return UNKNOWN_DB };
+    let preamp = if preamp.is_finite() { preamp.clamp(-PREAMP_MAX, PREAMP_MAX) } else { 0.0 };
+    let want = gain + preamp;
+    let safe = pick(g.track_peak, g.album_peak).filter(|p| *p > 0.0).map_or(want, |p| want.min(-20.0 * p.log10()));
+    safe.clamp(-24.0, 12.0)
 }
 
 /* ───────────── Qualité vidéo ───────────── */
@@ -264,11 +282,31 @@ mod tests {
         assert!(album_in_order(Some(s("a", "X", 1, 2)), x, None) && album_in_order(None, x, Some(s("a", "X", 1, 4))));
         assert!(album_in_order(None, s("a", "X", 1, 9), Some(s("a", "X", 2, 1))), "disque suivant");
         assert!(!album_in_order(Some(s("a", "X", 1, 8)), x, Some(s("a", "Y", 1, 4))));
-        let v = |m, o, t, a| (volume_factor(m, o, t, a) * 1000.0).round() as u32;
-        let (t, a) = (Some(-6.0), Some(-12.0));
-        assert_eq!([v(Leveling::Off, true, t, a), v(Leveling::Track, true, t, a), v(Leveling::Album, false, t, a)], [1000, 501, 251]);
-        assert_eq!([v(Leveling::Auto, true, t, a), v(Leveling::Auto, false, t, a)], [251, 501]);
-        assert_eq!([v(Leveling::Album, false, t, None), v(Leveling::Track, false, Some(5.0), None)], [501, 1000], "gain manquant ; jamais d'amplification");
+        // Mêmes cas que l'ordinateur : mode, dans l'ordre, titre, album, pic titre, pic album, pré-ampli → dB.
+        use Leveling::*;
+        let g = |track, album, track_peak, album_peak| Gains { track, album, track_peak, album_peak };
+        for (m, o, x, pre, want, why) in [
+            (Off, true, g(Some(-6.0), Some(-12.0), None, None), 6.0, 0.0, "désactivé"),
+            (Track, true, g(Some(-6.0), Some(-12.0), None, None), 0.0, -6.0, "titre"),
+            (Album, false, g(Some(-6.0), Some(-12.0), None, None), 0.0, -12.0, "album"),
+            (Auto, true, g(Some(-6.0), Some(-12.0), None, None), 0.0, -12.0, "auto, dans l'ordre"),
+            (Auto, false, g(Some(-6.0), Some(-12.0), None, None), 0.0, -6.0, "auto, mélangé"),
+            (Album, false, g(Some(-6.0), None, None, None), 0.0, -6.0, "album inconnu : titre"),
+            (Track, false, g(None, Some(-9.0), None, None), 0.0, -9.0, "titre inconnu : album"),
+            (Track, false, Gains::default(), 6.0, -6.0, "jamais mesuré : -6 dB, sans pré-ampli"),
+            (Track, false, g(Some(5.0), None, None, None), 0.0, 5.0, "titre calme remonté"),
+            (Track, false, g(Some(5.0), None, Some(0.5), None), 0.0, 5.0, "sous le pic (6,02 dB)"),
+            (Track, false, g(Some(9.0), None, Some(0.5), None), 0.0, 6.0206, "arrêté au pic"),
+            (Track, false, g(Some(-6.0), None, Some(1.0), None), 12.0, 0.0, "pré-ampli arrêté au pic"),
+            (Track, false, g(Some(3.0), None, None, Some(1.0)), 0.0, 0.0, "pic du titre inconnu : celui de l'album"),
+            (Album, false, g(Some(1.0), Some(4.0), Some(0.5), Some(1.0)), 0.0, 0.0, "pic de l'album en mode album"),
+            (Track, false, g(Some(-6.0), None, Some(1.1), None), 12.0, -0.8279, "pic au-dessus de la pleine échelle"),
+            (Track, false, g(Some(-30.0), None, None, None), 0.0, -24.0, "plancher"),
+            (Track, false, g(Some(10.0), None, None, None), 40.0, 12.0, "plafond"),
+            (Track, false, g(Some(5.0), None, Some(0.0), None), 0.0, 5.0, "pic nul ignoré"),
+        ] {
+            assert!((level_db(m, o, x, pre) - want).abs() < 0.001, "{why} : {}", level_db(m, o, x, pre));
+        }
         assert_eq!(Leveling::default(), Leveling::Auto);
     }
 

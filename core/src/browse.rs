@@ -107,6 +107,20 @@ impl LarsenCore {
         on_rt(async move { i.albums(&library_id, sort, &filter, offset, limit.clamp(1, 500)).await }).await
     }
 
+    /// Demande au serveur de rechercher les fichiers ajoutés ou modifiés (réservé à son propriétaire
+    /// chez Plex, à un administrateur chez Subsonic : le serveur refuse sinon).
+    pub async fn scan_library(&self, library_id: String) -> Res<()> {
+        let i = self.inner.clone();
+        on_rt(async move {
+            match parse_library(&library_id)? {
+                Lib::Plex { source, section } => i.plex_get(&source, &format!("/library/sections/{section}/refresh")).await?,
+                Lib::Subsonic { source } => i.ss_call(&source, "startScan", &[]).await?,
+            };
+            Ok(())
+        })
+        .await
+    }
+
     /// Vue Titres. Subsonic : A–Z (ordre du serveur, search3) et Aléatoire seulement, vide sinon.
     pub async fn tracks(&self, library_id: String, sort: TrackSort, offset: u32, limit: u32) -> Res<Vec<Track>> {
         let i = self.inner.clone();

@@ -155,7 +155,8 @@ private func rgbToHSL(_ c: [Int]) -> (h: Double, s: Double, l: Double) {
 /// Lumières d'une pochette : un accent (textes et commandes actives) et trois couleurs d'ambiance
 /// pour le fond.
 struct AuraPalette: Equatable {
-    var accent: Color
+    /// Accent tiré de la pochette.
+    var cover: Color
     var c1: Color
     var c2: Color
     var c3: Color
@@ -164,7 +165,7 @@ struct AuraPalette: Equatable {
     static let rest = AuraPalette(accent: .auraAccent, c1: Color(hex: 0x1f7f7c), c2: Color(hex: 0xdd4b34), c3: Color(hex: 0xf0b23c))
 
     init(accent: Color, c1: Color, c2: Color, c3: Color) {
-        self.accent = accent
+        cover = accent
         self.c1 = c1
         self.c2 = c2
         self.c3 = c3
@@ -177,12 +178,17 @@ struct AuraPalette: Equatable {
         let sat = p.s < 12 ? p.s : max(p.s, 55)
         let sat2 = q.s < 12 ? q.s : max(q.s, 45)
         // Accent lumineux sur fond sombre, plus profond sur fond clair (contraste du texte).
-        accent = .dynamic(dark: .readable(p.h, sat, clamp(p.l, 62, 74), dark: true),
+        cover = .dynamic(dark: .readable(p.h, sat, clamp(p.l, 62, 74), dark: true),
                           light: .readable(p.h, sat, clamp(p.l, 32, 40), dark: false))
         c1 = .hsl(p.h, sat, clamp(p.l, 42, 58))
         c2 = .hsl(q.h, sat2, clamp(q.l, 30, 50))
         c3 = .hsl(p.h + 30, sat, clamp(p.l, 58, 70))
     }
+}
+
+extension AuraPalette {
+    /// Accent à afficher : la couleur fixe des réglages, sinon celle de la pochette.
+    @MainActor var accent: Color { Looks.shared.fixed ?? cover }
 }
 
 extension UIImage {
@@ -324,6 +330,7 @@ struct AuraBackground: View {
     /// Intensité des halos : 1 dans les pages, plus dans le lecteur plein écran.
     var intensity: Double = 1
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    private var ambient: Double { Looks.shared.ambient.factor }
 
     var body: some View {
         GeometryReader { geo in
@@ -332,8 +339,8 @@ struct AuraBackground: View {
                 // La taille arrive parfois nulle au premier passage : les halos (et leur dérive,
                 // une animation infinie figée sur ses valeurs de départ) n'apparaissent qu'avec
                 // une vraie taille, et repartent de zéro si elle change (rotation).
-                if geo.size.width > 0 && geo.size.height > 0 && !reduceTransparency {
-                    AuraHalos(size: geo.size, palette: palette, intensity: intensity)
+                if geo.size.width > 0 && geo.size.height > 0 && !reduceTransparency && ambient > 0 {
+                    AuraHalos(size: geo.size, palette: palette, intensity: intensity * ambient)
                         .id("\(Int(geo.size.width))x\(Int(geo.size.height))")
                 }
                 AuraGrain()
@@ -359,7 +366,7 @@ private struct AuraHalos: View {
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
 
     /// La dérive tourne seulement au premier plan, hors économie d'énergie et « Réduire les animations ».
-    private var moving: Bool { !reduceMotion && !lowPower && phase == .active }
+    private var moving: Bool { !reduceMotion && !Looks.shared.still && !lowPower && phase == .active }
 
     var body: some View {
         let w = size.width, h = size.height
@@ -536,7 +543,8 @@ struct AuraGlassGroup<Content: View>: View {
 /// Appui : 0,97 ; rien si les animations sont réduites.
 private struct AuraPress: ViewModifier {
     let pressed: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var systemStill
+    private var reduceMotion: Bool { systemStill || Looks.shared.still }
 
     func body(content: Content) -> some View {
         content
@@ -612,7 +620,8 @@ struct AuraPressStyle: ButtonStyle {
 struct EqualizerBars: View {
     var color: Color
     var active: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var systemStill
+    private var reduceMotion: Bool { systemStill || Looks.shared.still }
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1 / 30, paused: !active || reduceMotion)) { ctx in

@@ -2,6 +2,7 @@
 // Il s'applique au son décodé, par un MTAudioProcessingTap posé sur chaque élément du lecteur. iOS
 // ne le permet pas sur un flux HLS (la conversion en direct de Plex) : `Player.equalizerState` le dit.
 
+import Accelerate
 import AVFoundation
 import MediaToolbox
 import os
@@ -94,9 +95,23 @@ final class EqualizerSettings: Sendable {
     func read() -> [Float]? { target.withLockIfAvailable { $0 } }
 }
 
+/// Amplification d'un titre trop calme, au-dessus de 1 (baisser passe par le volume du lecteur).
+/// Partagée entre l'écran et le fil audio.
+final class ItemBoost: Sendable {
+    private let value = OSAllocatedUnfairLock<Float>(initialState: 1)
+    var current: Float {
+        get { value.withLock { $0 } }
+        set { value.withLock { $0 = max(1, newValue) } }
+    }
+    /// Lu par le fil audio, sans attente.
+    func read() -> Float? { value.withLockIfAvailable { $0 } }
+}
+
 /// État d'un traitement (un par élément du lecteur), touché par le seul fil audio.
-private final class EqualizerTap {
+final class EqualizerTap {
     let settings: EqualizerSettings
+    let boost: ItemBoost
+    private var gain: Float = 1
     var rate = 44_100.0
     var usable = false
     private var gains = [Float](repeating: 0, count: 10)
@@ -105,13 +120,14 @@ private final class EqualizerTap {
     private var z = [Float](repeating: 0, count: 8 * 10 * 2)
     private var pre: Float = 1
 
-    init(settings: EqualizerSettings) { self.settings = settings }
+    init(settings: EqualizerSettings, boost: ItemBoost) { (self.settings, self.boost) = (settings, boost) }
 
     func prepare(_ f: AudioStreamBasicDescription) {
         rate = f.mSampleRate
         usable = f.mFormatID == kAudioFormatLinearPCM && f.mFormatFlags & kAudioFormatFlagIsFloat != 0 && f.mBitsPerChannel == 32
         z = z.map { _ in 0 }
         gains = settings.read() ?? gains
+        gain = boost.read() ?? gain
         rebuild()
     }
 
@@ -134,14 +150,23 @@ private final class EqualizerTap {
             }
             rebuild()
         }
-        guard gains.contains(where: { $0 != 0 }) else { return }
+        if let want = boost.read(), want != gain {
+            let d = want - gain
+            gain = abs(d) < 0.01 ? want : gain + d * 0.3
+        }
+        let filtered = gains.contains(where: { $0 != 0 })
+        guard filtered || gain != 1 else { return }
         var channel = 0
         for b in UnsafeMutableAudioBufferListPointer(list) {
             guard let data = b.mData?.assumingMemoryBound(to: Float.self) else { continue }
             let stride = Int(b.mNumberChannels)
             let n = min(frames, Int(b.mDataByteSize) / (4 * max(1, stride)))
             for c in 0..<stride where channel < 8 {
-                run(data + c, stride: stride, count: n, channel: channel)
+                if filtered {
+                    run(data + c, stride: stride, count: n, channel: channel)
+                } else {
+                    vDSP_vsmul(data + c, stride, &gain, data + c, stride, vDSP_Length(n))
+                }
                 channel += 1
             }
         }
@@ -149,7 +174,8 @@ private final class EqualizerTap {
 
     private func run(_ p: UnsafeMutablePointer<Float>, stride: Int, count: Int, channel: Int) {
         z.withUnsafeMutableBufferPointer { z in
-            for n in 0..<count { p[n * stride] *= pre }
+            var k = pre * gain
+            vDSP_vsmul(p, stride, &k, p, stride, vDSP_Length(count))
             for i in 0..<10 {
                 let f = filters[i]
                 if f == Biquad() { continue }
@@ -171,11 +197,11 @@ private final class EqualizerTap {
 enum EqualizerMix {
     /// Traitement à poser sur un élément (`audioMix`) ; nil si le média ne montre pas sa piste audio
     /// (HLS).
-    static func make(for asset: AVAsset, settings: EqualizerSettings) async -> sending AVAudioMix? {
+    static func make(for asset: AVAsset, settings: EqualizerSettings, boost: ItemBoost) async -> sending AVAudioMix? {
         guard let track = try? await asset.loadTracks(withMediaType: .audio).first else { return nil }
         var callbacks = MTAudioProcessingTapCallbacks(
             version: kMTAudioProcessingTapCallbacksVersion_0,
-            clientInfo: Unmanaged.passRetained(EqualizerTap(settings: settings)).toOpaque(),
+            clientInfo: Unmanaged.passRetained(EqualizerTap(settings: settings, boost: boost)).toOpaque(),
             init: { _, info, storage in storage.pointee = info },
             finalize: { tap in Unmanaged<EqualizerTap>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).release() },
             prepare: { tap, _, format in

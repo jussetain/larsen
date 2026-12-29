@@ -240,11 +240,13 @@ private struct ProgressRing: View {
 
 /// Feuilles ouvertes depuis n'importe quel menu : ajout à une playlist, infos techniques.
 struct GlobalSheets: ViewModifier {
+    @Environment(Jam.self) private var jam
     @Environment(AppModel.self) private var model
     var active = true
 
     func body(content: Content) -> some View {
         content
+            .modifier(JamQuestion(active: active && !jam.panel))
             .sheet(item: Binding(get: { active ? model.playlistRequest : nil }, set: { model.playlistRequest = $0 })) { r in
                 PlaylistPickerSheet(request: r)
             }
