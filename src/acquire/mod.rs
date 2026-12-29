@@ -124,7 +124,13 @@ impl Acquire {
 
     /// Fournisseur utilisable : service branché et interrupteur ouvert ; sinon le message « indisponible ».
     async fn provider(&self, gl: &Listens) -> Result<Provider, String> {
-        let s = gl.service().await.ok_or_else(|| UNAVAILABLE_CFG.to_string())?;
+        let mut s = gl.service().await.ok_or_else(|| UNAVAILABLE_CFG.to_string())?;
+        // Recherche coupée sur la source liée : l'ancien réglage, s'il vise un autre serveur et la garde ouverte, la fournit.
+        if !s.acquire {
+            if let Some(o) = gl.other().await.filter(|o| o.acquire) {
+                s = o;
+            }
+        }
         let p = provider_of(&s, &self.http).ok_or_else(|| UNAVAILABLE_CFG.to_string())?;
         if !s.acquire {
             return Err(UNAVAILABLE_OFF.into());

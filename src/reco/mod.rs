@@ -53,6 +53,23 @@ const USER_AGENT: &str = concat!("Larsen/", env!("CARGO_PKG_VERSION"), " ( https
 const KINDS: [&str; 2] = ["listenbrainz", "url"];
 /// Id de la source gregoarr dérivée du Service musical.
 pub(crate) const SERVICE_ID: &str = "gregoarr";
+/// Source dérivée de l'ancien réglage quand il vise un autre serveur que la source gregoarr liée.
+pub(crate) const OTHER_ID: &str = "gregoarr-autre";
+fn is_service(id: &str) -> bool {
+    id == SERVICE_ID || id == OTHER_ID
+}
+/// Les services branchés : celui dont tout découle, et l'ancien réglage s'il vise un autre serveur.
+#[derive(Default)]
+struct Svcs {
+    main: Option<Service>,
+    other: Option<Service>,
+}
+impl Svcs {
+    /// Le service dont découle cette source de recommandations.
+    fn of(&self, id: &str) -> Option<&Service> {
+        if id == OTHER_ID { self.other.as_ref() } else { self.main.as_ref() }
+    }
+}
 /// Fichier importé : au-delà, on refuse (une playlist de 5 Mo, c'est déjà des dizaines de milliers de titres).
 const MAX_IMPORT: usize = 5 * 1024 * 1024;
 
@@ -195,11 +212,14 @@ impl Reco {
 
     /// Toutes les sources : celle du Service musical (en premier) puis celles de reco.json, avec le
     /// service branché (pour sa clé).
-    async fn all(&self, gl: &Listens) -> (Vec<SourceCfg>, Option<Service>) {
-        let svc = gl.service().await;
-        let mut list: Vec<SourceCfg> = derived(svc.as_ref()).into_iter().collect();
+    async fn all(&self, gl: &Listens) -> (Vec<SourceCfg>, Svcs) {
+        let svcs = Svcs { main: gl.service().await, other: gl.other().await };
+        let mut list: Vec<SourceCfg> = derived(svcs.main.as_ref()).into_iter().collect();
+        if let Some(o) = svcs.other.as_ref().filter(|o| o.kind == "gregoarr") {
+            list.push(SourceCfg { id: OTHER_ID.into(), kind: "gregoarr".into(), name: "gregoarr (autre serveur)".into(), enabled: o.daily, url: o.url.clone(), ..Default::default() });
+        }
         list.extend(self.sources.lock().unwrap().iter().cloned());
-        (list, svc)
+        (list, svcs)
     }
 
     /* ── Trousseau ── */
@@ -237,7 +257,7 @@ impl Reco {
     /// Secret à utiliser pour une source : la clé du Service musical pour la source qui en découle,
     /// sinon le sien.
     async fn secret_for(&self, s: &SourceCfg, svc: Option<&Service>) -> Option<String> {
-        if s.id == SERVICE_ID {
+        if is_service(&s.id) {
             return svc.map(|v| v.key.clone());
         }
         self.secret(&s.id).await
@@ -295,7 +315,7 @@ impl Reco {
     async fn fetch_with(&self, s: &SourceCfg, secret: Option<String>, svc: Option<&Service>) -> Result<Vec<RecoPlaylist>, String> {
         let name = if s.name.is_empty() { s.kind.as_str() } else { s.name.as_str() };
         let list = match s.kind.as_str() {
-            "gregoarr" if svc.is_some_and(|v| v.bearer && s.id == SERVICE_ID) => {
+            "gregoarr" if svc.is_some_and(|v| v.bearer && s.id == SERVICE_ID) && s.id != OTHER_ID => {
                 let (v, base) = (svc.unwrap(), norm_url(&s.url));
                 let keep = |id: &str, pos: u64| format!("{base}/api/music/playlists/{id}/tracks/{pos}");
                 let mut out = Vec::new();
@@ -422,7 +442,7 @@ impl Reco {
     }
 
     async fn view(&self, s: &SourceCfg) -> SourceView {
-        let managed = s.id == SERVICE_ID;
+        let managed = is_service(&s.id);
         // Source du Service musical : présente seulement s'il est branché, donc avec une clé.
         let has_secret = managed || self.secret(&s.id).await.is_some();
         let st = self.status.lock().unwrap().get(&s.id).cloned().unwrap_or_default();
@@ -514,7 +534,7 @@ pub struct SourceIn {
 /// Vérifie et normalise une source saisie.
 fn validate(s: SourceIn) -> Result<SourceCfg, String> {
     let kind = s.kind.trim().to_string();
-    if kind == "gregoarr" || s.id.as_deref() == Some(SERVICE_ID) {
+    if kind == "gregoarr" || s.id.as_deref().is_some_and(is_service) {
         return Err(MANAGED.into());
     }
     if !KINDS.contains(&kind.as_str()) {
@@ -593,7 +613,7 @@ pub async fn reco_save(source: SourceIn, secret: Option<String>, st: State<'_, R
 
 #[tauri::command]
 pub async fn reco_remove(id: String, st: State<'_, Reco>) -> Result<(), String> {
-    if id == SERVICE_ID {
+    if is_service(&id) {
         return Err(MANAGED.into());
     }
     st.sources.lock().unwrap().retain(|s| s.id != id);
@@ -623,10 +643,10 @@ pub async fn reco_test(source: SourceIn, secret: Option<String>, st: State<'_, R
 /// résolus quand c'est possible, et les erreurs par source (une source en panne n'empêche pas les autres).
 #[tauri::command]
 pub async fn reco_get(app: State<'_, App>, gl: State<'_, Listens>, st: State<'_, Reco>) -> Result<RecoAll, String> {
-    let (mut list, svc) = st.all(&gl).await;
+    let (mut list, svcs) = st.all(&gl).await;
     list.retain(|s| s.enabled);
     let jobs = list.iter().map(|s| {
-        let (st, svc) = (&*st, svc.as_ref());
+        let (st, svc) = (&*st, svcs.of(&s.id));
         async move {
             let secret = st.secret_for(s, svc).await;
             let r = tokio::time::timeout(Duration::from_secs(60), st.fetch_with(s, secret, svc)).await.unwrap_or_else(|_| Err("Délai dépassé".into()));
@@ -677,12 +697,13 @@ pub async fn reco_keep(uid: String, position: u64, kept: bool, gl: State<'_, Lis
     if url.is_empty() {
         return Err("Cette source ne permet pas de garder des titres".into());
     }
-    let (all, svc) = st.all(&gl).await;
+    let (all, svcs) = st.all(&gl).await;
     let s = all.into_iter().find(|s| s.id == src && s.enabled).ok_or("Cette source est désactivée")?;
-    let secret = st.secret_for(&s, svc.as_ref()).await;
+    let svc = svcs.of(&s.id);
+    let secret = st.secret_for(&s, svc).await;
     let mut rb = st.http.put(&url).json(&json!({ "kept": kept })).timeout(Duration::from_secs(15));
     match (s.kind.as_str(), secret) {
-        ("gregoarr", Some(k)) if s.id == SERVICE_ID && svc.as_ref().is_some_and(|v| v.bearer) => rb = rb.bearer_auth(k),
+        ("gregoarr", Some(k)) if s.id == SERVICE_ID && svc.is_some_and(|v| v.bearer) => rb = rb.bearer_auth(k),
         ("gregoarr", Some(k)) => rb = rb.header("X-Api-Key", k),
         ("url", Some(v)) if !s.header.trim().is_empty() => rb = rb.header(s.header.trim(), v),
         _ => {}

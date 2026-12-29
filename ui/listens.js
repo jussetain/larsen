@@ -21,7 +21,10 @@
   let ST = null; // dernier état renvoyé par Rust
 
   const refreshStatus = async () => { try { ST = await call('listens_status'); } catch { ST = null; } paint(); return ST; };
-  const active = () => !!(ST?.enabled && ST.plugged);
+  // Ce que la section de réglages montre et modifie : l’ancien réglage. Quand une source gregoarr est
+  // liée il n’existe plus, sauf s’il vise un autre serveur (ST.legacy) : il reste alors actif et visible.
+  const V = () => (ST?.linked ? ST.legacy : ST);
+  const active = () => !!((ST?.enabled && ST.plugged) || ST?.legacy?.enabled);
 
   /* ── Mesure de l'écoute en cours ── */
   let cur = null; // { key, play: {...}, listened, last }
@@ -45,9 +48,9 @@
   }
   function send(play, srv = '') {
     if (!active()) return;
-    // Titre lu depuis la source gregoarr elle-même : le serveur le compte déjà (scrobble Subsonic). Une seule fois suffit.
-    if (ST.linked && srv && srv === ST.source) return;
-    call('listens_add', { play }).then(refreshStatus).catch(() => {});
+    // La source du titre part avec l’écoute : lu depuis la source gregoarr liée, son serveur l’a déjà compté
+    // (scrobble Subsonic) et Rust ne le lui renvoie pas ; un autre serveur branché le reçoit quand même.
+    call('listens_add', { play, fromSource: srv || null }).then(refreshStatus).catch(() => {});
   }
   function persist() {
     if (cur && cur.listened >= 3) localStorage.setItem(PENDING_KEY, JSON.stringify({ ...cur.play, listened: Math.round(cur.listened) }));
@@ -102,34 +105,34 @@
   ];
   const when = (s) => (s ? new Date(s * 1000).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'jamais');
   function plugHtml() {
-    if (!ST) return '<p class="set-faint">Indisponible.</p>';
-    if (!ST.plugged) return `<div class="lst-state"><span class="set-dot"></span><span>Non branché : renseignez l’adresse et la clé${ST.url && !ST.has_key ? ' (clé manquante)' : ''}. Les réglages ci-dessous s’appliqueront dès qu’il le sera.</span></div>`;
-    return `<div class="lst-state"><span class="set-dot local"></span><span>Branché à ${esc(kindOf(ST.kind)[1])} · ${esc(ST.url)}</span></div>`;
+    if (!V()) return '<p class="set-faint">Indisponible.</p>';
+    if (!V().plugged) return `<div class="lst-state"><span class="set-dot"></span><span>Non branché : renseignez l’adresse et la clé${V().url && !V().has_key ? ' (clé manquante)' : ''}. Les réglages ci-dessous s’appliqueront dès qu’il le sera.</span></div>`;
+    return `<div class="lst-state"><span class="set-dot local"></span><span>Branché à ${esc(kindOf(V().kind)[1])} · ${esc(V().url)}</span></div>`;
   }
   function sendHtml() {
-    if (!ST?.plugged || !ST.enabled) return '';
-    const dot = ST.last_error ? 'off' : ST.last_ok ? 'local' : 'relay';
+    if (!V()?.plugged || !V().enabled) return '';
+    const dot = V().last_error ? 'off' : V().last_ok ? 'local' : 'relay';
     return `<div class="lst-state"><span class="set-dot ${dot}"></span>
-      <span>${ST.last_error ? `Erreur : ${esc(ST.last_error)}` : ST.last_ok ? `Dernier envoi : ${esc(when(ST.last_ok))}` : 'En attente du premier envoi'}</span></div>
-      ${ST.pending || ST.sent_total ? `<p class="set-faint">${ST.pending ? `${ST.pending} écoute${ST.pending > 1 ? 's' : ''} en attente d’envoi. ` : ''}${ST.sent_total ? `${ST.sent_total} écoute${ST.sent_total > 1 ? 's' : ''} ajoutée${ST.sent_total > 1 ? 's' : ''} depuis l’activation.` : ''}</p>` : ''}
-      ${ST.rejected?.length ? `<p class="set-faint">Refusées au dernier envoi : ${ST.rejected.map(esc).join(' · ')}</p>` : ''}`;
+      <span>${V().last_error ? `Erreur : ${esc(V().last_error)}` : V().last_ok ? `Dernier envoi : ${esc(when(V().last_ok))}` : 'En attente du premier envoi'}</span></div>
+      ${V().pending || V().sent_total ? `<p class="set-faint">${V().pending ? `${V().pending} écoute${V().pending > 1 ? 's' : ''} en attente d’envoi. ` : ''}${V().sent_total ? `${V().sent_total} écoute${V().sent_total > 1 ? 's' : ''} ajoutée${V().sent_total > 1 ? 's' : ''} depuis l’activation.` : ''}</p>` : ''}
+      ${V().rejected?.length ? `<p class="set-faint">Refusées au dernier envoi : ${V().rejected.map(esc).join(' · ')}</p>` : ''}`;
   }
   function paint() {
     const plug = document.querySelector('[data-lst="plug"]');
     if (plug) plug.innerHTML = plugHtml();
     const box = document.querySelector('[data-lst="status"]');
     if (box) box.innerHTML = sendHtml();
-    for (const [k] of SWITCHES) document.querySelector(`[data-lst="sw"][data-opt="${k}"]`)?.setAttribute('aria-checked', String(!!ST?.[k]));
+    for (const [k] of SWITCHES) document.querySelector(`[data-lst="sw"][data-opt="${k}"]`)?.setAttribute('aria-checked', String(!!V()?.[k]));
   }
   function settingsSection() {
     // gregoarr est une source : écoutes, découvertes et demandes se règlent sur elle (Réglages › Sources).
-    if (ST?.linked) return '';
-    const s = ST || {};
+    if (ST?.linked && !ST.legacy) return '';
+    const s = V() || {};
     const kind = kindOf(s.kind);
     const swRow = ([k, title, hint]) => `<div class="set-row"><div class="set-lbl"><div class="set-t">${title}</div><p>${hint}</p>${k === 'enabled' ? `<div data-lst="status">${sendHtml()}</div>` : ''}</div>
         <div class="set-ctl"><button class="sw" role="switch" aria-checked="${!!s[k]}" data-lst="sw" data-opt="${k}" aria-label="${esc(title)}"><i></i></button></div></div>`;
     return `<h3 class="set-group">Service musical</h3>
-      <p class="set-note set-faint">Branchez Larsen à votre service musical auto-hébergé : il peut recevoir vos écoutes, vous préparer des découvertes et télécharger ce qui manque à votre bibliothèque. Chaque usage se coupe séparément. Réglage avancé : si votre gregoarr est déjà dans vos sources, tout ceci est automatique et ce réglage disparaît.</p>
+      <p class="set-note set-faint">Branchez Larsen à votre service musical auto-hébergé : il peut recevoir vos écoutes, vous préparer des découvertes et télécharger ce qui manque à votre bibliothèque. ${ST?.linked ? 'Ce service vise un autre serveur que votre source gregoarr : il continue de recevoir vos écoutes et de proposer ses découvertes, en plus d’elle. ' : ''}Chaque usage se coupe séparément. Réglage avancé : si votre gregoarr est déjà dans vos sources, tout ceci est automatique et ce réglage disparaît.</p>
       <div class="set-row"><div class="set-lbl"><div class="set-t">Logiciel</div></div>
         <div class="set-ctl"><select class="sel" id="lstKind" aria-label="Logiciel du service musical">${KINDS.map(([v, l]) => `<option value="${esc(v)}"${v === kind[0] ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></div></div>
       <div class="lf-form lst-form">
@@ -159,16 +162,16 @@
         await call('listens_test', { url, key: keyIn || null });
         toast('Connexion réussie : adresse et clé acceptées');
       } else if (b.dataset.lst === 'sw') {
-        const k = b.dataset.opt, v = !ST?.[k];
+        const k = b.dataset.opt, v = !V()?.[k];
         ST = await call('listens_configure', { [k]: v });
         const label = SWITCHES.find(([x]) => x === k)?.[1] || '';
-        toast(`${label} : ${v ? 'activé' : 'coupé'}${v && !ST?.plugged ? ' (dès que le service sera branché)' : ''}`);
+        toast(`${label} : ${v ? 'activé' : 'coupé'}${v && !V()?.plugged ? ' (dès que le service sera branché)' : ''}`);
         notifyOthers();
       } else {
-        if (url && !keyIn && !ST?.has_key) return toast('Saisissez la clé d’API');
+        if (url && !keyIn && !V()?.has_key) return toast('Saisissez la clé d’API');
         ST = await call('listens_configure', { kind, url, key: keyIn || null });
-        const k = document.getElementById('lstKey'); if (k) { k.value = ''; k.placeholder = ST?.has_key ? 'Clé enregistrée (laisser vide pour la garder)' : kindOf(kind)[2]; }
-        toast(!url ? 'Service musical débranché' : ST?.plugged ? 'Service musical branché' : 'Service musical enregistré');
+        const k = document.getElementById('lstKey'); if (k) { k.value = ''; k.placeholder = V()?.has_key ? 'Clé enregistrée (laisser vide pour la garder)' : kindOf(kind)[2]; }
+        toast(!url ? 'Service musical débranché' : V()?.plugged ? 'Service musical branché' : 'Service musical enregistré');
         notifyOthers();
       }
     } catch (err) { toast(String(err)); } finally { BUSY = false; }

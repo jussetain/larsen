@@ -113,6 +113,8 @@ pub struct Listens {
     http: reqwest::Client,
     cfg: Mutex<Cfg>,
     queue: Mutex<Vec<Value>>,
+    /// Écoutes en attente pour l'ancien réglage quand il vise un autre serveur que la source liée.
+    queue2: Mutex<Vec<Value>>,
     key: Mutex<Option<String>>,
     flushing: tokio_lock::Flag,
     /// Pour retrouver les sources (service unique d'une source gregoarr : greg.rs).
@@ -144,7 +146,8 @@ impl Listens {
     pub fn new(dir: PathBuf, http: reqwest::Client) -> Self {
         let cfg = read_cfg(&dir);
         let queue = std::fs::read(dir.join("listens-queue.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Self { dir, http, cfg: Mutex::new(cfg), queue: Mutex::new(queue), key: Mutex::new(None), flushing: Default::default(), handle: Default::default() }
+        let queue2 = std::fs::read(dir.join("listens-queue-2.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        Self { dir, http, cfg: Mutex::new(cfg), queue: Mutex::new(queue), queue2: Mutex::new(queue2), key: Mutex::new(None), flushing: Default::default(), handle: Default::default() }
     }
     fn save_cfg(&self) {
         let data = serde_json::to_vec_pretty(&*self.cfg.lock().unwrap()).unwrap_or_default();
@@ -155,6 +158,12 @@ impl Listens {
         let data = serde_json::to_vec(&*self.queue.lock().unwrap()).unwrap_or_default();
         let _ = std::fs::create_dir_all(&self.dir);
         let _ = std::fs::write(self.dir.join("listens-queue.json"), data);
+        let q2 = self.queue2.lock().unwrap();
+        if q2.is_empty() {
+            let _ = std::fs::remove_file(self.dir.join("listens-queue-2.json"));
+        } else {
+            let _ = std::fs::write(self.dir.join("listens-queue-2.json"), serde_json::to_vec(&*q2).unwrap_or_default());
+        }
     }
     /// Copie de la config (sans la clé).
     pub(crate) fn cfg(&self) -> Cfg {
@@ -194,6 +203,15 @@ impl Listens {
         }
         let key = self.key().await;
         service_of(&self.cfg.lock().unwrap(), key)
+    }
+    /// L'ancien réglage quand une source gregoarr est liée et qu'il vise un AUTRE serveur : il reste
+    /// alors un service à part entière (écoutes, découvertes, réglage visible) à côté de la source.
+    /// Même serveur : None, la source le remplace.
+    pub(crate) async fn other(&self) -> Option<Service> {
+        let main = self.service().await.filter(|s| !s.source.is_empty())?;
+        let key = self.key().await;
+        let leg = service_of(&self.cfg.lock().unwrap(), key)?;
+        (!crate::greg::same_server(&leg.url, &main.url)).then_some(leg)
     }
     /// Reprend une clé d'API si aucune n'est enregistrée (migration au lancement d'une ancienne
     /// source gregoarr des recommandations : reco/mod.rs). Appel bloquant, une seule fois.
@@ -251,36 +269,56 @@ impl Listens {
         }
     }
 
-    /// Envoie la file par lots. Ne fait rien si l'option est coupée, sans clé, ou si un envoi est déjà en cours.
+    /// Envoie les files par lots. Ne fait rien si l'option est coupée, sans clé, ou si un envoi est déjà en cours.
     pub async fn flush(&self) {
-        let svc = self.service().await;
-        let (enabled, url) = match &svc {
-            Some(s) => (s.plays, s.url.clone()),
-            None => { let c = self.cfg.lock().unwrap(); (c.enabled, c.url.clone()) }
-        };
-        if !enabled || url.is_empty() || self.queue.lock().unwrap().is_empty() || !self.flushing.try_take() {
+        let (main, other) = (self.service().await, self.other().await);
+        if !self.flushing.try_take() {
             return;
         }
-        let bearer = svc.as_ref().is_some_and(|s| s.bearer);
-        let Some(key) = svc.map(|s| s.key) else {
-            self.cfg.lock().unwrap().last_error = "Clé d'API manquante".into();
-            self.save_cfg();
-            self.flushing.release();
-            return;
-        };
+        // Plus d'autre serveur : ses écoutes en attente suivent l'ancien réglage s'il est redevenu le service, sinon elles n'ont plus de destinataire.
+        if other.is_none() && !self.queue2.lock().unwrap().is_empty() {
+            let rest: Vec<Value> = self.queue2.lock().unwrap().drain(..).collect();
+            if main.as_ref().is_some_and(|s| s.source.is_empty()) {
+                self.queue.lock().unwrap().extend(rest);
+            }
+            self.save_queue();
+        }
+        match &main {
+            Some(s) if s.plays => self.send(&self.queue, s, other.is_none()).await,
+            Some(_) => {}
+            None => {
+                let wanted = { let c = self.cfg.lock().unwrap(); c.enabled && !c.url.is_empty() };
+                if wanted && !self.queue.lock().unwrap().is_empty() {
+                    self.cfg.lock().unwrap().last_error = "Clé d'API manquante".into();
+                    self.save_cfg();
+                }
+            }
+        }
+        if let Some(s) = other.filter(|s| s.plays) {
+            self.send(&self.queue2, &s, true).await;
+        }
+        self.flushing.release();
+    }
+
+    /// Vide une file vers un service. `stats` : l'état affiché dans l'ancien réglage (dernier envoi,
+    /// erreur, refus) est celui de ce service.
+    async fn send(&self, queue: &Mutex<Vec<Value>>, svc: &Service, stats: bool) {
         loop {
-            let batch: Vec<Value> = { self.queue.lock().unwrap().iter().take(BATCH).cloned().collect() };
+            let batch: Vec<Value> = { queue.lock().unwrap().iter().take(BATCH).cloned().collect() };
             if batch.is_empty() {
                 break;
             }
-            match self.post(&url, &key, bearer, &batch).await {
+            match self.post(&svc.url, &svc.key, svc.bearer, &batch).await {
                 Ok(v) => {
                     {
-                        let mut q = self.queue.lock().unwrap();
+                        let mut q = queue.lock().unwrap();
                         let n = batch.len().min(q.len());
                         q.drain(..n);
                     }
                     self.save_queue();
+                    if !stats {
+                        continue;
+                    }
                     let mut c = self.cfg.lock().unwrap();
                     c.last_ok = now();
                     c.last_error.clear();
@@ -297,13 +335,14 @@ impl Listens {
                     self.save_cfg();
                 }
                 Err(e) => {
-                    self.cfg.lock().unwrap().last_error = e;
-                    self.save_cfg();
+                    if stats {
+                        self.cfg.lock().unwrap().last_error = e;
+                        self.save_cfg();
+                    }
                     break;
                 }
             }
         }
-        self.flushing.release();
     }
 }
 
@@ -349,18 +388,30 @@ pub struct Status {
     source: String,
     /// Le serveur ne propose pas de découvertes à ce compte : rien à expliquer ni à régler.
     reco_unavailable: bool,
+    /// L'ancien réglage, quand il vise un autre serveur que la source liée : il reste actif et visible.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    legacy: Option<Box<Status>>,
 }
 
 #[tauri::command]
 pub async fn listens_status(st: State<'_, Listens>) -> Result<Status, String> {
     let pending = st.queue.lock().unwrap().len();
     let c = st.cfg();
+    let other = st.other().await;
+    let legacy = other.as_ref().map(|o| {
+        Box::new(Status {
+            kind: o.kind.clone(), url: c.url.clone(), has_key: true, plugged: true, enabled: c.enabled, daily: c.daily, acquire: c.acquire,
+            pending: st.queue2.lock().unwrap().len(), last_ok: c.last_ok, last_error: c.last_error.clone(), sent_total: c.sent_total, rejected: c.rejected.clone(),
+            linked: false, weekly: false, source: String::new(), reco_unavailable: false, legacy: None,
+        })
+    });
     // Service d'une source gregoarr : ses interrupteurs font foi (aucune adresse ni clé à saisir).
     if let Some(s) = st.service().await.filter(|s| !s.source.is_empty()) {
         let reco_unavailable = st.handle.get().is_some_and(|h| h.state::<crate::greg::Greg>().feats(&s.source).is_some_and(|f| !f.has("daily") && !f.has("weekly")));
         return Ok(Status {
             source: s.source.clone(),
             reco_unavailable,
+            legacy,
             kind: s.kind, url: s.url, has_key: true, plugged: true, enabled: s.plays, daily: s.daily, acquire: s.acquire,
             pending, last_ok: c.last_ok, last_error: c.last_error, sent_total: c.sent_total, rejected: c.rejected, linked: true, weekly: s.weekly,
         });
@@ -370,6 +421,7 @@ pub async fn listens_status(st: State<'_, Listens>) -> Result<Status, String> {
     let plugged = service_of(&c, key).is_some();
     let kind = if c.kind.is_empty() { KINDS[0].to_string() } else { c.kind };
     Ok(Status {
+        legacy: None,
         linked: false,
         weekly: false,
         source: String::new(),
@@ -449,22 +501,28 @@ pub async fn listens_test(url: String, key: Option<String>, st: State<'_, Listen
 
 /// Ajoute une écoute à la file (format de l'API) et tente l'envoi.
 #[tauri::command]
-pub async fn listens_add(play: Value, st: State<'_, Listens>) -> Result<(), String> {
-    let on = match st.service().await {
+pub async fn listens_add(play: Value, from_source: Option<String>, st: State<'_, Listens>) -> Result<(), String> {
+    let main = st.service().await;
+    let other = st.other().await.is_some_and(|o| o.plays);
+    // Titre lu depuis la source gregoarr liée : son serveur le compte déjà (scrobble Subsonic), on ne le lui renvoie pas.
+    let counted = main.as_ref().is_some_and(|s| !s.source.is_empty() && from_source.as_deref() == Some(s.source.as_str()));
+    let on = !counted && match &main {
         Some(s) => s.plays,
         None => st.cfg().enabled,
     };
-    if !on {
+    if !on && !other {
         return Ok(());
     }
     if play["artist"].as_str().unwrap_or("").is_empty() || play["title"].as_str().unwrap_or("").is_empty() {
         return Err("Écoute incomplète".into());
     }
-    {
-        let mut q = st.queue.lock().unwrap();
-        q.push(play);
-        let over = q.len().saturating_sub(MAX_QUEUE);
-        q.drain(..over);
+    for (q, wanted) in [(&st.queue, on), (&st.queue2, other)] {
+        if wanted {
+            let mut q = q.lock().unwrap();
+            q.push(play.clone());
+            let over = q.len().saturating_sub(MAX_QUEUE);
+            q.drain(..over);
+        }
     }
     st.save_queue();
     st.flush().await;
