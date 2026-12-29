@@ -416,12 +416,25 @@
     if (!r || !r.d.keepable || (r.t && trackKey(r.t) !== trackKey(item))) return [];
     return ['-', { label: r.d.kept ? 'Ne plus garder' : `Garder dans « ${plTitle(plOf(uid))} »`, icon: 'pin', on: !!r.d.kept, run: () => keep(uid, r.d.position) }];
   });
+  // Page Playlists : les découvertes du jour et de la semaine en tête, comme sur iPhone, sauf si
+  // une playlist du même titre y est déjà (celle que le service écrit dans Plex).
+  function listDiscoveries(root) {
+    if ($('.reco-listed', root)) return;
+    const titles = [...root.querySelectorAll('.card:not(.reco-card) .card-title')].map((e) => e.textContent.trim());
+    const mine = PLS.filter((p) => (isDaily(p) || isWeekly(p)) && window.OndeRules.recoListed(plTitle(p), titles));
+    if (!mine.length) return;
+    const html = mine.map((p) => smallCard(p).replace('class="card reco-card"', 'class="card reco-card reco-listed"')).join('');
+    const grid = $('.page .grid', root);
+    if (grid) return grid.insertAdjacentHTML('afterbegin', html);
+    $('.page .empty', root)?.remove();
+    $('.page-head', root)?.insertAdjacentHTML('afterend', `<div class="grid">${html}</div>`);
+  }
   // Page Playlists : import d'un fichier à côté de « Nouvelle playlist depuis la file ».
   const basePlaylists = VIEWS.playlists;
   if (basePlaylists) {
     VIEWS.playlists = async (arg) => {
       const out = await basePlaylists(arg);
-      return { html: out.html, after: (root) => { out.after?.(root); $('.page-head', root)?.insertAdjacentHTML('beforeend', `<button class="btn-pill" data-act="reco-import">${I.fileIn}Importer…</button>`); } };
+      return { html: out.html, after: (root) => { out.after?.(root); $('.page-head', root)?.insertAdjacentHTML('beforeend', `<button class="btn-pill" data-act="reco-import">${I.fileIn}Importer…</button>`); listDiscoveries(root); } };
     };
   }
 

@@ -56,5 +56,8 @@
     return Math.min(12, Math.max(-24, safe));
   }
 
-  return { sameAlbum, follows, albumInOrder, fadeBetween, levelDb, UNKNOWN_DB, playbackDone, lastfmDue };
+  // Découvertes du jour et de la semaine en tête de la page Playlists : le service écrit aussi
+  // celle de la semaine dans Plex ; si une playlist porte déjà ce titre, une seule ligne suffit.
+  const recoListed = (title, titles) => !(titles || []).includes(title);
+  return { recoListed, sameAlbum, follows, albumInOrder, fadeBetween, levelDb, UNKNOWN_DB, playbackDone, lastfmDue };
 });

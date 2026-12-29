@@ -62,3 +62,9 @@ test('volume : mêmes cas que level_db (mode, dans l’ordre, titre, album, pic 
   assert.equal(R.levelDb('track', false, g(NaN, -9, Infinity, null), NaN), -9);
   assert.equal(R.levelDb('track', false, undefined, 0), -6);
 });
+
+test('découvertes en tête des playlists : pas deux fois le même titre', () => {
+  assert.equal(R.recoListed('Découvertes de la semaine', ['Rock', 'Découvertes de la semaine']), false);
+  assert.equal(R.recoListed('Découvertes du jour', ['Rock', 'Découvertes de la semaine']), true);
+  assert.equal(R.recoListed('Découvertes du jour', undefined), true);
+});
