@@ -37,6 +37,59 @@ fn cache() -> &'static Mutex<Vec<(String, Transcode)>> {
     C.get_or_init(|| Mutex::new(Vec::new()))
 }
 
+/* Images déjà servies (pochettes, affiches) : WebView2 ne garde pas les réponses d'un protocole
+   maison, donc sans cette mémoire chaque retour sur une page redemandait toutes ses images au
+   serveur. Bornée en taille ; la plus anciennement servie sort la première. Une heure au plus. */
+const IMG_CAP: usize = 32 * 1024 * 1024;
+const IMG_MAX: usize = 1024 * 1024;
+const IMG_TTL: Duration = Duration::from_secs(3600);
+
+#[derive(Default)]
+struct ImgCache {
+    map: std::collections::HashMap<String, (Arc<Vec<u8>>, String, std::time::Instant, u64)>,
+    bytes: usize,
+    tick: u64,
+}
+impl ImgCache {
+    fn get(&mut self, k: &str) -> Option<(Arc<Vec<u8>>, String)> {
+        self.tick += 1;
+        let tick = self.tick;
+        if self.map.get(k).is_some_and(|e| e.2.elapsed() > IMG_TTL) {
+            self.bytes -= self.map.remove(k).map_or(0, |e| e.0.len());
+        }
+        self.map.get_mut(k).map(|e| {
+            e.3 = tick;
+            (e.0.clone(), e.1.clone())
+        })
+    }
+    fn put(&mut self, k: String, bytes: &[u8], ct: &str, cap: usize) {
+        if bytes.is_empty() || bytes.len() > IMG_MAX.min(cap) {
+            return;
+        }
+        self.tick += 1;
+        if let Some(old) = self.map.insert(k, (Arc::new(bytes.to_vec()), ct.to_string(), std::time::Instant::now(), self.tick)) {
+            self.bytes -= old.0.len();
+        }
+        self.bytes += bytes.len();
+        while self.bytes > cap {
+            let Some(oldest) = self.map.iter().min_by_key(|(_, e)| e.3).map(|(k, _)| k.clone()) else { break };
+            self.bytes -= self.map.remove(&oldest).map_or(0, |e| e.0.len());
+        }
+    }
+}
+fn images() -> &'static Mutex<ImgCache> {
+    static C: OnceLock<Mutex<ImgCache>> = OnceLock::new();
+    C.get_or_init(Default::default)
+}
+fn image(bytes: &[u8], ct: &str, head: bool) -> Response<Body> {
+    base(StatusCode::OK)
+        .header("Content-Type", ct)
+        .header("Cache-Control", "max-age=86400")
+        .header("Content-Length", bytes.len().to_string())
+        .body(Cow::Owned(if head { Vec::new() } else { bytes.to_vec() }))
+        .unwrap()
+}
+
 fn base(status: StatusCode) -> tauri::http::response::Builder {
     Response::builder()
         .status(status.as_u16())
@@ -131,6 +184,10 @@ pub async fn serve(
             };
             let dim = |k: &str, d: u32| param(k).and_then(|v| v.parse::<u32>().ok()).unwrap_or(d).clamp(16, 2400);
             let (w, h) = (dim("w", 300), dim("h", 300));
+            let ck = format!("{}|{w}x{h}|{src}", server.machine_id);
+            if let Some((b, ct)) = images().lock().unwrap().get(&ck) {
+                return image(&b, &ct, head);
+            }
             let Ok(u) = reqwest::Url::parse_with_params(
                 &format!("{}/photo/:/transcode", server.uri),
                 [("width", w.to_string().as_str()), ("height", h.to_string().as_str()), ("minSize", "1"), ("upscale", "1"), ("url", src.as_str())],
@@ -149,12 +206,10 @@ pub async fn serve(
                 Ok(r) if r.status().is_success() => {
                     let ct = r.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).filter(|c| c.starts_with("image/")).unwrap_or("image/jpeg").to_string();
                     match r.bytes().await {
-                        Ok(b) => base(StatusCode::OK)
-                            .header("Content-Type", ct)
-                            .header("Cache-Control", "max-age=86400")
-                            .header("Content-Length", b.len().to_string())
-                            .body(Cow::Owned(if head { Vec::new() } else { b.to_vec() }))
-                            .unwrap(),
+                        Ok(b) => {
+                            images().lock().unwrap().put(ck, &b, &ct, IMG_CAP);
+                            image(&b, &ct, head)
+                        }
                         Err(e) => fail(StatusCode::BAD_GATEWAY, e.without_url().to_string()),
                     }
                 }
@@ -341,13 +396,15 @@ pub async fn serve_subsonic(http: Client, conn: Result<crate::subsonic::Conn, St
         "cover" => {
             let Some(id) = param("id").filter(id_ok) else { return fail(StatusCode::BAD_REQUEST, "Identifiant de pochette invalide.") };
             let size = param("size").and_then(|s| s.parse::<u32>().ok()).map(|s| s.clamp(32, 2000));
+            let ck = format!("ss:{}|{}|{id}", c.id, size.unwrap_or(0));
+            if let Some((b, ct)) = images().lock().unwrap().get(&ck) {
+                return image(&b, &ct, head);
+            }
             match crate::subsonic::cover_bytes(&http, &c, &id, size).await {
-                Ok((bytes, ct)) => base(StatusCode::OK)
-                    .header("Content-Type", ct)
-                    .header("Cache-Control", "max-age=86400")
-                    .header("Content-Length", bytes.len().to_string())
-                    .body(Cow::Owned(if head { Vec::new() } else { bytes }))
-                    .unwrap(),
+                Ok((bytes, ct)) => {
+                    images().lock().unwrap().put(ck, &bytes, &ct, IMG_CAP);
+                    image(&bytes, &ct, head)
+                }
                 Err(e) => fail(StatusCode::NOT_FOUND, e),
             }
         }
@@ -460,6 +517,7 @@ pub(crate) async fn transcoded(http: Client, cid: String, s: ServerInfo, rk: Str
 /// Vide le cache des flux transcodés (réglages › « Vider les caches »).
 pub fn clear_cache() {
     cache().lock().unwrap().clear();
+    *images().lock().unwrap() = Default::default();
 }
 
 async fn fetch_transcode(http: Client, cid: String, s: ServerInfo, rk: String, br: u32) -> Result<Arc<Vec<u8>>, String> {
@@ -501,5 +559,28 @@ fn guess_type(key: &str) -> &'static str {
         "wav" => "audio/wav",
         "webm" => "audio/webm",
         _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod img_tests {
+    use super::*;
+
+    #[test]
+    fn memoire_des_images_bornee() {
+        let mut c = ImgCache::default();
+        c.put("a".into(), &[1; 40], "image/jpeg", 100);
+        c.put("b".into(), &[2; 40], "image/png", 100);
+        assert_eq!(c.get("a").map(|(b, ct)| (b.len(), ct)), Some((40, "image/jpeg".to_string())));
+        // « b » est la plus anciennement servie : elle sort quand la place manque.
+        c.put("c".into(), &[3; 40], "image/jpeg", 100);
+        assert!(c.get("b").is_none() && c.get("a").is_some() && c.get("c").is_some());
+        assert_eq!(c.bytes, 80);
+        // Remplacée : pas comptée deux fois. Vide ou trop grosse : pas gardée.
+        c.put("a".into(), &[4; 10], "image/jpeg", 100);
+        assert_eq!(c.bytes, 50);
+        c.put("vide".into(), &[], "image/jpeg", 100);
+        c.put("grosse".into(), &[0; 200], "image/jpeg", 100);
+        assert!(c.get("vide").is_none() && c.get("grosse").is_none());
     }
 }

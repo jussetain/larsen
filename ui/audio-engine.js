@@ -199,7 +199,17 @@
     // upI : index de file pour lequel la platine est préchargée (-1 sinon)
     const d = { id, el, lvl, fade, track: null, upI: -1, transcoding: false, br: 0, capped: false, failed: false, want: false, seq: 0, db: 0, album: false, around: {} };
     FWD.forEach((type) => el.addEventListener(type, () => onDeckEvent(d, type)));
+    el.addEventListener('play', wake);
+    for (const type of ['pause', 'ended', 'error', 'emptied']) el.addEventListener(type, restSoon);
     return d;
+  }
+  /* Plus rien ne joue : le graphe audio (égaliseur, gains) est mis en sommeil après un court délai,
+     sinon il continue de mélanger du silence. Toute lecture le réveille. */
+  let restTimer = 0;
+  function wake() { clearTimeout(restTimer); restTimer = 0; if (ctx.state === 'suspended') ctx.resume(); }
+  function restSoon() {
+    clearTimeout(restTimer);
+    restTimer = setTimeout(() => { if (decks.every((d) => d.el.paused) && ctx.state === 'running') ctx.suspend().catch(() => {}); }, 2000);
   }
   const dur = (d) => { const x = d.el.duration; return Number.isFinite(x) && x > 0 ? x : (d.track?.duration || 0) / 1000; };
   const remaining = (d) => (dur(d) - d.el.currentTime) / (d.el.playbackRate || 1);
