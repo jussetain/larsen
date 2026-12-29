@@ -259,7 +259,7 @@ mod tests {
         assert!(!crate::remote::same(&t.title, &t.artist, &p.tracks[0].title, &p.tracks[0].artist));
     }
 
-    /// Faux service : toujours la même réponse.
+    /// Faux service : toujours la même réponse, et 401 sans la clé d'API, comme gregoarr.
     fn service(status: &'static str, body: &'static str) -> String {
         use std::io::{Read, Write};
         let s = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -267,7 +267,10 @@ mod tests {
         std::thread::spawn(move || {
             for c in s.incoming() {
                 let mut c = c.unwrap();
-                let _ = c.read(&mut [0u8; 4096]);
+                let mut b = [0u8; 4096];
+                let n = c.read(&mut b).unwrap_or(0);
+                let ok = String::from_utf8_lossy(&b[..n]).to_lowercase().contains("x-api-key: k3y\r\n");
+                let (status, body) = if ok { (status, body) } else { ("401 Unauthorized", "") };
                 let _ = write!(c, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
             }
         });
@@ -289,6 +292,10 @@ mod tests {
         assert!(get(service("200 OK", "{}")).is_err(), "clé absente du trousseau");
         assert!(core.daily_enabled(), "le service reste branché sans sa clé");
 
+        // Un gregoarr lié par code a sa propre clé d'appareil, refusée ici : elle ne doit pas servir.
+        core.inner.secrets.set(&crate::store::key_subsonic("ss-g"), "cle-appareil").unwrap();
+        core.inner.update(|c| c.subsonic.push(crate::subsonic::SubCfg { id: "ss-g".into(), name: "g".into(), url: "http://127.0.0.1:9".into(), username: "alice".into(), auth: "apikey".into() }));
+        assert!(get(service("200 OK", "{}")).unwrap_err().to_string().contains("absente"));
         core.inner.secrets.set(KEY_LISTENS, "k3y").unwrap();
         assert_eq!(get(service("204 No Content", "")).unwrap(), None);
         for s in ["401 Unauthorized", "404 Not Found", "502 Bad Gateway"] {

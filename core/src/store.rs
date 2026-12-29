@@ -49,9 +49,11 @@ impl Secrets {
         if let Some(v) = self.cache.lock().unwrap().get(key) {
             return v.clone();
         }
-        let v = self.store.get(key.to_string()).filter(|v| !v.is_empty());
-        self.cache.lock().unwrap().insert(key.to_string(), v.clone());
-        v
+        // Une absence n'est pas retenue : le trousseau est illisible tant que l'iPhone n'a pas été
+        // déverrouillé une fois (app relancée en arrière-plan), et la clé manquerait ensuite.
+        let v = self.store.get(key.to_string()).filter(|v| !v.is_empty())?;
+        self.cache.lock().unwrap().insert(key.to_string(), Some(v.clone()));
+        Some(v)
     }
     pub fn set(&self, key: &str, value: &str) -> Result<(), String> {
         if !self.store.set(key.to_string(), value.to_string()) {
@@ -137,6 +139,13 @@ pub mod tests {
         let mem = Arc::new(MemStore::default());
         let s = Secrets::new(mem.clone());
         assert_eq!(s.get("a"), None);
+        mem.set("b".into(), "2".into());
+        assert_eq!(s.get("b").as_deref(), Some("2"));
+        assert_eq!(s.get("c"), None);
+        mem.set("c".into(), "3".into());
+        assert_eq!(s.get("c").as_deref(), Some("3"), "trousseau redevenu lisible");
+        mem.delete("b".into());
+        mem.delete("c".into());
         s.set("a", "1").unwrap();
         assert_eq!(s.get("a").as_deref(), Some("1"));
         assert_eq!(mem.get("a".into()).as_deref(), Some("1"));
