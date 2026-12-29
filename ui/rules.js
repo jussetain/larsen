@@ -6,7 +6,7 @@
    Un titre est un objet de la page : _srv (serveur), parentRatingKey (album), grandparentTitle
    (artiste de l'album), parentTitle (album), parentIndex (disque), index (numéro).
 
-   API : OndeRules.{ sameAlbum, follows, albumInOrder, fadeBetween, playbackDone, lastfmDue } */
+   API : OndeRules.{ sameAlbum, follows, albumInOrder, fadeBetween, levelDb, playbackDone, lastfmDue } */
 ((root, make) => {
   const api = make();
   if (typeof module === 'object' && module.exports) module.exports = api; else root.OndeRules = api;
@@ -38,5 +38,23 @@
   /** Écoute à envoyer à Last.fm : titre de plus de 30 s, écouté à moitié ou pendant 4 minutes. */
   const lastfmDue = (listenedSecs, durationSecs) => durationSecs > 30 && listenedSecs >= Math.min(durationSecs / 2, 240);
 
-  return { sameAlbum, follows, albumInOrder, fadeBetween, playbackDone, lastfmDue };
+  /* Correction de volume d'un titre, en dB (même règle que `level_db` de index/src/rules.rs) : on
+     baisse ce qui est trop fort et on remonte ce qui est trop calme, sans dépasser le pic connu.
+     mode : off | track | album | auto ; inOrder : album lu dans l'ordre ;
+     g : { track, album, trackPeak, albumPeak } (dB et pics linéaires, absents = null). */
+  const UNKNOWN_DB = -6, PREAMP_MAX = 12;
+  function levelDb(mode, inOrder, g, preamp) {
+    if (mode === 'off') return 0;
+    const album = mode === 'album' || (mode !== 'track' && !!inOrder);
+    const ok = (x) => (typeof x === 'number' && Number.isFinite(x) ? x : null);
+    const pick = (t, a) => (album ? ok(a) ?? ok(t) : ok(t) ?? ok(a));
+    const gain = pick(g?.track, g?.album);
+    if (gain == null) return UNKNOWN_DB;
+    const pre = Number.isFinite(+preamp) ? Math.min(PREAMP_MAX, Math.max(-PREAMP_MAX, +preamp)) : 0;
+    const want = gain + pre, peak = pick(g?.trackPeak, g?.albumPeak);
+    const safe = peak > 0 ? Math.min(want, -20 * Math.log10(peak)) : want;
+    return Math.min(12, Math.max(-24, safe));
+  }
+
+  return { sameAlbum, follows, albumInOrder, fadeBetween, levelDb, UNKNOWN_DB, playbackDone, lastfmDue };
 });

@@ -35,3 +35,30 @@ test('volume Auto : album lu dans l’ordre', () => {
   assert.ok(R.sameAlbum({ _srv: 'a', parentRatingKey: 1, grandparentTitle: 'Björk', parentTitle: 'Début ' }, { _srv: 'b', parentRatingKey: 9, grandparentTitle: 'BJORK', parentTitle: 'debut' }));
   assert.ok(!R.sameAlbum({ _srv: 'a', grandparentTitle: 'A', parentTitle: '' }, { _srv: 'b', grandparentTitle: 'A', parentTitle: '' }), 'album sans nom');
 });
+
+test('volume : mêmes cas que level_db (mode, dans l’ordre, titre, album, pic titre, pic album, pré-ampli → dB)', () => {
+  const g = (track, album, trackPeak, albumPeak) => ({ track, album, trackPeak, albumPeak });
+  for (const [m, o, x, pre, want, why] of [
+    ['off', true, g(-6, -12, null, null), 6, 0, 'désactivé'],
+    ['track', true, g(-6, -12, null, null), 0, -6, 'titre'],
+    ['album', false, g(-6, -12, null, null), 0, -12, 'album'],
+    ['auto', true, g(-6, -12, null, null), 0, -12, 'auto, dans l’ordre'],
+    ['auto', false, g(-6, -12, null, null), 0, -6, 'auto, mélangé'],
+    ['album', false, g(-6, null, null, null), 0, -6, 'album inconnu : titre'],
+    ['track', false, g(null, -9, null, null), 0, -9, 'titre inconnu : album'],
+    ['track', false, {}, 6, -6, 'jamais mesuré : -6 dB, sans pré-ampli'],
+    ['track', false, g(5, null, null, null), 0, 5, 'titre calme remonté'],
+    ['track', false, g(5, null, 0.5, null), 0, 5, 'sous le pic (6,02 dB)'],
+    ['track', false, g(9, null, 0.5, null), 0, 6.0206, 'arrêté au pic'],
+    ['track', false, g(-6, null, 1.0, null), 12, 0, 'pré-ampli arrêté au pic'],
+    ['track', false, g(3, null, null, 1.0), 0, 0, 'pic du titre inconnu : celui de l’album'],
+    ['album', false, g(1, 4, 0.5, 1.0), 0, 0, 'pic de l’album en mode album'],
+    ['track', false, g(-6, null, 1.1, null), 12, -0.8279, 'pic au-dessus de la pleine échelle'],
+    ['track', false, g(-30, null, null, null), 0, -24, 'plancher'],
+    ['track', false, g(10, null, null, null), 40, 12, 'plafond'],
+    ['track', false, g(5, null, 0, null), 0, 5, 'pic nul ignoré'],
+  ]) assert.ok(Math.abs(R.levelDb(m, o, x, pre) - want) < 0.001, `${why} : ${R.levelDb(m, o, x, pre)}`);
+  // Valeurs non finies ignorées, comme côté Rust.
+  assert.equal(R.levelDb('track', false, g(NaN, -9, Infinity, null), NaN), -9);
+  assert.equal(R.levelDb('track', false, undefined, 0), -6);
+});

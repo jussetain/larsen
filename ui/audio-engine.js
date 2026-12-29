@@ -172,15 +172,9 @@
   // Règles communes (ui/rules.js, les mêmes que index/src/rules.rs).
   const { sameAlbum, albumInOrder } = window.OndeRules;
   function levelDb(info, album) {
-    if (cfg.leveling === 'off') return 0;
-    if (!info) return FALLBACK_DB;
-    const g = album ? info.albumGain ?? info.gain : info.gain ?? info.albumGain;
-    const p = album ? info.albumPeak ?? info.peak : info.peak ?? info.albumPeak;
-    if (g == null) return FALLBACK_DB + (+cfg.preamp || 0);
-    // Jamais au-delà du pic : pas de saturation quand on remonte une piste calme (pré-ampli compris).
-    const want = g + (+cfg.preamp || 0);
-    const safe = p > 0 ? Math.min(want, -20 * Math.log10(p)) : want;
-    return clamp(safe, -24, 12);
+    // `album` est déjà décidé par l'appelant (mode et voisin d'album) : la règle commune fait le reste.
+    return window.OndeRules.levelDb(cfg.leveling === 'off' ? 'off' : album ? 'album' : 'track', false,
+      { track: info?.gain, album: info?.albumGain, trackPeak: info?.peak, albumPeak: info?.albumPeak }, cfg.preamp);
   }
 
   /* ── Platines ── */
