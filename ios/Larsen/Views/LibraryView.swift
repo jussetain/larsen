@@ -285,6 +285,10 @@ struct PlaylistsListView: View {
 
     var body: some View {
         List {
+            if model.dailyState != .off {
+                NavigationLink(value: LibraryRoute.daily) { DailyPlaylistRow() }
+                    .auraRow()
+            }
             ForEach(playlists, id: \.uid) { p in
                 NavigationLink(value: p) { PlaylistRow(playlist: p) }
                     .auraRow()

@@ -1,7 +1,13 @@
-// Accueil : films et séries à reprendre ou ajoutés récemment, puis rangées d'albums (ajoutés / écoutés récemment, plus écoutés, mieux notés, à
+// Accueil : Découvertes du jour, films et séries à reprendre ou ajoutés récemment, puis rangées d'albums (ajoutés / écoutés récemment, plus écoutés, mieux notés, à
 // découvrir) et playlists de la bibliothèque choisie.
 
 import SwiftUI
+
+/// Blocs de l'Accueil, dans l'ordre d'affichage. Les Découvertes du jour ouvrent la page : placées
+/// sous les films et séries, elles ne se voyaient plus sans faire défiler.
+enum HomeBlock: CaseIterable {
+    case daily, video, library, albums, playlists
+}
 
 struct HomeView: View {
     @Environment(AppModel.self) private var model
@@ -12,6 +18,7 @@ struct HomeView: View {
     @State private var playlists: [Playlist] = []
     @State private var loading = false
     @State private var errorText: String?
+    @State private var playlistsError: String?
     @State private var showSettings = false
     /// Page ouverte dans les réglages : gardée ici, car iOS reconstruit la feuille quand on tourne,
     /// plie ou déplie.
@@ -28,76 +35,7 @@ struct HomeView: View {
                     .buttonStyle(AuraSecondaryButtonStyle())
                     .padding(.horizontal)
                 }
-                VideoHomeShelves()
-                if let lib = model.selectedLibrary {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("\(greeting) · \(lib.title)")
-                            .auraKicker(player.palette.accent)
-                            .lineLimit(1)
-                        AuraButtonRow {
-                            Button {
-                                Task { await player.shuffleLibrary(lib) }
-                            } label: {
-                                Label("Aléatoire", systemImage: "shuffle")
-                            }
-                            .buttonStyle(AuraPrimaryButtonStyle())
-                            NavigationLink(value: LibraryRoute.liked) {
-                                Label("Titres aimés", systemImage: "heart.fill")
-                            }
-                            .buttonStyle(AuraSecondaryButtonStyle())
-                        }
-                    }
-                    .padding(.horizontal)
-                }
-                if let daily = model.daily, !daily.tracks.isEmpty, HomeRow.shown("daily", hidden) {
-                    DailyCard(daily: daily)
-                }
-                // Dans la page, et non par-dessus : le reste de l'Accueil peut déjà être affiché.
-                if model.selectedLibrary != nil, shelves.isEmpty {
-                    if loading {
-                        AuraSkeleton(shape: .covers, count: 4).padding(.horizontal)
-                    } else if let errorText {
-                        AuraErrorView("Connexion impossible", errorText) { await load() }
-                    }
-                }
-                ForEach(shelves.filter { HomeRow.shown($0.id, hidden) }, id: \.id) { shelf in
-                    ShelfView(shelf: shelf)
-                }
-                if !playlists.isEmpty, HomeRow.shown("playlists", hidden) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Playlists")
-                            .auraTitle()
-                            .padding(.horizontal)
-                            .accessibilityAddTraits(.isHeader)
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            LazyHStack(alignment: .top, spacing: 12) {
-                                ForEach(playlists, id: \.uid) { p in
-                                    NavigationLink(value: p) {
-                                        CoverCard(artwork: p.artwork, title: p.title, subtitle: "\(p.trackCount) titres", placeholder: "music.note.list")
-                                            .frame(width: 150)
-                                    }
-                                    .buttonStyle(AuraPressStyle())
-                                    .contextMenu {
-                                        Button {
-                                            Task { await player.playPlaylist(p) }
-                                        } label: {
-                                            Label("Lire", systemImage: "play")
-                                        }
-                                        Button {
-                                            Task { await player.playPlaylist(p, shuffled: true) }
-                                        } label: {
-                                            Label("Lecture aléatoire", systemImage: "shuffle")
-                                        }
-                                    }
-                                }
-                            }
-                            .scrollTargetLayout()
-                        }
-                        .contentMargins(.horizontal, 16, for: .scrollContent)
-                        .scrollTargetBehavior(.viewAligned)
-            .auraShelfClip()
-                    }
-                }
+                ForEach(HomeBlock.allCases, id: \.self) { block($0) }
             }
             .padding(.top, 4)
             .padding(.bottom, 24)
@@ -153,6 +91,94 @@ struct HomeView: View {
         .task(id: model.revision) { await catalog.load() }
     }
 
+    @ViewBuilder private func block(_ b: HomeBlock) -> some View {
+        switch b {
+        case .daily: if HomeRow.shown("daily", hidden) { DailyHomeSection() }
+        case .video: VideoHomeShelves()
+        case .library: libraryHeader
+        case .albums: albumShelves
+        case .playlists: playlistShelf
+        }
+    }
+
+    @ViewBuilder private var libraryHeader: some View {
+        if let lib = model.selectedLibrary {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("\(greeting) · \(lib.title)")
+                    .auraKicker(player.palette.accent)
+                    .lineLimit(1)
+                AuraButtonRow {
+                    Button {
+                        Task { await player.shuffleLibrary(lib) }
+                    } label: {
+                        Label("Aléatoire", systemImage: "shuffle")
+                    }
+                    .buttonStyle(AuraPrimaryButtonStyle())
+                    NavigationLink(value: LibraryRoute.liked) {
+                        Label("Titres aimés", systemImage: "heart.fill")
+                    }
+                    .buttonStyle(AuraSecondaryButtonStyle())
+                }
+            }
+            .padding(.horizontal)
+        }
+    }
+
+    @ViewBuilder private var albumShelves: some View {
+        // Dans la page, et non par-dessus : le reste de l'Accueil peut déjà être affiché.
+        if model.selectedLibrary != nil, shelves.isEmpty {
+            if loading {
+                AuraSkeleton(shape: .covers, count: 4).padding(.horizontal)
+            } else if let errorText {
+                AuraErrorView("Connexion impossible", errorText) { await load() }
+            }
+        }
+        ForEach(shelves.filter { HomeRow.shown($0.id, hidden) }, id: \.id) { shelf in
+            ShelfView(shelf: shelf)
+        }
+    }
+
+    @ViewBuilder private var playlistShelf: some View {
+        if !playlists.isEmpty, HomeRow.shown("playlists", hidden) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Playlists")
+                    .auraTitle()
+                    .padding(.horizontal)
+                    .accessibilityAddTraits(.isHeader)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 12) {
+                        ForEach(playlists, id: \.uid) { p in
+                            NavigationLink(value: p) {
+                                CoverCard(artwork: p.artwork, title: p.title, subtitle: "\(p.trackCount) titres", placeholder: "music.note.list")
+                                    .frame(width: 150)
+                            }
+                            .buttonStyle(AuraPressStyle())
+                            .contextMenu {
+                                Button {
+                                    Task { await player.playPlaylist(p) }
+                                } label: {
+                                    Label("Lire", systemImage: "play")
+                                }
+                                Button {
+                                    Task { await player.playPlaylist(p, shuffled: true) }
+                                } label: {
+                                    Label("Lecture aléatoire", systemImage: "shuffle")
+                                }
+                            }
+                        }
+                    }
+                    .scrollTargetLayout()
+                }
+                .contentMargins(.horizontal, 16, for: .scrollContent)
+                .scrollTargetBehavior(.viewAligned)
+                .auraShelfClip()
+            }
+        }
+        if playlists.isEmpty, let playlistsError, errorText == nil, HomeRow.shown("playlists", hidden) {
+            AuraErrorView("Playlists indisponibles", playlistsError) { await load() }
+        }
+    }
+
     /// Salutation selon l'heure, en kicker.
     private var greeting: String {
         switch Calendar.current.component(.hour, from: .now) {
@@ -178,7 +204,12 @@ struct HomeView: View {
         } catch {
             errorText = describe(error)
         }
-        playlists = (try? await model.core.playlists(libraryId: lib.id)) ?? playlists
+        do {
+            playlists = try await model.core.playlists(libraryId: lib.id)
+            playlistsError = nil
+        } catch {
+            playlistsError = describe(error)
+        }
     }
 }
 

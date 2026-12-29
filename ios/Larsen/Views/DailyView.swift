@@ -4,6 +4,44 @@
 
 import SwiftUI
 
+/// Ce que l'app sait de la playlist du jour. `off` : service non branché ou option coupée, seul cas
+/// où l'on n'affiche rien.
+enum DailyState: Equatable {
+    case off, loading, empty
+    case failed(String)
+    case ready(DailyPlaylist)
+
+    static func loaded(_ p: DailyPlaylist?) -> DailyState {
+        guard let p, !p.tracks.isEmpty else { return .empty }
+        return .ready(p)
+    }
+
+    /// Échec du chargement : une playlist déjà affichée reste.
+    func failing(_ message: String) -> DailyState {
+        if case .ready = self { self } else { .failed(message) }
+    }
+
+    var playlist: DailyPlaylist? {
+        if case let .ready(p) = self { p } else { nil }
+    }
+
+    /// Explication affichée à la place de la playlist.
+    var note: String? {
+        switch self {
+        case .off, .ready: nil
+        case .loading: "Chargement…"
+        case .empty: "Pas encore de playlist aujourd'hui. Elle arrive chaque matin."
+        case let .failed(m): m
+        }
+    }
+
+    mutating func setKept(id: Int64, position: UInt32, _ kept: Bool) {
+        guard case var .ready(p) = self, p.id == id, let i = p.tracks.firstIndex(where: { $0.position == position }) else { return }
+        p.tracks[i].kept = kept
+        self = .ready(p)
+    }
+}
+
 extension DailyPlaylist {
     /// Titres jouables, dans l'ordre de la playlist.
     var playable: [Track] { tracks.compactMap(\.track) }
@@ -115,6 +153,63 @@ struct DailyCard: View {
     }
 }
 
+/// Découvertes du jour à l'Accueil : la carte, ou la raison de son absence.
+struct DailyHomeSection: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if let daily = model.daily {
+            DailyCard(daily: daily)
+        } else if let note = model.dailyState.note {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Découvertes du jour")
+                    .auraTitle()
+                    .accessibilityAddTraits(.isHeader)
+                Text(note)
+                    .font(.aura(.subheadline, .semibold))
+                    .foregroundStyle(Color.auraMuted)
+                if model.dailyState != .loading {
+                    Button("Réessayer") { Task { await model.loadDaily(force: true) } }
+                        .buttonStyle(AuraSecondaryButtonStyle())
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .background(Color.auraCard, in: RoundedRectangle(cornerRadius: AuraRadius.card, style: .continuous))
+            .padding(.horizontal)
+        }
+    }
+}
+
+/// Découvertes du jour en tête de la page Playlists.
+struct DailyPlaylistRow: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Group {
+                if let first = model.daily?.tracks.first(where: { $0.track?.artwork != nil || $0.cover != nil }) {
+                    DailyCover(item: first)
+                } else {
+                    Image(systemName: "sparkles")
+                        .foregroundStyle(Color.auraMuted)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Color.auraField, in: RoundedRectangle(cornerRadius: AuraRadius.mini, style: .continuous))
+                }
+            }
+            .frame(width: 52, height: 52)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(model.daily?.title ?? "Découvertes du jour").font(.aura(.body, .bold)).lineLimit(1)
+                Text(model.dailyState.note ?? "\(model.daily?.playable.count ?? 0) titres · nouveau chaque matin")
+                    .font(.aura(.subheadline, .semibold))
+                    .foregroundStyle(Color.auraMuted)
+                    .lineLimit(2)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
 struct DailyView: View {
     @Environment(AppModel.self) private var model
     @Environment(Player.self) private var player
@@ -185,7 +280,12 @@ struct DailyView: View {
         .listStyle(.plain)
         .auraScreen()
         .overlay {
-            if model.daily == nil {
+            switch model.dailyState {
+            case .ready: EmptyView()
+            case .loading: AuraSkeleton(shape: .rows).page()
+            case let .failed(m): AuraErrorView("Découvertes indisponibles", m) { await model.loadDaily(force: true) }
+            case .off: AuraEmptyView("Découvertes coupées", systemImage: "sparkles", message: "Branchez le service musical et ouvrez l'option « Découvertes du jour » dans les Réglages.")
+            case .empty:
                 AuraEmptyView("Pas encore de découvertes", systemImage: "sparkles",
                                        message: "La playlist du jour arrive chaque matin.") { await model.loadDaily(force: true) }
             }

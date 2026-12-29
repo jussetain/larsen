@@ -37,7 +37,8 @@ pub async fn fetch(http: &Client, url: &str, key: &str) -> Result<Option<Value>,
         .await
         .map_err(|e| format!("Service injoignable : {}", e.without_url()))?;
     match r.status().as_u16() {
-        204 | 404 => Ok(None),
+        204 => Ok(None),
+        404 => Err("Ce service ne propose pas les Découvertes du jour.".into()),
         200..=299 => r.json::<Value>().await.map(Some).map_err(|e| format!("Réponse illisible : {e}")),
         401 | 403 => Err("Clé d'API refusée.".into()),
         s => Err(format!("Le service a répondu {s}.")),
@@ -106,20 +107,23 @@ pub const SEARCH_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[uniffi::export]
 impl LarsenCore {
-    /// Service configuré ? (historique d'écoute actif, avec adresse et clé)
+    /// Découvertes demandées ? (service musical branché, option ouverte) Une clé absente ne
+    /// compte pas : `daily_playlist` le dit, au lieu de laisser la rangée disparaître.
     pub fn daily_enabled(&self) -> bool {
-        self.inner.cfg().listens.daily && self.inner.daily_service().is_some()
+        let c = self.inner.cfg().listens;
+        c.daily && !c.url.is_empty()
     }
 
     /// Playlist du jour, titres résolus dans les sources de Larsen ; `None` s'il n'y en a pas
-    /// (ou si le service n'est pas configuré).
+    /// (ou si le service n'est pas configuré) ; erreur si la clé manque ou si le service échoue.
     pub async fn daily_playlist(&self) -> Res<Option<DailyPlaylist>> {
         let i = self.inner.clone();
         on_rt(async move {
-            if !i.cfg().listens.daily {
+            let c = i.cfg().listens;
+            if !c.daily || c.url.is_empty() {
                 return Ok(None);
             }
-            let Some((url, key)) = i.daily_service() else { return Ok(None) };
+            let (url, key) = i.daily_service().ok_or("Clé d'API du service musical absente : saisissez-la de nouveau dans les Réglages.")?;
             let Some(v) = fetch(&i.http, &url, &key).await? else { return Ok(None) };
             let (mut p, hints) = parse(&v).ok_or("Playlist du jour illisible.")?;
             let libs: std::sync::Arc<Vec<String>> = std::sync::Arc::new(i.libraries().into_iter().map(|l| l.id).collect());
@@ -221,5 +225,48 @@ mod tests {
         assert!(crate::remote::same(&t.title, &t.artist, &p.tracks[0].title, &p.tracks[0].artist));
         t.title = "Autre".into();
         assert!(!crate::remote::same(&t.title, &t.artist, &p.tracks[0].title, &p.tracks[0].artist));
+    }
+
+    /// Faux service : toujours la même réponse.
+    fn service(status: &'static str, body: &'static str) -> String {
+        use std::io::{Read, Write};
+        let s = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", s.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for c in s.incoming() {
+                let mut c = c.unwrap();
+                let _ = c.read(&mut [0u8; 4096]);
+                let _ = write!(c, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        url
+    }
+
+    /// Une panne se dit : seule une journée sans playlist, ou l'option coupée, ne renvoie rien.
+    #[test]
+    fn jamais_absente_sans_raison() {
+        let dir = std::env::temp_dir().join(format!("larsen-core-test-daily-{}", uuid::Uuid::new_v4().simple()));
+        let core = LarsenCore::new(dir.to_string_lossy().into(), std::sync::Arc::new(crate::store::tests::MemStore::default()));
+        let get = |url: String| {
+            core.inner.update(|c| c.listens.url = url);
+            crate::runtime().block_on(core.daily_playlist())
+        };
+        assert!(!core.daily_enabled(), "aucun service");
+        assert_eq!(get(String::new()).unwrap(), None);
+
+        assert!(get(service("200 OK", "{}")).is_err(), "clé absente du trousseau");
+        assert!(core.daily_enabled(), "le service reste branché sans sa clé");
+
+        core.inner.secrets.set(KEY_LISTENS, "k3y").unwrap();
+        assert_eq!(get(service("204 No Content", "")).unwrap(), None);
+        for s in ["401 Unauthorized", "404 Not Found", "502 Bad Gateway"] {
+            assert!(get(service(s, "")).is_err(), "{s}");
+        }
+        let p = get(service("200 OK", r#"{"id":5,"tracks":[{"position":1,"title":"Un","artist":"A"}]}"#)).unwrap().unwrap();
+        assert_eq!((p.tracks.len(), p.tracks[0].track.is_none()), (1, true), "titre introuvable gardé, sans copie à lire");
+
+        core.inner.update(|c| c.listens.daily = false);
+        assert!(!core.daily_enabled());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -187,35 +187,39 @@ final class AppModel {
 
     // MARK: Découvertes du jour (service compatible gregoarr, optionnel)
 
+    /// État affiché à l'Accueil et parmi les playlists : jamais de disparition sans explication.
+    private(set) var dailyState = DailyState.off
     /// Playlist du jour, titres déjà cherchés dans les sources ; nil sans service ou sans playlist.
-    private(set) var daily: DailyPlaylist?
+    var daily: DailyPlaylist? { dailyState.playlist }
     @ObservationIgnored private var dailyLoadedAt: Date?
 
     /// Recharge la playlist (au lancement, au retour dans l'app, après un réglage). Sans `force`,
     /// pas plus d'une fois toutes les 5 minutes : chaque chargement interroge tous les serveurs.
     func loadDaily(force: Bool = false) async {
         guard hasSources, core.dailyEnabled() else {
-            daily = nil
+            dailyState = .off
             return
         }
         if !force, let t = dailyLoadedAt, Date().timeIntervalSince(t) < 300 { return }
         dailyLoadedAt = Date()
+        if daily == nil { dailyState = .loading }
         do {
-            daily = try await core.dailyPlaylist()
+            dailyState = .loaded(try await core.dailyPlaylist())
         } catch {
+            dailyState = dailyState.failing(describe(error))
             dailyLoadedAt = nil // réessai au prochain retour dans l'app ; playlist connue gardée
         }
     }
 
     /// « Garder » un titre : le service l'ajoute à la bibliothèque (affichage immédiat, annulé en cas d'échec).
     func setDailyKept(position: UInt32, kept: Bool) async {
-        guard let id = daily?.id, let i = daily?.tracks.firstIndex(where: { $0.position == position }) else { return }
-        daily?.tracks[i].kept = kept
+        guard let id = daily?.id else { return }
+        dailyState.setKept(id: id, position: position, kept)
         do {
             try await core.dailyKeep(playlistId: id, position: position, kept: kept)
             toast(kept ? "Gardé : ajouté à la bibliothèque" : "Ne sera pas gardé")
         } catch {
-            if daily?.id == id { daily?.tracks[i].kept = !kept }
+            dailyState.setKept(id: id, position: position, !kept)
             toast(describe(error))
         }
     }
@@ -274,7 +278,7 @@ final class AppModel {
         selectedLibraryID = nil
         UserDefaults.standard.removeObject(forKey: "larsen.library")
         ratings = [:]
-        daily = nil
+        dailyState = .off
         reload()
         toast("Déconnecté")
     }
