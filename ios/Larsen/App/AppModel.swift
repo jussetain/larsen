@@ -189,28 +189,42 @@ final class AppModel {
 
     /// État affiché à l'Accueil et parmi les playlists : jamais de disparition sans explication.
     private(set) var recos: [RecoKind: DailyState] = [:]
-    func reco(_ kind: RecoKind) -> DailyState { recos[kind] ?? .off }
+    func reco(_ kind: RecoKind) -> DailyState { recos[kind] ?? .loading }
     @ObservationIgnored private var dailyLoadedAt: Date?
+    /// Numéro du dernier chargement : un plus ancien, fini après lui, est ignoré.
+    @ObservationIgnored private var dailyRun = 0
 
     /// Recharge les deux playlists (au lancement, au retour dans l'app, après un réglage). Sans `force`,
     /// pas plus d'une fois toutes les 5 minutes : chaque chargement interroge tous les serveurs.
     func loadDaily(force: Bool = false) async {
-        guard hasSources, core.dailyEnabled() else {
+        guard hasSources else {
             recos = [:]
             return
         }
+        let service = core.listensStatus()
+        if let blocked = DailyState.blocked(url: service.url, daily: service.daily) {
+            dailyRun += 1
+            for k in RecoKind.allCases { recos[k] = blocked }
+            return
+        }
+        // Service tout juste branché : ne pas attendre les 5 minutes.
+        let force = force || recos.isEmpty || recos.values.contains { $0.needsSettings }
         if !force, let t = dailyLoadedAt, Date().timeIntervalSince(t) < 300 { return }
         dailyLoadedAt = Date()
         for k in RecoKind.allCases where reco(k).playlist == nil { recos[k] = .loading }
-        async let d: Void = load(.daily) { try await $0.dailyPlaylist() }
-        async let w: Void = load(.weekly) { try await $0.weeklyPlaylist() }
+        dailyRun += 1
+        let run = dailyRun
+        async let d: Void = load(.daily, run) { try await $0.dailyPlaylist() }
+        async let w: Void = load(.weekly, run) { try await $0.weeklyPlaylist() }
         _ = await (d, w)
     }
 
-    private func load(_ kind: RecoKind, _ fetch: (LarsenCore) async throws -> DailyPlaylist?) async {
+    private func load(_ kind: RecoKind, _ run: Int, _ fetch: (LarsenCore) async throws -> DailyPlaylist?) async {
         do {
-            recos[kind] = .loaded(try await fetch(core))
+            let p = try await fetch(core)
+            if run == dailyRun { recos[kind] = .loaded(p) }
         } catch {
+            guard run == dailyRun else { return }
             recos[kind] = reco(kind).failing(describe(error))
             dailyLoadedAt = nil // réessai au prochain retour dans l'app ; playlist connue gardée
         }
@@ -243,7 +257,11 @@ final class AppModel {
         if selectedLibraryID == nil || !libraries.contains(where: { $0.id == selectedLibraryID }) {
             selectedLibraryID = libraries.first?.id
         }
-        if hasSources { autoSyncIndex() }
+        if hasSources {
+            autoSyncIndex()
+            // Première source ajoutée : les Découvertes se chargent sans attendre un retour dans l'app.
+            if recos.isEmpty { Task { await loadDaily() } }
+        }
     }
 
     /// Redécouvre les serveurs Plex (adresses, partages) et leurs bibliothèques.

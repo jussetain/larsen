@@ -118,13 +118,6 @@ pub const SEARCH_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[uniffi::export]
 impl LarsenCore {
-    /// Découvertes demandées ? (service musical branché, option ouverte) Une clé absente ne
-    /// compte pas : `daily_playlist` le dit, au lieu de laisser la rangée disparaître.
-    pub fn daily_enabled(&self) -> bool {
-        let c = self.inner.cfg().listens;
-        c.daily && !c.url.is_empty()
-    }
-
     /// Playlist du jour, titres résolus dans les sources de Larsen ; `None` s'il n'y en a pas
     /// (ou si le service n'est pas configuré) ; erreur si la clé manque ou si le service échoue.
     pub async fn daily_playlist(&self) -> Res<Option<DailyPlaylist>> {
@@ -286,11 +279,9 @@ mod tests {
             core.inner.update(|c| c.listens.url = url);
             crate::runtime().block_on(core.daily_playlist())
         };
-        assert!(!core.daily_enabled(), "aucun service");
         assert_eq!(get(String::new()).unwrap(), None);
 
         assert!(get(service("200 OK", "{}")).is_err(), "clé absente du trousseau");
-        assert!(core.daily_enabled(), "le service reste branché sans sa clé");
 
         // Un gregoarr lié par code a sa propre clé d'appareil, refusée ici : elle ne doit pas servir.
         core.inner.secrets.set(&crate::store::key_subsonic("ss-g"), "cle-appareil").unwrap();
@@ -310,7 +301,7 @@ mod tests {
         assert!(crate::runtime().block_on(core.weekly_playlist()).is_err());
 
         core.inner.update(|c| c.listens.daily = false);
-        assert!(!core.daily_enabled());
+        assert_eq!(get("http://127.0.0.1:9".into()).unwrap(), None, "option coupée : aucun appel");
         let _ = std::fs::remove_dir_all(dir);
     }
 

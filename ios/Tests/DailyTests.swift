@@ -14,22 +14,30 @@ final class DailyTests: XCTestCase {
     }
 
     func testVideOuEnEchecResteVisible() {
-        for s in [DailyState.loaded(nil), .loaded(playlist(titres: 0)), .loading, DailyState.loading.failing("Clé refusée")] {
+        for s in [DailyState.unlinked, .disabled, DailyState.loaded(nil), .loaded(playlist(titres: 0)), .loading, DailyState.loading.failing("Clé refusée")] {
             XCTAssertNil(s.playlist)
             for k in RecoKind.allCases {
                 XCTAssertFalse(s.note(k)?.isEmpty ?? true, "\(k) : \(s) disparaîtrait de l'Accueil")
-                XCTAssertTrue(k.listed(s, among: ["Ma playlist"]))
+                XCTAssertEqual(k.listed(s, among: ["Ma playlist"]), !s.needsSettings)
             }
         }
         XCTAssertEqual(DailyState.loading.failing("Clé refusée").note(.daily), "Clé refusée")
-        XCTAssertNil(DailyState.off.note(.daily))
     }
 
     /// Celle de la semaine est aussi dans Plex : une seule ligne, sauf si Plex ne la montre pas.
     func testSemaineDejaDansPlex() {
         XCTAssertFalse(RecoKind.weekly.listed(.empty, among: ["Découvertes de la semaine"]))
         XCTAssertTrue(RecoKind.weekly.listed(.empty, among: ["Découvertes du jour"]))
-        XCTAssertFalse(RecoKind.weekly.listed(.off, among: []))
+    }
+
+    /// Réglages enregistrés par une version précédente, ou incomplets.
+    func testReglagesDuService() {
+        XCTAssertEqual(DailyState.blocked(url: "", daily: true), .unlinked)
+        XCTAssertEqual(DailyState.blocked(url: "  ", daily: false), .unlinked)
+        XCTAssertEqual(DailyState.blocked(url: "https://musique.example", daily: false), .disabled)
+        XCTAssertNil(DailyState.blocked(url: "https://musique.example", daily: true))
+        // Liste de rangées masquées enregistrée avant l'arrivée de celle de la semaine.
+        XCTAssertTrue(HomeRow.shown("weekly", "random,playlists"))
     }
 
     /// Chaque recommandée a son interrupteur dans « Rangées de l'accueil ».

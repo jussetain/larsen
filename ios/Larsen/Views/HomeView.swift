@@ -94,7 +94,12 @@ struct HomeView: View {
     @ViewBuilder private func block(_ b: HomeBlock) -> some View {
         switch b {
         case .recommended:
-            ForEach(RecoKind.allCases.filter { HomeRow.shown($0.rawValue, hidden) }, id: \.self) { DailyHomeSection(kind: $0) }
+            ForEach(RecoKind.allCases.filter { HomeRow.shown($0.rawValue, hidden) }, id: \.self) { k in
+                DailyHomeSection(kind: k) {
+                    settingsPath = [.service]
+                    showSettings = true
+                }
+            }
         case .video: VideoHomeShelves()
         case .library: libraryHeader
         case .albums: albumShelves

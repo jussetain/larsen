@@ -129,6 +129,8 @@ struct Inner {
     dir: PathBuf,
     secrets: Secrets,
     cfg: Mutex<Config>,
+    /// config.json présent mais illisible au démarrage (voir `unlock_cfg`).
+    cfg_locked: AtomicBool,
     /// Serveurs Subsonic qui refusent le jeton salé (mot de passe hexadécimal à la place).
     legacy: Mutex<HashSet<String>>,
     /// Sel stable de la session (URL de pochettes Subsonic identiques d'un appel à l'autre).
@@ -175,7 +177,11 @@ impl LarsenCore {
     #[uniffi::constructor]
     pub fn new(data_dir: String, secrets: Arc<dyn SecretStore>) -> Arc<Self> {
         let dir = PathBuf::from(data_dir);
-        let mut cfg: Config = store::read_json(&dir.join("config.json")).unwrap_or_default();
+        let (mut cfg, locked) = match store::read_config(&dir.join("config.json")) {
+            store::Read::Found(c) => (*c, false),
+            store::Read::Missing => (Config::default(), false),
+            store::Read::Locked => (Config::default(), true),
+        };
         let fresh = cfg.client_id.is_empty();
         if fresh {
             cfg.client_id = uuid::Uuid::new_v4().to_string();
@@ -193,6 +199,7 @@ impl LarsenCore {
             dir,
             secrets: Secrets::new(secrets),
             cfg: Mutex::new(cfg),
+            cfg_locked: AtomicBool::new(locked),
             legacy: Mutex::new(HashSet::new()),
             salt: subsonic::new_salt(),
             listen_queue: Mutex::new(queue),
@@ -1037,16 +1044,32 @@ impl Inner {
         c.max_bitrate_cellular.filter(|_| self.cellular.load(Ordering::Relaxed)).unwrap_or(c.max_bitrate)
     }
 
+    /// Réglages illisibles au démarrage : on les relit dès que possible.
+    fn unlock_cfg(&self) {
+        if self.cfg_locked.load(Ordering::Relaxed) {
+            if let store::Read::Found(c) = store::read_config(&self.dir.join("config.json")) {
+                *self.cfg.lock().unwrap() = *c;
+                self.cfg_locked.store(false, Ordering::Relaxed);
+            }
+        }
+    }
+
     fn cfg(&self) -> Config {
+        self.unlock_cfg();
         self.cfg.lock().unwrap().clone()
     }
 
     fn save(&self) {
         let c = self.cfg();
+        // Toujours illisibles : ne pas les remplacer par des réglages vides.
+        if self.cfg_locked.load(Ordering::Relaxed) {
+            return;
+        }
         store::write_json(&self.dir.join("config.json"), &c);
     }
 
     fn update(&self, f: impl FnOnce(&mut Config)) {
+        self.unlock_cfg();
         {
             let mut c = self.cfg.lock().unwrap();
             f(&mut c);
@@ -1524,6 +1547,20 @@ mod tests {
         assert!(check_id("1234").is_ok());
         assert!(check_id("../x/y").is_err());
         assert!(check_id("").is_err());
+    }
+
+    #[test]
+    fn reglages_illisibles_au_demarrage() {
+        let dir = temp_dir("locked");
+        let p = dir.join("config.json");
+        std::fs::create_dir(&p).unwrap(); // présent, mais illisible
+        let core = LarsenCore::new(dir.to_string_lossy().into(), Arc::new(MemStore::default()));
+        core.set_lrclib(true);
+        assert!(p.is_dir(), "rien n'a été écrasé");
+        std::fs::remove_dir(&p).unwrap();
+        std::fs::write(&p, r#"{"client_id":"cid","listens":{"url":"https://musique.example"}}"#).unwrap();
+        assert_eq!(core.listens_status().url, "https://musique.example", "relus sans relancer l'app");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

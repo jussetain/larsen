@@ -15,14 +15,16 @@ enum RecoKind: String, CaseIterable {
     /// À montrer en tête de la page Playlists ? Le service écrit aussi celle de la semaine dans
     /// Plex : si elle est déjà dans la liste, une seule ligne suffit.
     func listed(_ state: DailyState, among titles: [String]) -> Bool {
-        state != .off && !titles.contains(state.playlist?.title ?? title)
+        !state.needsSettings && !titles.contains(state.playlist?.title ?? title)
     }
 }
 
-/// Ce que l'app sait d'une de ces playlists. `off` : service non branché ou option coupée, seul cas
-/// où l'on n'affiche rien.
+/// Ce que l'app sait d'une de ces playlists. À l'Accueil, chaque état a sa carte : seule une rangée
+/// coupée dans « Rangées de l'accueil » ne montre rien.
 enum DailyState: Equatable {
-    case off, loading, empty
+    /// Pas d'adresse de service musical ; service branché, mais option coupée.
+    case unlinked, disabled
+    case loading, empty
     case failed(String)
     case ready(DailyPlaylist)
 
@@ -30,6 +32,15 @@ enum DailyState: Equatable {
         guard let p, !p.tracks.isEmpty else { return .empty }
         return .ready(p)
     }
+
+    /// Réglage qui empêche tout chargement ; nil : on peut charger.
+    static func blocked(url: String, daily: Bool) -> DailyState? {
+        if url.trimmingCharacters(in: .whitespaces).isEmpty { return .unlinked }
+        return daily ? nil : .disabled
+    }
+
+    /// Bloquée par un réglage : une seule carte pour les deux playlists, vers ce réglage.
+    var needsSettings: Bool { self == .unlinked || self == .disabled }
 
     /// Échec du chargement : une playlist déjà affichée reste.
     func failing(_ message: String) -> DailyState {
@@ -43,7 +54,9 @@ enum DailyState: Equatable {
     /// Explication affichée à la place de la playlist.
     func note(_ kind: RecoKind) -> String? {
         switch self {
-        case .off, .ready: nil
+        case .ready: nil
+        case .unlinked: "Le service musical (gregoarr) n'est pas branché : il manque son adresse dans les Réglages."
+        case .disabled: "L'option « Découvertes du jour et de la semaine » est coupée dans les Réglages."
         case .loading: "Chargement…"
         case .empty: kind.empty
         case let .failed(m): m
@@ -174,6 +187,10 @@ struct DailyHomeSection: View {
     @Environment(AppModel.self) private var model
     @AppStorage(HomeRow.key) private var hidden = ""
     let kind: RecoKind
+    /// Ouvre le réglage du service musical.
+    let openService: () -> Void
+
+    private var state: DailyState { model.reco(kind) }
 
     /// Même explication déjà donnée par la carte du jour (service en panne) : une fois suffit.
     private var note: String? {
@@ -187,13 +204,23 @@ struct DailyHomeSection: View {
             DailyCard(kind: kind, daily: daily)
         } else if let note {
             VStack(alignment: .leading, spacing: 12) {
-                Text(kind.title)
+                Text(state.needsSettings ? "Découvertes" : kind.title)
                     .auraTitle()
                     .accessibilityAddTraits(.isHeader)
                 Text(note)
                     .font(.aura(.subheadline, .semibold))
                     .foregroundStyle(Color.auraMuted)
-                if model.reco(kind) != .loading {
+                if state.needsSettings {
+                    AuraButtonRow {
+                        Button("Régler", action: openService)
+                            .buttonStyle(AuraPrimaryButtonStyle())
+                        Button("Masquer") {
+                            for k in RecoKind.allCases where HomeRow.shown(k.rawValue, hidden) { hidden = HomeRow.toggled(k.rawValue, hidden) }
+                            model.toast("À remettre dans Réglages › Rangées de l'accueil")
+                        }
+                        .buttonStyle(AuraSecondaryButtonStyle())
+                    }
+                } else if state != .loading {
                     Button("Réessayer") { Task { await model.loadDaily(force: true) } }
                         .buttonStyle(AuraSecondaryButtonStyle())
                 }
@@ -312,7 +339,7 @@ struct DailyView: View {
             case .ready: EmptyView()
             case .loading: AuraSkeleton(shape: .rows).page()
             case let .failed(m): AuraErrorView("Découvertes indisponibles", m) { await model.loadDaily(force: true) }
-            case .off: AuraEmptyView("Découvertes coupées", systemImage: "sparkles", message: "Branchez le service musical et ouvrez l'option « Découvertes » dans les Réglages.")
+            case .unlinked, .disabled: AuraEmptyView("Découvertes coupées", systemImage: "sparkles", message: model.reco(kind).note(kind) ?? "")
             case .empty:
                 AuraEmptyView("Pas encore de découvertes", systemImage: "sparkles",
                                        message: kind.empty) { await model.loadDaily(force: true) }

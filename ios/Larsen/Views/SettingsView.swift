@@ -5,7 +5,7 @@ import SwiftUI
 
 /// Pages ouvertes depuis les réglages.
 enum SettingsPage: Hashable {
-    case logo, equalizer, home, offline
+    case logo, equalizer, home, offline, service
 }
 
 struct SettingsView: View {
@@ -232,6 +232,7 @@ struct SettingsView: View {
             case .equalizer: EqualizerView()
             case .home: HomeSettingsView()
             case .offline: OfflineView()
+            case .service: ServiceSettingsView()
             }
         }
         .onAppear { model.refreshSources() }
@@ -397,13 +398,25 @@ struct ListensSection: View {
             do {
                 try await model.core.listensConfigure(kind: kind, enabled: enabled, daily: daily, acquire: acquire, url: url, apiKey: key.isEmpty ? nil : key)
                 key = ""
-                message = "Enregistré."
+                message = url.trimmingCharacters(in: .whitespaces).isEmpty ? "Enregistré, mais sans adresse : le service n'est pas branché." : "Enregistré."
                 await model.loadDaily(force: true)
             } catch {
                 message = describe(error)
             }
             refresh(fill: false)
         }
+    }
+}
+
+/// Le même réglage, seul sur sa page : ouvert depuis la carte « Découvertes » de l'Accueil.
+struct ServiceSettingsView: View {
+    var body: some View {
+        Form {
+            Group { ListensSection() }.auraFormRow()
+        }
+        .auraScreen()
+        .navigationTitle("Service musical")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
