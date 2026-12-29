@@ -143,4 +143,19 @@ final class EqualizerTests: XCTestCase {
         XCTAssertEqual(Jam.clean("  Zoé\n "), "Zoé")
         XCTAssertEqual(Jam.clean(nil), "Invité")
     }
+
+    /// Gros travaux retenus : téléphone chaud, ou économie d'énergie sans être branché.
+    func testEnergyStrain() {
+        XCTAssertNil(Energy.strain(heat: .fair, saving: false, battery: .unplugged))
+        XCTAssertEqual(Energy.strain(heat: .serious, saving: false, battery: .charging), .hot)
+        XCTAssertEqual(Energy.strain(heat: .nominal, saving: true, battery: .unplugged), .saving)
+        XCTAssertNil(Energy.strain(heat: .nominal, saving: true, battery: .charging))
+    }
+
+    /// Dérive des halos : aller-retour sans à-coup, à l'arrêt aux deux bouts.
+    func testHaloDrift() {
+        XCTAssertEqual(HaloLook.drift(0, 28), 0, accuracy: 0.001)
+        XCTAssertEqual(HaloLook.drift(28, 28), 1, accuracy: 0.001)
+        XCTAssertEqual(HaloLook.drift(56, 28), 0, accuracy: 0.001)
+    }
 }

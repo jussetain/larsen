@@ -60,6 +60,22 @@ final class Downloads {
         }
     }
 
+    /// App à l'arrière-plan (musique en cours) : rien à montrer, on cesse d'interroger. Au retour, le
+    /// temps passé ailleurs ne compte pas dans la recherche des titres importés.
+    func setBackground(_ away: Bool) {
+        if away {
+            awaySince = Date()
+            poller?.cancel()
+            poller = nil
+        } else if let t = awaySince {
+            awaySince = nil
+            let gone = Date().timeIntervalSince(t)
+            doneSince = doneSince.mapValues { $0.addingTimeInterval(gone) }
+            requests.isEmpty ? resume() : startPolling()
+        }
+    }
+    @ObservationIgnored private var awaySince: Date?
+
     /// Oublie tout (déconnexion).
     func clear() {
         poller?.cancel()
@@ -163,7 +179,8 @@ final class Downloads {
                 await self.findImported()
                 try? await Task.sleep(for: Self.interval)
             }
-            self?.poller = nil
+            // Arrêtée de l'extérieur : une autre a pu prendre la suite.
+            if !Task.isCancelled { self?.poller = nil }
         }
     }
 

@@ -85,7 +85,8 @@ final class Prefetcher {
             recent.append(c)
             if recent.count > Self.keepRecent + 1 { recent.removeFirst(recent.count - Self.keepRecent - 1) }
         }
-        var next = Array(upcoming.prefix(count))
+        // Téléphone chaud : seulement le titre suivant, les autres viendront à leur tour.
+        var next = Array(upcoming.prefix(Energy.shared.strain == .hot ? 1 : count))
         // Le titre en cours aussi, après les suivants : y revenir (« précédent », choix dans la
         // file, répétition) le relit depuis l'iPhone, sans redemander de conversion au serveur.
         // Jamais s'il faudrait une conversion Plex : elle gênerait celle du flux en cours.

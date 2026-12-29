@@ -7,6 +7,7 @@ import SwiftUI
 struct RootView: View {
     @Environment(AppModel.self) private var model
     @Environment(Player.self) private var player
+    @Environment(Downloads.self) private var downloads
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -32,14 +33,20 @@ struct RootView: View {
             // Réseau revenu : positions et écoutes gardées partent.
             if new[0], !old[0] { Task { await model.core.listensFlush() } }
         }
+        .onChange(of: Energy.shared.strain) { _, s in
+            model.offline.networkChanged()
+            if s == nil { model.autoSyncIndex() }
+        }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .background:
                 player.persist()
                 model.didEnterBackground()
+                downloads.setBackground(true)
             case .active:
                 Task { await model.core.listensFlush() }
                 model.didBecomeActive()
+                downloads.setBackground(false)
             default:
                 break
             }

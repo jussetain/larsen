@@ -6,7 +6,7 @@
 //! la synchronisation avec le réseau du cœur. Douce avec les serveurs des amis : serveurs en
 //! parallèle, mais une bibliothèque à la fois et 2 requêtes à la fois au plus par serveur ;
 //! annulable ; un serveur hors ligne est signalé et n'arrête pas les autres. Plex : incrémental
-//! quand le nombre d'éléments n'a pas bougé (`updatedAt>>=`), sinon liste complète.
+//! (`updatedAt>>=`) tant que rien n'a disparu, sinon liste complète.
 
 use crate::model::*;
 use crate::util::{arr, n, opt, s};
@@ -227,27 +227,30 @@ impl Inner {
             p.done = 0;
             p.total = total as u64;
         });
-        let incremental = prev.is_some() && local == total;
-        let url = match prev {
-            Some(t) if incremental => format!("{base}&updatedAt>>={}", t - 300),
-            _ => base,
-        };
+        let mut since = changes_since(prev, local, total);
         let mut start = 0usize;
         loop {
             if self.cancelled() {
                 return Err(CoreError::msg("annulé"));
             }
-            let v = self.plex_page(src, &format!("{url}&X-Plex-Container-Start={start}&X-Plex-Container-Size={SUB_PAGE}")).await?;
+            let url = page_url(&base, since, start, SUB_PAGE);
+            let v = self.plex_page(src, &url).await?;
             let list = arr(&v["MediaContainer"], "Metadata");
             let rows: Vec<Episode> = list.iter().map(|m| plex::light_episode(m, src, id)).collect();
             self.with_index(|c| larsen_index::upsert_episodes(c, gen, &rows))?;
             start += list.len();
             self.set_prog(src, |p| p.done += list.len() as u64);
             if list.len() < SUB_PAGE {
+                if since.is_some() && self.with_index(|c| larsen_index::count(c, "episodes", id))? as usize != total {
+                    since = None;
+                    start = 0;
+                    self.set_prog(src, |p| p.done = 0);
+                    continue;
+                }
                 break;
             }
         }
-        if !incremental {
+        if since.is_none() {
             self.with_index(|c| larsen_index::drop_older(c, "episodes", id, gen))?;
         }
         self.with_index(|c| larsen_index::mark_synced(c, id, gen))?;
@@ -303,19 +306,14 @@ impl Inner {
                 p.done = 0;
                 p.total = total;
             });
-            // Incrémental si le compte n'a pas bougé (sinon des éléments ont disparu : liste complète).
-            let incremental = prev.is_some() && local as u64 == total;
-            let url = match prev {
-                Some(t) if incremental => format!("{base}&updatedAt>>={}", t - 300),
-                _ => base.clone(),
-            };
+            let mut since = changes_since(prev, local as usize, total as usize);
             let mut start = 0usize;
             loop {
                 if self.cancelled() {
                     return Err(CoreError::msg("annulé"));
                 }
                 // Deux pages à la fois au plus pour un même serveur.
-                let urls = [start, start + PAGE].map(|st| format!("{url}&X-Plex-Container-Start={st}&X-Plex-Container-Size={PAGE}"));
+                let urls = [start, start + PAGE].map(|st| page_url(&base, since, st, PAGE));
                 let got = join_all(urls.iter().map(|u| self.plex_page(src, u))).await;
                 let mut n_got = 0usize;
                 let mut end = false;
@@ -341,10 +339,16 @@ impl Inner {
                 start += 2 * PAGE;
                 self.set_prog(src, |p| p.done += n_got as u64);
                 if end || n_got == 0 {
+                    if since.is_some() && self.with_index(|c| larsen_index::count(c, table, id))? as u64 != total {
+                        since = None;
+                        start = 0;
+                        self.set_prog(src, |p| p.done = 0);
+                        continue;
+                    }
                     break;
                 }
             }
-            if !incremental {
+            if since.is_none() {
                 self.with_index(|c| larsen_index::drop_older(c, table, id, gen))?;
             }
         }
@@ -559,6 +563,18 @@ impl Inner {
 }
 
 /* Lignes de l'index pour une source Subsonic (l'objet du cœur est rangé dans `obj`). */
+
+/// Date à partir de laquelle demander les changements ; `None` : liste complète. Rien n'a disparu si
+/// le serveur en a au moins autant que nous. Après coup, si le compte ne tombe pas juste (des ajouts
+/// ET des suppressions), l'appelant relit tout.
+fn changes_since(prev: Option<i64>, local: usize, total: usize) -> Option<i64> {
+    prev.filter(|_| local > 0 && total >= local).map(|t| t - 300)
+}
+
+fn page_url(base: &str, since: Option<i64>, start: usize, size: usize) -> String {
+    let changed = since.map(|t| format!("&updatedAt>>={t}")).unwrap_or_default();
+    format!("{base}{changed}&X-Plex-Container-Start={start}&X-Plex-Container-Size={size}")
+}
 
 fn mbid(v: &Value) -> Option<String> {
     opt(v, "musicBrainzId")
@@ -795,5 +811,14 @@ mod tests {
         assert_eq!(t.uid, "ss-1|t1");
         assert_eq!(sort_key("albums", IndexSort::Year), "year:desc");
         assert_eq!(sort_key("artists", IndexSort::Year), "titleSort");
+    }
+
+    #[test]
+    fn synchro_partielle() {
+        assert_eq!(changes_since(None, 0, 10), None, "jamais lue");
+        assert_eq!(changes_since(Some(1000), 10, 10), Some(700), "rien de neuf ou des retouches");
+        assert_eq!(changes_since(Some(1000), 10, 12), Some(700), "des ajouts seulement");
+        assert_eq!(changes_since(Some(1000), 10, 9), None, "des suppressions");
+        assert_eq!(page_url("/x?type=8", Some(700), 0, 200), "/x?type=8&updatedAt>>=700&X-Plex-Container-Start=0&X-Plex-Container-Size=200");
     }
 }

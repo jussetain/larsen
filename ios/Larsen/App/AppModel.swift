@@ -97,7 +97,7 @@ final class AppModel {
     /// (6 h pour la bibliothèque commune, un jour pour la recherche seule) est relu, en Wi-Fi.
     func autoSyncIndex() {
         refreshIndexStatus()
-        guard indexStatus?.running != true, NetworkKind.shared.known, !NetworkKind.shared.cellular, NetworkKind.shared.online else { return }
+        guard indexStatus?.running != true, Energy.shared.strain == nil, NetworkKind.shared.known, !NetworkKind.shared.cellular, NetworkKind.shared.online else { return }
         var due: [String] = []
         if commonEnabled, indexEnabled, indexAuto { due = core.indexDue(libraryIds: indexLibraryIDs, maxAgeSecs: 6 * 3600) }
         if searchCatalog { due += core.indexDue(libraryIds: searchedLibraryIDs + searchedShowIDs, maxAgeSecs: 24 * 3600).filter { !due.contains($0) } }

@@ -17,13 +17,15 @@ import UniformTypeIdentifiers
 final class Offline {
     /// Pourquoi la file n'avance pas.
     enum Hold: Equatable {
-        case paused, network, wifi, cap, space
+        case paused, network, wifi, hot, saving, cap, space
 
         var label: String {
             switch self {
             case .paused: "En pause"
             case .network: "En attente du réseau"
             case .wifi: "En attente du Wi-Fi"
+            case .hot: "En attente : l'iPhone est chaud"
+            case .saving: "En attente : économie d'énergie (reprend sur secteur)"
             case .cap: "Plafond atteint : augmentez-le ou supprimez des éléments"
             case .space: "Plus assez de place sur l'iPhone"
             }
@@ -180,10 +182,15 @@ final class Offline {
         let n = NetworkKind.shared
         if paused { return .paused }
         if !n.online { return .network }
-        return wifiOnly && n.cellular ? .wifi : nil
+        if wifiOnly, n.cellular { return .wifi }
+        switch Energy.shared.strain {
+        case .hot: return .hot
+        case .saving: return .saving
+        case nil: return nil
+        }
     }
 
-    /// Réseau ou réglage changé.
+    /// Réseau, réglage, chaleur ou économie d'énergie changés.
     func networkChanged() {
         if blocked != nil { suspend() } else { start() }
     }
@@ -291,7 +298,8 @@ final class Offline {
                     case nil: break
                     }
                 }
-                try? await Task.sleep(for: .seconds(4))
+                // Écran éteint (musique en cours), personne ne regarde l'avancement.
+                try? await Task.sleep(for: .seconds(UIApplication.shared.applicationState == .background ? 30 : 4))
             }
         }
     }
