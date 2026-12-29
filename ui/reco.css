@@ -4,19 +4,19 @@
    4 pochettes) ; section des Réglages. Les classes daily-* viennent des Découvertes du jour. */
 
 /* ── Mosaïque ── */
-.daily-mosaic { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 2px; width: 100%; height: 100%; aspect-ratio: 1; border-radius: inherit; overflow: hidden; background: rgba(255,255,255,.04); }
-.daily-mosaic > span { position: relative; min-width: 0; min-height: 0; background: rgba(255,255,255,.05); overflow: hidden; }
+.daily-mosaic { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 2px; width: 100%; height: 100%; aspect-ratio: 1; border-radius: inherit; overflow: hidden; background: rgb(var(--ink) / .04); }
+.daily-mosaic > span { position: relative; min-width: 0; min-height: 0; background: rgb(var(--ink) / .05); overflow: hidden; }
 .daily-mosaic img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 
 /* ── Carte d'accueil ── */
 .daily-feature {
   position: relative; display: grid; grid-template-columns: 168px minmax(0,1fr) auto; align-items: center; gap: 26px;
   padding: 16px 26px 16px 16px; margin: 0 0 46px; border-radius: 14px; cursor: pointer; overflow: hidden;
-  background: linear-gradient(115deg, color-mix(in srgb, var(--accent) 16%, transparent), rgba(255,255,255,.035) 55%, rgba(255,255,255,.02));
-  box-shadow: inset 0 0 0 1px rgba(255,255,255,.05);
+  background: linear-gradient(115deg, color-mix(in srgb, var(--accent) 16%, transparent), rgb(var(--ink) / .035) 55%, rgb(var(--ink) / .02));
+  box-shadow: inset 0 0 0 1px rgb(var(--ink) / .05);
   transition: transform .5s var(--spring), box-shadow .5s var(--ease);
 }
-.daily-feature:hover { transform: translateY(-2px); box-shadow: inset 0 0 0 1px rgba(255,255,255,.08); }
+.daily-feature:hover { transform: translateY(-2px); box-shadow: inset 0 0 0 1px rgb(var(--ink) / .08); }
 .daily-feature > .daily-mosaic { width: 168px; height: 168px; border-radius: 14px; box-shadow: none; }
 .daily-info { min-width: 0; }
 .daily-title { font-size: 36px; font-weight: 800; letter-spacing: -.04em; line-height: 1.05; margin: 8px 0 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -67,7 +67,7 @@
 .reco-src { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 10px 24px; padding: 15px 0; border-bottom: 1px solid var(--line); transition: opacity .25s; }
 .reco-src.off .reco-src-main { opacity: .5; }
 .reco-src-main { min-width: 0; }
-.reco-kind { margin-left: 10px; padding: 2px 8px; border-radius: 99px; background: rgba(255,255,255,.06); color: var(--muted); font-size: 12px; font-weight: 700; letter-spacing: .02em; vertical-align: 2px; }
+.reco-kind { margin-left: 10px; padding: 2px 8px; border-radius: 99px; background: rgb(var(--ink) / .06); color: var(--muted); font-size: 12px; font-weight: 700; letter-spacing: .02em; vertical-align: 2px; }
 .reco-src-desc { margin-top: 4px; color: var(--faint); font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .reco-src-desc b { color: #ff8a95; font-weight: 700; }
 .reco-src .lst-state { font-size: 13px; color: var(--muted); }
@@ -79,7 +79,7 @@
 .reco-src-act .reco-managed { font-size: 13px; font-weight: 600; white-space: nowrap; cursor: pointer; }
 .reco-add { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 .reco-add .set-btn.ghost:hover { background: none; color: var(--text); }
-.reco-form { display: grid; gap: 12px; margin-top: 16px; padding: 18px 20px; border-radius: 14px; background: rgba(255,255,255,.03); box-shadow: inset 0 0 0 1px rgba(255,255,255,.05); max-width: 620px; }
+.reco-form { display: grid; gap: 12px; margin-top: 16px; padding: 18px 20px; border-radius: 14px; background: rgb(var(--ink) / .03); box-shadow: inset 0 0 0 1px rgb(var(--ink) / .05); max-width: 620px; }
 .reco-form .set-faint { font-size: 13px; line-height: 1.55; }
 .reco-seg { justify-self: start; }
 .reco-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
@@ -111,3 +111,9 @@ html.ios .reco-src-desc { white-space: normal; }
 html.ios .reco-form { padding: 14px; }
 html.ios .reco-fields { grid-template-columns: 1fr; }
 html.ios .reco-seg { max-width: 100%; }
+
+/* Accueil : carte qui explique l’absence de découvertes */
+.reco-hint { margin: 0 0 28px; padding: 18px 20px; border-radius: 18px; background: var(--panel); }
+.reco-hint h2 { margin: 0 0 6px; font-size: 18px; }
+.reco-hint p { margin: 0; color: var(--muted); font-size: 14px; max-width: 70ch; }
+.reco-hint .actions { margin-top: 14px; display: flex; gap: 8px; }

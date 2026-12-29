@@ -97,7 +97,7 @@
     }
     const H = Math.round(h), S1 = Math.round(s * 100), L = Math.round(l * 100);
     return {
-      accent: L < 45 ? `hsl(${H} ${S1}% 62%)` : hex,
+      accent: lightTheme() ? `hsl(${H} ${S1}% ${Math.min(L, 34)}%)` : L < 45 ? `hsl(${H} ${S1}% 62%)` : hex,
       soft: `hsl(${H} ${S1}% 45% / .30)`, glow2: `hsl(${(H + 40) % 360} ${S1}% 50% / .14)`,
       c1: `hsl(${H} ${S1}% ${clamp(L, 42, 58)}%)`, c2: `hsl(${(H + 320) % 360} ${Math.max(S1 - 10, 0)}% 36%)`, c3: `hsl(${(H + 30) % 360} ${S1}% 64%)`,
     };
@@ -420,6 +420,9 @@
   };
 
   // Apparence
+  C.theme = prefKey('theme', { set: (v) => { PR.set({ theme: v }); reapplyAccent(); } });
+  // Le système change de thème alors que le réglage est sur « Système » : l'accent se recalcule.
+  PR.on((patch) => { if ('theme' in patch) reapplyAccent(); });
   C.ambient = prefKey('ambient');
   C.motion = prefKey('motion');
   C.accentMode = prefKey('accentMode', { set: (v) => { PR.set({ accentMode: v }); reapplyAccent(); } });
@@ -688,6 +691,7 @@
 
       <section class="set-sec" id="set-apparence" aria-labelledby="h-apparence">
         <h2 id="h-apparence">Apparence</h2>
+        ${row('theme', 'Thème', 'Clair, sombre, ou celui du système. L’écran « En lecture » et le lecteur vidéo restent sombres.', seg('theme', [['system', 'Système'], ['light', 'Clair'], ['dark', 'Sombre']], 'Thème'))}
         ${row('ambient', 'Ambiance lumineuse', 'Les halos de couleur tirés de la pochette qui éclairent la fenêtre.', seg('ambient', [['off', 'Éteinte'], ['subtle', 'Subtile'], ['normal', 'Normale'], ['intense', 'Intense']], 'Ambiance lumineuse'))}
         ${row('motion', 'Animations', 'Réduites : pas de mouvements d’ambiance ni de transitions (le réglage d’accessibilité de Windows est aussi respecté).', seg('motion', [['normal', 'Normales'], ['reduced', 'Réduites']], 'Animations'))}
         ${row('accentMode', 'Couleur d’accent', 'Tirée de la pochette du titre en cours, ou une couleur fixe de votre choix.', seg('accentMode', [['cover', 'Pochette'], ['fixed', 'Fixe']], 'Source de la couleur d’accent'))}

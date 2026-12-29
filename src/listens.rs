@@ -74,6 +74,23 @@ pub(crate) struct Service {
     pub key: String,
     pub daily: bool,
     pub acquire: bool,
+    /// Clé d'appareil d'une source gregoarr (« Authorization: Bearer ») ; sinon clé d'API globale (« X-Api-Key »).
+    pub bearer: bool,
+    /// Envoyer mes écoutes.
+    pub plays: bool,
+    /// Découvertes de la semaine (gregoarr « une seule connexion » seulement).
+    pub weekly: bool,
+    /// « Garder » un titre des découvertes.
+    pub keep: bool,
+    /// Source dont le service découle ; vide : l'ancien réglage « Service musical ».
+    pub source: String,
+}
+
+impl Service {
+    /// Pose l'authentification qui convient à la clé.
+    pub(crate) fn auth(&self, rb: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        if self.bearer { rb.bearer_auth(&self.key) } else { rb.header("X-Api-Key", &self.key) }
+    }
 }
 
 /// Service branché d'après la config et la clé, ou None (adresse ou clé manquante).
@@ -84,7 +101,7 @@ pub(crate) fn service_of(c: &Cfg, key: Option<String>) -> Option<Service> {
         return None;
     }
     let kind = if c.kind.trim().is_empty() { KINDS[0].to_string() } else { c.kind.trim().to_string() };
-    Some(Service { kind, url, key, daily: c.daily, acquire: c.acquire })
+    Some(Service { kind, url, key, daily: c.daily, acquire: c.acquire, bearer: false, plays: c.enabled, weekly: false, keep: true, source: String::new() })
 }
 
 fn read_cfg(dir: &std::path::Path) -> Cfg {
@@ -98,6 +115,8 @@ pub struct Listens {
     queue: Mutex<Vec<Value>>,
     key: Mutex<Option<String>>,
     flushing: tokio_lock::Flag,
+    /// Pour retrouver les sources (service unique d'une source gregoarr : greg.rs).
+    handle: std::sync::OnceLock<AppHandle>,
 }
 
 /// Petit verrou « un seul envoi à la fois », sans dépendance supplémentaire.
@@ -125,7 +144,7 @@ impl Listens {
     pub fn new(dir: PathBuf, http: reqwest::Client) -> Self {
         let cfg = read_cfg(&dir);
         let queue = std::fs::read(dir.join("listens-queue.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Self { dir, http, cfg: Mutex::new(cfg), queue: Mutex::new(queue), key: Mutex::new(None), flushing: Default::default() }
+        Self { dir, http, cfg: Mutex::new(cfg), queue: Mutex::new(queue), key: Mutex::new(None), flushing: Default::default(), handle: Default::default() }
     }
     fn save_cfg(&self) {
         let data = serde_json::to_vec_pretty(&*self.cfg.lock().unwrap()).unwrap_or_default();
@@ -146,8 +165,33 @@ impl Listens {
         f(&mut self.cfg.lock().unwrap());
         self.save_cfg();
     }
-    /// Service branché (adresse et clé), quels que soient les interrupteurs ; None sinon.
+    pub fn attach(&self, handle: &AppHandle) {
+        let _ = self.handle.set(handle.clone());
+    }
+    /// L'ancien réglage est-il branché (adresse et clé) ?
+    pub(crate) async fn plugged(&self) -> bool {
+        let key = self.key().await;
+        service_of(&self.cfg.lock().unwrap(), key).is_some()
+    }
+    /// Débranche l'ancien réglage s'il visait ce serveur (la source gregoarr qui le remplaçait est retirée).
+    pub(crate) async fn unplug_if_same(&self, url: &str) {
+        if !crate::greg::same_server(&self.cfg().url, url) {
+            return;
+        }
+        let _ = self.set_key(None).await;
+        self.update(|c| {
+            c.url.clear();
+            c.last_error.clear();
+        });
+    }
+    /// Service branché, quels que soient les interrupteurs ; None sinon. Une source gregoarr qui
+    /// annonce ses fonctions (greg.rs) passe devant l'ancien réglage : il n'y a qu'un service.
     pub(crate) async fn service(&self) -> Option<Service> {
+        if let Some(h) = self.handle.get() {
+            if let Some(s) = crate::greg::linked(&h.state::<crate::App>(), &h.state::<crate::greg::Greg>()).await {
+                return Some(s);
+            }
+        }
         let key = self.key().await;
         service_of(&self.cfg.lock().unwrap(), key)
     }
@@ -191,11 +235,9 @@ impl Listens {
         Ok(())
     }
 
-    async fn post(&self, url: &str, key: &str, plays: &[Value]) -> Result<Value, String> {
-        let r = self
-            .http
-            .post(format!("{}/api/music/plays", norm_url(url)))
-            .header("X-Api-Key", key)
+    async fn post(&self, url: &str, key: &str, bearer: bool, plays: &[Value]) -> Result<Value, String> {
+        let rb = self.http.post(format!("{}/api/music/plays", norm_url(url)));
+        let r = if bearer { rb.bearer_auth(key) } else { rb.header("X-Api-Key", key) }
             .json(&json!({ "player": PLAYER, "plays": plays }))
             .timeout(Duration::from_secs(20))
             .send()
@@ -211,11 +253,16 @@ impl Listens {
 
     /// Envoie la file par lots. Ne fait rien si l'option est coupée, sans clé, ou si un envoi est déjà en cours.
     pub async fn flush(&self) {
-        let (enabled, url) = { let c = self.cfg.lock().unwrap(); (c.enabled, c.url.clone()) };
+        let svc = self.service().await;
+        let (enabled, url) = match &svc {
+            Some(s) => (s.plays, s.url.clone()),
+            None => { let c = self.cfg.lock().unwrap(); (c.enabled, c.url.clone()) }
+        };
         if !enabled || url.is_empty() || self.queue.lock().unwrap().is_empty() || !self.flushing.try_take() {
             return;
         }
-        let Some(key) = self.key().await else {
+        let bearer = svc.as_ref().is_some_and(|s| s.bearer);
+        let Some(key) = svc.map(|s| s.key) else {
             self.cfg.lock().unwrap().last_error = "Clé d'API manquante".into();
             self.save_cfg();
             self.flushing.release();
@@ -226,7 +273,7 @@ impl Listens {
             if batch.is_empty() {
                 break;
             }
-            match self.post(&url, &key, &batch).await {
+            match self.post(&url, &key, bearer, &batch).await {
                 Ok(v) => {
                     {
                         let mut q = self.queue.lock().unwrap();
@@ -294,17 +341,39 @@ pub struct Status {
     last_error: String,
     sent_total: u64,
     rejected: Vec<String>,
+    /// Le service découle d'une source gregoarr : l'ancien réglage ne sert plus et se masque.
+    linked: bool,
+    /// Découvertes de la semaine (source gregoarr seulement).
+    weekly: bool,
+    /// Source gregoarr dont le service découle (ses titres sont déjà comptés par le serveur).
+    source: String,
+    /// Le serveur ne propose pas de découvertes à ce compte : rien à expliquer ni à régler.
+    reco_unavailable: bool,
 }
 
 #[tauri::command]
 pub async fn listens_status(st: State<'_, Listens>) -> Result<Status, String> {
+    let pending = st.queue.lock().unwrap().len();
+    let c = st.cfg();
+    // Service d'une source gregoarr : ses interrupteurs font foi (aucune adresse ni clé à saisir).
+    if let Some(s) = st.service().await.filter(|s| !s.source.is_empty()) {
+        let reco_unavailable = st.handle.get().is_some_and(|h| h.state::<crate::greg::Greg>().feats(&s.source).is_some_and(|f| !f.has("daily") && !f.has("weekly")));
+        return Ok(Status {
+            source: s.source.clone(),
+            reco_unavailable,
+            kind: s.kind, url: s.url, has_key: true, plugged: true, enabled: s.plays, daily: s.daily, acquire: s.acquire,
+            pending, last_ok: c.last_ok, last_error: c.last_error, sent_total: c.sent_total, rejected: c.rejected, linked: true, weekly: s.weekly,
+        });
+    }
     let key = st.key().await;
     let has_key = key.is_some();
-    let c = st.cfg();
     let plugged = service_of(&c, key).is_some();
-    let pending = st.queue.lock().unwrap().len();
     let kind = if c.kind.is_empty() { KINDS[0].to_string() } else { c.kind };
     Ok(Status {
+        linked: false,
+        weekly: false,
+        source: String::new(),
+        reco_unavailable: false,
         kind,
         url: c.url,
         has_key,
@@ -375,13 +444,17 @@ pub async fn listens_test(url: String, key: Option<String>, st: State<'_, Listen
     if norm_url(&url).is_empty() {
         return Err("Saisis l'adresse du service".into());
     }
-    st.post(&url, &key, &[]).await.map(|_| ())
+    st.post(&url, &key, false, &[]).await.map(|_| ())
 }
 
 /// Ajoute une écoute à la file (format de l'API) et tente l'envoi.
 #[tauri::command]
 pub async fn listens_add(play: Value, st: State<'_, Listens>) -> Result<(), String> {
-    if !st.cfg.lock().unwrap().enabled {
+    let on = match st.service().await {
+        Some(s) => s.plays,
+        None => st.cfg().enabled,
+    };
+    if !on {
         return Ok(());
     }
     if play["artist"].as_str().unwrap_or("").is_empty() || play["title"].as_str().unwrap_or("").is_empty() {

@@ -79,7 +79,14 @@ pub struct Want {
     /// Vidéo : référence du titre (`p~…`, `g~…`).
     pub video: String,
     pub meta: Value,
+    /// Préchargement en qualité plafonnée : identifiant du titre (`rk` de l'adresse du flux converti)…
+    pub rk: String,
+    /// … et débit demandé en kbit/s. 0 : fichier d'origine.
+    pub br: u32,
 }
+
+/// Taille maximale d'un fichier de sous-titres téléchargé.
+const SUB_MAX: usize = 8 * 1024 * 1024;
 
 #[derive(Clone)]
 struct Job {
@@ -205,8 +212,17 @@ fn name_of(w: &Want, home: &str) -> Option<String> {
     if !w.video.is_empty() {
         return Some(video_name(&w.video));
     }
-    let (server, key, variant) = disk_key(&format!("{}part", w.prefix), &[("key".into(), w.key.clone())], home)?;
+    let (server, key, variant) = want_key(w, home)?;
     Some(disk::name(&server, &key, &variant))
+}
+
+/// (serveur, clé, variante) d'un fichier audio demandé : le fichier d'origine, ou le flux converti au
+/// débit demandé (même dérivation que l'adresse que la page lira, voir `disk_key`).
+fn want_key(w: &Want, home: &str) -> Option<(String, String, String)> {
+    if w.br > 0 && !w.rk.is_empty() {
+        return disk_key(&format!("{}transcode", w.prefix), &[("rk".into(), w.rk.clone()), ("br".into(), w.br.to_string())], home);
+    }
+    disk_key(&format!("{}part", w.prefix), &[("key".into(), w.key.clone())], home)
 }
 
 fn enqueue(handle: &AppHandle, wants: Vec<Want>, pinned: bool) -> usize {
@@ -301,8 +317,34 @@ async fn fetch(handle: &AppHandle, job: &Job) -> Result<(), Fail> {
             }
         }
     }
+    // Préchargement en qualité plafonnée : le flux converti, rangé sous la variante que la page demandera.
+    if !job.pinned && w.video.is_empty() && w.br > 0 && !w.rk.is_empty() {
+        let br = w.br.clamp(64, 320);
+        let home = app.snapshot().server.map(|s| s.machine_id).unwrap_or_default();
+        let (server, key, variant) = want_key(w, &home).ok_or("Titre invalide.")?;
+        let bytes = if let Some(rest) = w.prefix.strip_prefix("ss/") {
+            let conn = subsonic::conn(&app, rest.trim_end_matches('/')).await?;
+            stream::fetch_subsonic(app.http.clone(), conn, w.rk.clone(), br).await?
+        } else {
+            if !w.rk.chars().all(|c| c.is_ascii_digit()) {
+                return Err("Titre invalide.".into());
+            }
+            let c = app.snapshot();
+            let srv = match w.prefix.trim_end_matches('/') {
+                "" => c.server.clone().ok_or_else(|| "Aucun serveur sélectionné.".to_string())?,
+                id => multi::resolve(&app, id).await?,
+            };
+            stream::transcoded(app.http.clone(), c.client_id.clone(), srv, w.rk.clone(), br).await?
+        };
+        let tmp = store.temp(&job.name);
+        std::fs::write(&tmp, bytes.as_slice()).map_err(|e| e.to_string())?;
+        store.commit(Entry { name: job.name.clone(), server, key, variant, kind: w.kind.clone(), title: w.title.clone(), ctype: "audio/mpeg".into(), ..Default::default() })?;
+        return Ok(());
+    }
+    let mut subs = Vec::new();
     let (rb, server, key, mut meta) = if !w.video.is_empty() {
-        let (url, info) = crate::video::offline_source(handle, &w.kind, &w.video).await?;
+        let (url, info, s) = crate::video::offline_source(handle, &w.kind, &w.video).await?;
+        subs = s;
         (app.http.get(url), video_server(&w.video), w.video.clone(), info)
     } else if let Some(rest) = w.prefix.strip_prefix("ss/") {
         let id = rest.trim_end_matches('/');
@@ -382,11 +424,31 @@ async fn fetch(handle: &AppHandle, job: &Job) -> Result<(), Fail> {
     if let Some(o) = meta.as_object_mut() {
         o.remove("url");
     }
+    // Sous-titres en fichiers séparés : téléchargés à côté de la vidéo (au mieux : un échec n'annule rien).
+    // Leur adresse n'est pas gardée, seulement leur rang, leur titre et leur langue.
+    if !subs.is_empty() && meta.is_object() {
+        let mut kept = Vec::new();
+        for (i, s) in subs.iter().take(disk::SIDE_MAX).enumerate() {
+            let Ok(r) = app.http.get(&s.url).timeout(Duration::from_secs(60)).send().await else { continue };
+            if !r.status().is_success() {
+                continue;
+            }
+            let Ok(b) = r.bytes().await else { continue };
+            if b.is_empty() || b.len() > SUB_MAX {
+                continue;
+            }
+            if std::fs::write(store.side(&job.name, i), &b).is_ok() {
+                kept.push(json!({ "i": i, "title": s.title, "lang": s.lang }));
+            }
+        }
+        meta["subs"] = json!(kept);
+    }
     store.commit(Entry { name: job.name.clone(), server, key, variant: "raw".into(), kind: w.kind.clone(), title: w.title.clone(), sub: w.sub.clone(), group: w.group.clone(), ctype, meta, ..Default::default() })?;
     Ok(())
 }
 
-/// Précharge sur disque les prochains titres de la file (fichiers d'origine seulement).
+/// Précharge sur disque les prochains titres de la file : le fichier d'origine, ou le flux converti
+/// quand la qualité est plafonnée (`br`), pour que le fichier préchargé soit celui qui sera lu.
 #[tauri::command]
 pub fn media_preload(items: Vec<Want>, handle: AppHandle) -> usize {
     let items: Vec<Want> = items.into_iter().filter(|w| w.video.is_empty()).take(5).collect();
@@ -396,6 +458,8 @@ pub fn media_preload(items: Vec<Want>, handle: AppHandle) -> usize {
 /// Télécharge pour le hors ligne. Rend le nombre d'éléments ajoutés à la file.
 #[tauri::command]
 pub fn offline_add(items: Vec<Want>, handle: AppHandle) -> usize {
+    // Le hors ligne garde toujours le fichier d'origine.
+    let items = items.into_iter().map(|w| Want { rk: String::new(), br: 0, ..w }).collect();
     enqueue(&handle, items, true)
 }
 
@@ -458,6 +522,22 @@ pub fn clear_preload(media: &Media) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn precharge_plafonne_range_sous_la_variante_que_la_page_lira() {
+        // La page lira « {préfixe}transcode?rk=…&br=… » : le préchargement doit écrire sous le même nom.
+        let w = Want { prefix: "srv-b/".into(), key: "/library/parts/7/file.flac".into(), rk: "1234".into(), br: 192, ..Default::default() };
+        let lu = disk_key("srv-b/transcode", &[("rk".into(), "1234".into()), ("br".into(), "192".into())], "maison").unwrap();
+        assert_eq!(want_key(&w, "maison").unwrap(), lu);
+        assert_eq!(lu, ("srv-b".to_string(), "rk:1234".to_string(), "192".to_string()));
+        // Sans plafond : le fichier d'origine, comme avant.
+        let brut = Want { br: 0, ..w.clone() };
+        assert_eq!(want_key(&brut, "maison").unwrap().2, "raw");
+        assert_ne!(name_of(&w, "maison"), name_of(&brut, "maison"));
+        // Source Subsonic.
+        let s = Want { prefix: "ss/abc/".into(), key: "t9".into(), rk: "t9".into(), br: 128, ..Default::default() };
+        assert_eq!(want_key(&s, "maison").unwrap(), ("ss:abc".to_string(), "rk:t9".to_string(), "128".to_string()));
+    }
 
     fn q(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
         pairs.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()

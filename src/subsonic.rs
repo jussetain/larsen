@@ -52,11 +52,15 @@ pub struct SubCfg {
     /// chaque sonde réussie ; vide tant que le serveur ne l'annonce pas. Sert à reconnaître la
     /// source d'un lien « Lire dans Larsen » quand l'adresse diffère (src/open.rs).
     pub sid: String,
+    /// Fonctions coupées une à une sur une source gregoarr (clés de `greg::SWITCHES`).
+    pub off: Vec<String>,
+    /// Les choix de l'ancien réglage « Service musical » ont été repris (une seule fois : greg.rs).
+    pub adopted: bool,
 }
 
 impl Default for SubCfg {
     fn default() -> Self {
-        Self { id: String::new(), name: String::new(), url: String::new(), username: String::new(), auth: "password".into(), enabled: true, gregoarr: false, sid: String::new() }
+        Self { id: String::new(), name: String::new(), url: String::new(), username: String::new(), auth: "password".into(), enabled: true, gregoarr: false, sid: String::new(), off: Vec::new(), adopted: false }
     }
 }
 
@@ -418,7 +422,7 @@ pub(crate) async fn link_save(app: &App, id: Option<String>, base: &str, key: &s
         Some(s) => SubCfg { url: base.to_string(), username: String::new(), auth: "apikey".into(), enabled: true, gregoarr: true, ..s },
         None => {
             let input = SourceInput { name: String::new(), url: base.to_string(), username: String::new(), secret: String::new(), apikey: true };
-            SubCfg { id: id.clone(), name: display_name(&input, base, &st), url: base.to_string(), username: String::new(), auth: "apikey".into(), enabled: true, gregoarr: true, sid: String::new() }
+            SubCfg { id: id.clone(), name: display_name(&input, base, &st), url: base.to_string(), username: String::new(), auth: "apikey".into(), enabled: true, gregoarr: true, ..Default::default() }
         }
     };
     statuses().lock().unwrap().insert(id.clone(), st);
@@ -444,6 +448,8 @@ pub(crate) fn of_type(app: &App, server_type: &str) -> Vec<(String, String)> {
         .sources
         .into_iter()
         .filter(|s| s.enabled && st.get(&s.id).is_some_and(|x| x.server_type.eq_ignore_ascii_case(server_type)))
+        // Vidéo coupée sur cette source gregoarr (Réglages › Sources).
+        .filter(|s| !server_type.eq_ignore_ascii_case(GREGOARR) || crate::greg::allows(s, "video"))
         .map(|s| (s.id, s.name))
         .collect()
 }
@@ -458,6 +464,9 @@ pub(crate) async fn access(app: &App, id: &str, server_type: &str) -> Result<(St
         return Err(format!("La source « {} » est désactivée.", s.name));
     }
     let known = statuses().lock().unwrap().get(id).is_some_and(|x| x.server_type.eq_ignore_ascii_case(server_type));
+    if server_type.eq_ignore_ascii_case(GREGOARR) && !crate::greg::allows(&s, "video") {
+        return Err(format!("Les films et séries sont coupés pour la source « {} ».", s.name));
+    }
     if !known {
         return Err(format!("La source « {} » n'est pas un serveur {server_type}.", s.name));
     }
@@ -553,6 +562,8 @@ pub struct SourceView {
     pub enabled: bool,
     /// Source gregoarr jointe par une clé d'appareil (« Se reconnecter » possible).
     pub gregoarr: bool,
+    /// Bibliothèque musicale coupée sur cette source (elle sert encore au reste).
+    pub no_music: bool,
     pub status: Option<Status>,
 }
 
@@ -566,6 +577,7 @@ fn view(s: &SubCfg) -> SourceView {
         auth: s.auth.clone(),
         enabled: s.enabled,
         gregoarr: s.gregoarr,
+        no_music: !crate::greg::allows(s, "library"),
         status: statuses().lock().unwrap().get(&s.id).cloned(),
     }
 }
@@ -591,7 +603,7 @@ pub struct Sources {
 /// Sources configurées et leur état. `refresh` : nouveau test de chaque source active
 /// (sinon seulement celles jamais testées ou testées il y a plus de 5 minutes).
 #[tauri::command]
-pub async fn sources_list(refresh: bool, app: State<'_, App>) -> Result<Sources, String> {
+pub async fn sources_list(refresh: bool, handle: tauri::AppHandle, app: State<'_, App>, greg: State<'_, crate::greg::Greg>, gl: State<'_, crate::listens::Listens>) -> Result<Sources, String> {
     let c = app.snapshot();
     let stale = |id: &str| {
         refresh || statuses().lock().unwrap().get(id).and_then(|s| s.checked).is_none_or(|t| t.elapsed() > Duration::from_secs(300))
@@ -622,6 +634,12 @@ pub async fn sources_list(refresh: bool, app: State<'_, App>) -> Result<Sources,
         }
     });
     join_all(jobs).await;
+    // gregoarr « une seule connexion » : ce que la clé de chaque source ouvre (une fois par lancement, ou à la demande).
+    if crate::greg::refresh(&app, &greg, &gl, refresh).await {
+        use tauri::Emitter;
+        let _ = handle.emit("onde://greg", ());
+    }
+    let c = app.snapshot();
     let srv = c.server.clone().unwrap_or_default();
     Ok(Sources {
         plex: PlexView {
@@ -698,6 +716,8 @@ pub async fn sources_add(input: SourceInput, app: State<'_, App>) -> Result<Sour
         enabled: true,
         gregoarr: input.apikey && st.server_type.eq_ignore_ascii_case(GREGOARR),
         sid: String::new(),
+        off: Vec::new(),
+        adopted: false,
     };
     statuses().lock().unwrap().insert(id.clone(), st);
     let saved = cfg.clone();
@@ -740,8 +760,13 @@ pub async fn sources_edit(id: String, input: SourceInput, app: State<'_, App>) -
 
 /// Retire une source : config + trousseau. (L'index local garde ses lignes jusqu'à la prochaine synchro.)
 #[tauri::command]
-pub async fn sources_remove(id: String, app: State<'_, App>) -> Result<(), String> {
-    find(&app, &id).ok_or("Source inconnue.")?;
+pub async fn sources_remove(id: String, app: State<'_, App>, greg: State<'_, crate::greg::Greg>, gl: State<'_, crate::listens::Listens>) -> Result<(), String> {
+    let old = find(&app, &id).ok_or("Source inconnue.")?;
+    // Source gregoarr « une seule connexion » : la retirer retire tout, l'ancien réglage du même serveur compris.
+    if greg.feats(&id).is_some() {
+        gl.unplug_if_same(&old.url).await;
+    }
+    greg.forget(&id);
     app.update(|c| {
         c.sources.retain(|s| s.id != id);
         if c.default_source == id {

@@ -29,6 +29,7 @@
   function startFor(t) {
     cur = {
       key: trackKeyOf(t),
+      srv: t._srv || '',
       play: { at: new Date().toISOString(), artist: trackArtist(t) || t.grandparentTitle || '', title: t.title || '', album: t.parentTitle || undefined, duration: t.duration ? Math.round(t.duration / 1000) : undefined },
       listened: 0, last: null,
     };
@@ -40,10 +41,12 @@
     localStorage.removeItem(PENDING_KEY);
     const listened = Math.round(c.listened);
     if (listened < 3 || !c.play.artist || !c.play.title) return; // simple clic de passage : rien à signaler
-    send({ ...c.play, listened });
+    send({ ...c.play, listened }, c.srv);
   }
-  function send(play) {
+  function send(play, srv = '') {
     if (!active()) return;
+    // Titre lu depuis la source gregoarr elle-même : le serveur le compte déjà (scrobble Subsonic). Une seule fois suffit.
+    if (ST.linked && srv && srv === ST.source) return;
     call('listens_add', { play }).then(refreshStatus).catch(() => {});
   }
   function persist() {
@@ -119,12 +122,14 @@
     for (const [k] of SWITCHES) document.querySelector(`[data-lst="sw"][data-opt="${k}"]`)?.setAttribute('aria-checked', String(!!ST?.[k]));
   }
   function settingsSection() {
+    // gregoarr est une source : écoutes, découvertes et demandes se règlent sur elle (Réglages › Sources).
+    if (ST?.linked) return '';
     const s = ST || {};
     const kind = kindOf(s.kind);
     const swRow = ([k, title, hint]) => `<div class="set-row"><div class="set-lbl"><div class="set-t">${title}</div><p>${hint}</p>${k === 'enabled' ? `<div data-lst="status">${sendHtml()}</div>` : ''}</div>
         <div class="set-ctl"><button class="sw" role="switch" aria-checked="${!!s[k]}" data-lst="sw" data-opt="${k}" aria-label="${esc(title)}"><i></i></button></div></div>`;
     return `<h3 class="set-group">Service musical</h3>
-      <p class="set-note set-faint">Branchez Larsen à votre service musical auto-hébergé : il peut recevoir vos écoutes, vous préparer des découvertes et télécharger ce qui manque à votre bibliothèque. Chaque usage se coupe séparément.</p>
+      <p class="set-note set-faint">Branchez Larsen à votre service musical auto-hébergé : il peut recevoir vos écoutes, vous préparer des découvertes et télécharger ce qui manque à votre bibliothèque. Chaque usage se coupe séparément. Réglage avancé : si votre gregoarr est déjà dans vos sources, tout ceci est automatique et ce réglage disparaît.</p>
       <div class="set-row"><div class="set-lbl"><div class="set-t">Logiciel</div></div>
         <div class="set-ctl"><select class="sel" id="lstKind" aria-label="Logiciel du service musical">${KINDS.map(([v, l]) => `<option value="${esc(v)}"${v === kind[0] ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></div></div>
       <div class="lf-form lst-form">
@@ -169,6 +174,9 @@
     } catch (err) { toast(String(err)); } finally { BUSY = false; }
     refreshStatus();
   }, true);
+
+  // Les fonctions d'une source gregoarr ont changé (greg.rs) : le service et ce qui en dépend suivent.
+  T.event?.listen?.('onde://greg', () => refreshStatus().then(notifyOthers));
 
   window.OndeListens = { active, settingsSection, refresh: refreshStatus, state: () => ST };
 })();

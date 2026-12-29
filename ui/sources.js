@@ -207,9 +207,28 @@
         <dt>Fonctions</dt><dd class="set-faint">Toutes les fonctions Plex : stations, mixes, analyse sonique, forme d’onde, nivellement Plex, bibliothèques partagées par vos amis.</dd></dl>
       <div class="set-actions">${isHome ? btn('data-src="plex-ping"', 'Tester', 'clock', 'sm ghost') : ''}${p.has_account ? btn('data-src="plex-server"', 'Changer de serveur', 'server') : ''}${btn('data-src="plex-logout"', 'Se déconnecter', 'logout')}</div></div>`;
   }
+  /* gregoarr « une seule connexion » : ce que la clé de l'appareil ouvre (greg_features), une ligne
+     par fonction. Une fonction que le serveur ne propose pas à ce compte n'est pas montrée. */
+  let GREG = [];
+  const loadGreg = async (now = false) => { try { GREG = await invoke('greg_features', { refreshNow: now }); } catch { GREG = []; } };
+  const FN = {
+    library: ['Musique', 'Ses albums, artistes et playlists dans votre bibliothèque.'],
+    video: ['Films et séries', 'Sa bibliothèque vidéo, avec la reprise de lecture.'],
+    plays: ['Envoyer mes écoutes', 'Chaque titre écouté dans Larsen, quelle que soit sa source, rejoint votre historique.'],
+    daily: ['Découvertes du jour', 'La playlist préparée chaque matin, à l’accueil.'],
+    weekly: ['Découvertes de la semaine', 'La playlist préparée chaque lundi, à l’accueil.'],
+    acquire: ['Recherche et téléchargements', 'La recherche propose aussi ce qui manque à vos serveurs ; gregoarr peut le télécharger.'],
+  };
+  function fnRows(s) {
+    const g = s.enabled && GREG.find((x) => x.id === s.id);
+    const rows = g ? g.switches.filter((w) => w.available && FN[w.key]) : [];
+    if (!rows.length) return '';
+    return `<div class="src-fn"><p class="set-faint">Tout ce que ce serveur apporte arrive avec cette connexion. Chaque fonction se coupe séparément.</p>
+      ${rows.map((w) => `<div class="src-fn-row"><div><b>${FN[w.key][0]}</b><small>${FN[w.key][1]}</small></div>${sw(`data-src="fn" data-id="${esc(s.id)}" data-key="${w.key}"`, w.on, FN[w.key][0])}</div>`).join('')}</div>`;
+  }
   function subCard(s) {
     const x = S.servers[s.id] || {};
-    const st = !s.enabled ? 'disabled' : x.status;
+    const st = !s.enabled ? 'disabled' : s.no_music ? x.rawStatus : x.status;
     const txt = !s.enabled ? 'Désactivée' : st === 'offline' ? 'Hors ligne' : st === 'online' ? `En ligne · ${x.local ? 'réseau local' : 'Internet'}${x.latency_ms ? ` · ${x.latency_ms} ms` : ''}` : 'État inconnu';
     const kind = [x.server_type ? x.server_type.charAt(0).toUpperCase() + x.server_type.slice(1) : '', x.server_version].filter(Boolean).join(' ');
     const ext = x.extensions || [];
@@ -225,6 +244,7 @@
         ${window.OndeVideo?.sourceRow(s.id) || ''}
         ${relink ? '<dt>Erreur</dt><dd class="src-err">Cet appareil n’est plus autorisé dans gregoarr.</dd>' : x.error && st === 'offline' ? `<dt>Erreur</dt><dd class="src-err">${esc(x.error)}</dd>` : ''}
         ${ext.length ? `<dt>Extensions</dt><dd class="set-faint">${ext.map(esc).join(' · ')}</dd>` : ''}</dl>
+      ${fnRows(s)}
       <div class="set-actions">${relink ? btn(`data-src="relink" data-id="${esc(s.id)}"`, 'Se reconnecter', 'key', 'sm primary') : ''}${btn(`data-src="test" data-id="${esc(s.id)}"${busy.has(s.id) ? ' disabled' : ''}`, busy.has(s.id) ? 'Test…' : 'Tester', 'clock', 'sm ghost')}
         ${btn(`data-src="edit" data-id="${esc(s.id)}"`, 'Modifier', 'edit')}${btn(`data-src="remove" data-id="${esc(s.id)}"`, 'Retirer', 'trash')}</div></div>`;
   }
@@ -245,6 +265,7 @@
   }
   function settingsSection() {
     if (Date.now() - (OndeSub.loadedAt || 0) > 60_000) setTimeout(() => OndeSub.load(false), 0);
+    loadGreg().then(paint);
     return `<div id="srcBody">${body()}</div>`;
   }
   function paint() { const el = document.getElementById('srcBody'); if (el) el.innerHTML = body(); }
@@ -311,6 +332,7 @@
   }
   async function afterChange() {
     await OndeSub.load(true);
+    await loadGreg();
     if (window.OndeMulti?.enabled()) await OndeMulti.load(false);
     window.OndeVideo?.refresh(true); // une source gregoarr ajoutée ou retirée : films et séries suivent
     paint(); renderSections();
@@ -322,7 +344,15 @@
     e.stopPropagation();
     const a = b.dataset.src, id = b.dataset.id;
     const s = OndeSub.list().find((x) => x.id === id);
-    if (a === 'refresh') { b.disabled = true; await OndeSub.load(true); return paint(); }
+    if (a === 'refresh') { b.disabled = true; await OndeSub.load(true); await loadGreg(true); return paint(); }
+    if (a === 'fn' && s) {
+      const key = b.dataset.key, on = b.getAttribute('aria-checked') !== 'true';
+      if (key === 'library' && !on && id === S.home) return toast('C’est la source ouverte au démarrage : choisissez-en une autre d’abord.');
+      try { await invoke('greg_switch', { id, key, on }); } catch (err) { return toast(String(err)); }
+      if (key === 'library') { if (!on && S.browse === id) window.OndeMulti?.switchTo(S.home); await afterChange(); }
+      else { await loadGreg(); if (key === 'video') window.OndeVideo?.refresh(true); paint(); }
+      return toast(`${FN[key]?.[0] || 'Fonction'} : ${on ? 'activé' : 'coupé'}`);
+    }
     if (a === 'add') return addDialog();
     if (a === 'edit' && s) return editDialog(s);
     if (a === 'relink' && s) return relinkDialog(s);

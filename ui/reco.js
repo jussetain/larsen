@@ -47,8 +47,9 @@
   const okTracks = (uid) => rowsOf(uid).filter((r) => r.state === 'ok').map((r) => r.t);
   const pending = (uid) => rowsOf(uid).filter((r) => r.state === 'wait');
   const rowOf = (uid, pos) => rowsOf(uid).find((r) => r.d.position === pos);
-  const isDaily = (p) => p?.sourceKind === 'gregoarr';
-  const plTitle = (p) => p.title || (isDaily(p) ? 'Découvertes du jour' : 'Playlist');
+  const isWeekly = (p) => p?.period === 'weekly';
+  const isDaily = (p) => p?.sourceKind === 'gregoarr' && !isWeekly(p);
+  const plTitle = (p) => p.title || (isDaily(p) ? 'Découvertes du jour' : isWeekly(p) ? 'Découvertes de la semaine' : 'Playlist');
 
   /* ── Titres jouables ── */
   // Copie (les réponses de l'API peuvent être en cache ailleurs), marquée pour « Garder ».
@@ -153,7 +154,7 @@
     const dur = ok.reduce((a, t) => a + (t.duration || 0), 0);
     return `${plural(n, 'titre')}${dur ? `, ${fmtLong(dur)}` : ''}${wait ? ' · recherche…' : ok.length < n ? ` · ${n - ok.length} introuvable${n - ok.length > 1 ? 's' : ''}` : ''}`;
   };
-  const kicker = (p) => (isDaily(p) ? 'Pour vous, aujourd’hui' : `Pour vous · ${esc(p.sourceName)}`);
+  const kicker = (p) => (isDaily(p) ? 'Pour vous, aujourd’hui' : isWeekly(p) ? 'Pour vous, cette semaine' : `Pour vous · ${esc(p.sourceName)}`);
   // Accueil, une seule playlist : grande carte.
   function bigCard(p) {
     return `<section class="daily-feature reco-home" data-go="reco" data-id="${esc(p.uid)}" title="Ouvrir « ${esc(plTitle(p))} »">
@@ -171,9 +172,26 @@
       <div class="card-title" title="${esc(plTitle(p))}">${esc(plTitle(p))}</div>
       <div class="card-sub">${esc(p.sourceName)} · ${plural(n, 'titre')}</div></div>`;
   }
+  /* Pas de découvertes à l'accueil : la carte dit pourquoi (mêmes cas que l'iPhone). « Régler » mène
+     au réglage en cause ; « Masquer » la retire (à remettre dans Réglages › Recommandations). */
+  function hintCard() {
+    const st = window.OndeListens?.state();
+    if (OndePrefs.get('recoHint') === false || !st || st.reco_unavailable) return '';
+    let title = 'Découvertes', note = '', act = '';
+    const settings = `<button class="btn-pill" data-act="reco-hint-set">Régler</button><button class="btn-pill" data-act="reco-hint-hide">Masquer</button>`;
+    if (!st.plugged) { note = 'Aucun serveur gregoarr n’est branché : ajoutez-le dans Réglages › Sources pour recevoir vos découvertes du jour et de la semaine.'; act = settings; }
+    else if (!st.daily && !st.weekly) { note = 'Les découvertes du jour et de la semaine sont coupées dans les Réglages.'; act = settings; }
+    else {
+      const err = ERRS.find((e) => e.sourceId === 'gregoarr')?.error || lastErr;
+      title = st.daily ? 'Découvertes du jour' : 'Découvertes de la semaine';
+      note = !fetchedAt ? 'Chargement…' : err || (st.daily ? 'Pas encore de playlist aujourd’hui. Elle arrive chaque matin.' : 'Pas encore de playlist. Elle arrive chaque lundi.');
+      act = fetchedAt ? '<button class="btn-pill" data-act="reco-hint-retry">Réessayer</button>' : '';
+    }
+    return `<section class="reco-home reco-hint"><h2>${title}</h2><p>${esc(note)}</p>${act ? `<div class="actions">${act}</div>` : ''}</section>`;
+  }
   function homeBlock() {
     const list = shown();
-    if (!list.length) return '';
+    if (!list.length) return hintCard();
     if (list.length === 1) return bigCard(list[0]);
     return `<section class="reco-row reco-home"><div class="shelf-head"><h2>Pour vous</h2>
       <div class="shelf-nav"><button class="icon-btn" data-act="shelf" data-dir="-1">${I.back}</button><button class="icon-btn" data-act="shelf" data-dir="1">${I.fwd}</button></div></div>
@@ -226,7 +244,7 @@
       const at = new Date(when(p.availableAt)).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
       return emptyState(`« ${plTitle(p)} » arrive bientôt`, `Disponible à ${at}.`);
     }
-    const kick = p.sourceKind === 'import' ? 'Playlist importée' : isDaily(p) ? `Playlist du jour · ${esc(p.sourceName)}` : `Pour vous · ${esc(p.sourceName)}`;
+    const kick = p.sourceKind === 'import' ? 'Playlist importée' : isDaily(p) ? `Playlist du jour · ${esc(p.sourceName)}` : isWeekly(p) ? `Playlist de la semaine · ${esc(p.sourceName)}` : `Pour vous · ${esc(p.sourceName)}`;
     const note = p.canKeep ? `<p class="daily-note">${I.pin}${isDaily(p) ? 'Gardez les titres qui vous plaisent : les autres sont retirés au bout de 7 jours.' : 'Gardez les titres qui vous plaisent : la source en tient compte.'}</p>` : '';
     return `<div class="page daily-page"><div class="page-tint"></div>
       <div class="album-head">
@@ -382,6 +400,10 @@
     } catch (e) { toast(`Import impossible : ${e}`); return null; }
   }
   const uidOf = (el) => el.dataset.uid || el.closest('[data-uid]')?.dataset.uid || curUid();
+  ACTIONS['reco-hint-set'] = () => go('settings', window.OndeListens?.state()?.plugged && !window.OndeListens.state().linked ? 'integrations' : 'sources');
+  ACTIONS['reco-hint-hide'] = () => { OndePrefs.set({ recoHint: false }); paintHome(); toast('À remettre dans Réglages › Recommandations'); };
+  ACTIONS['reco-hint-toggle'] = (el) => { const on = el.getAttribute('aria-checked') !== 'true'; OndePrefs.set({ recoHint: on }); el.setAttribute('aria-checked', String(on)); };
+  ACTIONS['reco-hint-retry'] = () => { fetchedAt = 0; paintHome(); refresh(true); };
   ACTIONS['reco-play'] = (el) => play(uidOf(el), !!el.dataset.shuffle);
   ACTIONS['reco-keep'] = (el) => keep(uidOf(el), +el.dataset.pos);
   ACTIONS['reco-save'] = (el) => save(uidOf(el));
@@ -468,7 +490,10 @@
   }
   function settingsSection() {
     if (SRC == null || !FORM) loadSources();
-    return `<div data-reco="box">${boxHtml()}</div>`;
+    const hint = OndePrefs.get('recoHint') !== false;
+    return `<div data-reco="box">${boxHtml()}</div>
+      <div class="set-row"><div class="set-lbl"><div class="set-t">Carte « Découvertes » à l’accueil</div><p>Quand aucune playlist n’est proposée, l’accueil dit pourquoi.</p></div>
+        <div class="set-ctl"><button class="sw" role="switch" aria-checked="${hint}" data-act="reco-hint-toggle" aria-label="Carte Découvertes à l’accueil"><i></i></button></div></div>`;
   }
   function paintSettings(full = false) {
     const box = document.querySelector('[data-reco="box"]');

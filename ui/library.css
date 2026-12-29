@@ -4,7 +4,7 @@
 .lib-page .page-head { margin-bottom: 18px; }
 .lib-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 30px; }
 .lib-sp { flex: 1; }
-.lib-filter { height: 36px; padding: 0 14px; border-radius: 99px; display: inline-flex; align-items: center; gap: 6px; background: rgba(255,255,255,.05); color: var(--muted); font-weight: 700; font-size: 13px; transition: background .2s, color .2s, transform .35s var(--spring); }
+.lib-filter { height: 36px; padding: 0 14px; border-radius: 99px; display: inline-flex; align-items: center; gap: 6px; background: rgb(var(--ink) / .05); color: var(--muted); font-weight: 700; font-size: 13px; transition: background .2s, color .2s, transform .35s var(--spring); }
 .lib-filter:hover { color: var(--text); }
 .lib-filter:active { transform: scale(.95); }
 .lib-filter svg { width: 14px; height: 14px; margin-right: -4px; opacity: .7; }
@@ -17,7 +17,7 @@
 
 /* ── Menu de choix (genres, décennies) ── */
 .lib-menu { display: flex; flex-direction: column; min-width: 220px; max-width: 300px; overflow: hidden; }
-.lib-menu-q { height: 36px; margin: 2px 2px 6px; padding: 0 12px; border-radius: 10px; border: 0; outline: 0; background: rgba(255,255,255,.06); color: var(--text); font: 600 13px var(--font); user-select: text; }
+.lib-menu-q { height: 36px; margin: 2px 2px 6px; padding: 0 12px; border-radius: 10px; border: 0; outline: 0; background: rgb(var(--ink) / .06); color: var(--text); font: 600 13px var(--font); user-select: text; }
 .lib-menu-q:focus { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent); }
 .lib-menu-list { overflow-y: auto; min-height: 0; }
 .lib-menu button.on { color: var(--accent); }
@@ -34,8 +34,8 @@
 
 /* Squelettes pendant le chargement d'une page */
 .lib-skel { pointer-events: none; }
-.lib-skel .cover, .lib-skel .lib-lcover, .lib-skel .tcover { background: rgba(255,255,255,.045); box-shadow: none; animation: libpulse 1.6s ease-in-out infinite; }
-.lib-skel i { display: block; height: 10px; width: 70%; border-radius: 6px; background: rgba(255,255,255,.06); margin-top: 4px; animation: libpulse 1.6s ease-in-out infinite; }
+.lib-skel .cover, .lib-skel .lib-lcover, .lib-skel .tcover { background: rgb(var(--ink) / .045); box-shadow: none; animation: libpulse 1.6s ease-in-out infinite; }
+.lib-skel i { display: block; height: 10px; width: 70%; border-radius: 6px; background: rgb(var(--ink) / .06); margin-top: 4px; animation: libpulse 1.6s ease-in-out infinite; }
 .lib-skel .card-sub i, .lib-skel .tsub i { width: 45%; }
 .lib-skel.round i { margin-left: auto; margin-right: auto; }
 @keyframes libpulse { 50% { opacity: .45; } }
@@ -45,7 +45,7 @@
 .lib-lhead { grid-template-columns: var(--lcols); }
 .lib-lrow { display: grid; grid-template-columns: var(--lcols); gap: 16px; align-items: center; padding: 0 14px; border-radius: 10px; cursor: pointer; transition: background .2s; }
 .lib-lrow:hover { text-decoration: none; }
-.lib-lcover { position: relative; width: 44px; height: 44px; border-radius: 6px; overflow: hidden; background: rgba(255,255,255,.05); }
+.lib-lcover { position: relative; width: 44px; height: 44px; border-radius: 6px; overflow: hidden; background: rgb(var(--ink) / .05); }
 .lib-lcover > img { width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .5s ease, filter .2s; }
 .lib-lrow.round .lib-lcover { border-radius: 50%; }
 .lib-lplay { position: absolute; inset: 0; display: grid; place-items: center; color: var(--text); opacity: 0; transition: opacity .2s; }
@@ -99,47 +99,47 @@
 .lib-bio { color: var(--muted); line-height: 1.75; font-size: 15px; max-width: 760px; white-space: pre-line; display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; user-select: text; }
 .lib-bio.open { -webkit-line-clamp: unset; }
 .lib-bio-more { margin-top: 10px; }
-.lib-facts { display: flex; flex-direction: column; gap: 20px; padding: 22px; border-radius: 14px; background: rgba(255,255,255,.035); }
+.lib-facts { display: flex; flex-direction: column; gap: 20px; padding: 22px; border-radius: 14px; background: rgb(var(--ink) / .035); }
 .lib-fact .chips { margin-top: 8px; }
 .lib-dt { font-size: 12px; color: var(--faint); font-weight: 800; }
 
 /* ── Page album : badges, détails, critique ── */
 .lib-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .lib-badges:empty { display: none; }
-.lib-badge { font-size: 12px; font-weight: 800; letter-spacing: .04em; padding: 4px 10px; border-radius: 6px; color: rgba(255,255,255,.72); box-shadow: inset 0 0 0 1px rgba(255,255,255,.14); }
+.lib-badge { font-size: 12px; font-weight: 800; letter-spacing: .04em; padding: 4px 10px; border-radius: 6px; color: rgb(var(--ink) / .72); box-shadow: inset 0 0 0 1px rgb(var(--ink) / .14); }
 .lib-badge.hires { color: var(--accent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent); }
 .lib-details { margin-top: 10px; }
 .lib-dl { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 18px 26px; max-width: 760px; }
 .lib-dl dt { font-size: 12px; color: var(--faint); font-weight: 800; }
 .lib-dl dd { margin-top: 5px; font-weight: 700; font-size: 15px; color: var(--text); user-select: text; }
-.lib-review { margin-top: 26px; max-width: 760px; padding: 20px 24px; border-radius: 14px; background: rgba(255,255,255,.035); position: relative; }
+.lib-review { margin-top: 26px; max-width: 760px; padding: 20px 24px; border-radius: 14px; background: rgb(var(--ink) / .035); position: relative; }
 .lib-review p { color: var(--muted); line-height: 1.7; font-size: 15px; font-style: italic; }
 .lib-review cite { display: block; margin-top: 10px; font-style: normal; font-weight: 800; font-size: 12px; color: var(--accent); }
 
 /* ── Recherche instantanée ── */
-.lib-sr { position: fixed; z-index: 95; max-height: min(72vh, 640px); overflow-y: auto; padding: 8px; border-radius: 14px; background: var(--s1); box-shadow: 0 30px 70px rgba(0,0,0,.6), inset 0 0 0 1px rgba(255,255,255,.08); animation: pop .2s var(--spring); transform-origin: top left; }
+.lib-sr { position: fixed; z-index: 95; max-height: min(72vh, 640px); overflow-y: auto; padding: 8px; border-radius: 14px; background: var(--s1); box-shadow: 0 30px 70px rgba(0,0,0,.6), inset 0 0 0 1px rgb(var(--ink) / .08); animation: pop .2s var(--spring); transform-origin: top left; }
 .lib-sr[hidden] { display: none; }
 .sr-label { padding: 12px 12px 6px; font-size: 12px; color: var(--faint); font-weight: 800; display: flex; align-items: center; justify-content: space-between; }
 .sr-label .link { text-transform: none; letter-spacing: 0; font-size: 12px; }
 .sr-item { display: grid; grid-template-columns: 42px minmax(0,1fr) auto; gap: 12px; align-items: center; min-height: 54px; padding: 6px 10px; border-radius: 14px; cursor: pointer; transition: background .15s; }
 .sr-item:hover { color: var(--text); }
-.sr-item.sel { background: rgba(255,255,255,.1); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent); }
-.sr-cover { position: relative; width: 42px; height: 42px; border-radius: 6px; overflow: hidden; background: rgba(255,255,255,.05); }
+.sr-item.sel { background: rgb(var(--ink) / .1); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent); }
+.sr-cover { position: relative; width: 42px; height: 42px; border-radius: 6px; overflow: hidden; background: rgb(var(--ink) / .05); }
 .sr-cover > img { width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .4s; }
 .sr-cover.round { border-radius: 50%; }
 /* Affiche d'un film ou d'une série : proportions gardées, dans la même colonne que les pochettes. */
 .sr-cover.v { width: 30px; margin: 0 6px; border-radius: 4px; }
 .sr-cover.v > img { position: relative; z-index: 1; opacity: 1; }
-.sr-cover.v > .ph { position: absolute; inset: 0; display: grid; place-items: center; color: var(--text-3, rgba(255,255,255,.35)); }
+.sr-cover.v > .ph { position: absolute; inset: 0; display: grid; place-items: center; color: var(--text-3, rgb(var(--ink) / .35)); }
 .sr-cover.v > .ph svg { width: 16px; height: 16px; }
 .sr-txt { min-width: 0; }
 .sr-t { font-weight: 700; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sr-s { color: var(--muted); font-size: 12px; font-weight: 500; margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.sr-kind { display: inline-block; margin-right: 8px; padding: 1px 8px; border-radius: 99px; background: rgba(255,255,255,.1); color: var(--text); font-size: 12px; font-weight: 800; letter-spacing: .04em; vertical-align: 1px; }
+.sr-kind { display: inline-block; margin-right: 8px; padding: 1px 8px; border-radius: 99px; background: rgb(var(--ink) / .1); color: var(--text); font-size: 12px; font-weight: 800; letter-spacing: .04em; vertical-align: 1px; }
 .sr-play { width: 34px; height: 34px; border-radius: 50%; background: var(--text); color: var(--bg); display: grid; place-items: center; opacity: 0; transform: scale(.7); transition: opacity .2s, transform .35s var(--spring); }
 .sr-play svg { width: 14px; height: 14px; margin-left: 2px; }
 .sr-item:hover .sr-play, .sr-item.sel .sr-play { opacity: 1; transform: none; }
-.sr-best { grid-template-columns: 72px minmax(0,1fr) auto; min-height: 90px; padding: 10px 12px; background: rgba(255,255,255,.04); }
+.sr-best { grid-template-columns: 72px minmax(0,1fr) auto; min-height: 90px; padding: 10px 12px; background: rgb(var(--ink) / .04); }
 .sr-best .sr-cover { width: 72px; height: 72px; border-radius: 10px; box-shadow: none; }
 .sr-best .sr-cover.round { border-radius: 50%; }
 .sr-best .sr-t { font-size: 17px; font-weight: 800; letter-spacing: -.02em; }
@@ -157,7 +157,7 @@
 .lib-sr .ph svg { width: 40%; height: 40%; }
 
 /* Page de résultats */
-.lib-best { position: relative; padding: 22px; border-radius: 14px; background: rgba(255,255,255,.04); transition: background .25s; }
+.lib-best { position: relative; padding: 22px; border-radius: 14px; background: rgb(var(--ink) / .04); transition: background .25s; }
 .lib-best:hover { color: var(--text); }
 .lib-best .cover { width: 120px; }
 .lib-best.round { text-align: left; }

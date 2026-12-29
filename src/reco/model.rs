@@ -114,6 +114,8 @@ pub struct RecoPlaylist {
     pub image: String,
     /// Au moins un titre peut être « gardé ».
     pub can_keep: bool,
+    /// Rythme d'une playlist gregoarr : « daily », « weekly » ; vide ailleurs.
+    pub period: String,
     /// Famille de playlist (ListenBrainz : weekly-jams, weekly-exploration…), pour le dédoublonnage.
     #[serde(skip)]
     pub family: String,

@@ -463,6 +463,8 @@
 
   const engine = {
     media, load, stop, set, setSink, canSink, QUALITIES,
+    /** Comment ce titre sera lu : fichier d'origine, ou flux converti à `br` kbit/s (même choix que loadInto). */
+    plan(t) { const cap = capFor(t); const transcode = cap > 0 || needsTranscode(t); return { transcode, br: transcode ? (cap || 320) : 0 }; },
     /** La connexion au serveur est-elle distante ? (choix de la qualité du flux) */
     setRemote(v) { if (remote !== !!v) { remote = !!v; dropPreload(); } },
     get remote() { return remote; },

@@ -769,13 +769,27 @@ async fn play_local(args: &PlayArgs, handle: &AppHandle, app: &App, v: &Video, p
         picks: (args.audio.clone(), args.sub.clone()),
     });
     plex_end(handle, old, false);
-    start(v, &player, Command::Load { url: path.to_string_lossy().into_owned(), title: e.title, start_ms, subs: Vec::new() }).await?;
+    // Sous-titres en fichiers séparés, téléchargés avec la vidéo.
+    let subs = local_subs(&e, |i| handle.state::<crate::offline::Media>().offline.side(&e.name, i));
+    start(v, &player, Command::Load { url: path.to_string_lossy().into_owned(), title: e.title, start_ms, subs }).await?;
     Ok(info)
+}
+
+/// Sous-titres annexes d'une vidéo téléchargée (`meta.subs` : rang, titre, langue), ceux dont le fichier est là.
+fn local_subs(e: &crate::disk::Entry, side: impl Fn(usize) -> PathBuf) -> Vec<SubSpec> {
+    let Some(list) = e.meta["subs"].as_array() else { return Vec::new() };
+    list.iter()
+        .filter_map(|s| {
+            let i = s["i"].as_u64()? as usize;
+            let path = side(i);
+            (i < crate::disk::SIDE_MAX && path.is_file()).then(|| SubSpec { url: path.to_string_lossy().into_owned(), title: s["title"].as_str().unwrap_or("").to_string(), lang: s["lang"].as_str().unwrap_or("").to_string() })
+        })
+        .collect()
 }
 
 /// Ce qu'il faut pour télécharger un film ou un épisode : l'adresse du fichier d'origine (jamais
 /// gardée) et sa fiche de lecture (gardée, sans adresse).
-pub(crate) async fn offline_source(handle: &AppHandle, kind: &str, r: &str) -> Result<(String, Value), String> {
+pub(crate) async fn offline_source(handle: &AppHandle, kind: &str, r: &str) -> Result<(String, Value, Vec<SubSpec>), String> {
     let (app, v) = (handle.state::<App>(), handle.state::<Video>());
     if !matches!(kind, "movie" | "episode") {
         return Err("Titre vidéo invalide.".into());
@@ -783,7 +797,7 @@ pub(crate) async fn offline_source(handle: &AppHandle, kind: &str, r: &str) -> R
     match vlib::Ref::parse(r).ok_or("Titre vidéo invalide.")? {
         vlib::Ref::Plex { machine, rk } => {
             let pre = mix::prepare(&app, &machine, rk, kind).await?;
-            Ok((pre.url, pre.info))
+            Ok((pre.url, pre.info, pre.subs))
         }
         vlib::Ref::Greg { source, id } => {
             let (_, c) = match source.as_str() {
@@ -795,7 +809,8 @@ pub(crate) async fn offline_source(handle: &AppHandle, kind: &str, r: &str) -> R
             let pb = pb.map_err(String::from)?;
             let url = pb.stream.as_ref().filter(|_| pb.method == "direct").map(|s| s.url.clone()).ok_or(IMPOSSIBLE)?;
             let item = item.unwrap_or(Value::Null);
-            Ok((url, json!({ "type": kind, "id": id, "ref": r, "item": item, "method": "direct", "reasons": [], "media": pb.media, "resume": { "positionMs": 0 } })))
+            let subs = subs_of(&pb);
+            Ok((url, json!({ "type": kind, "id": id, "ref": r, "item": item, "method": "direct", "reasons": [], "media": pb.media, "resume": { "positionMs": 0 } }), subs))
         }
     }
 }

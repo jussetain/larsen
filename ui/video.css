@@ -12,7 +12,7 @@ body.video-view #sectionPick { display: none; }
 .v-seen { display: inline-grid; place-items: center; vertical-align: -2px; margin-right: 5px; color: var(--accent); }
 .v-seen svg { width: 13px; height: 13px; stroke-width: 2.6; }
 .v-mark { color: var(--accent); font-weight: 700; }
-.v-prog { height: 3px; border-radius: 6px; background: rgba(255,255,255,.12); overflow: hidden; }
+.v-prog { height: 3px; border-radius: 6px; background: rgb(var(--ink) / .12); overflow: hidden; }
 .v-prog i { display: block; height: 100%; border-radius: 6px; background: var(--accent); }
 
 /* Fiche d'un film ou d'une série : en-tête (affiche, titre, lecture, résumé), puis le contenu.
@@ -71,28 +71,28 @@ html.v-pip body::before { content: ""; position: fixed; inset: 0; z-index: -1; b
 .vs-top { top: 0; display: flex; align-items: center; gap: var(--vs-g); height: calc(var(--vs-v) + var(--vs-row) + 46px); padding: var(--vs-v) var(--vs-win) 46px var(--vs-in); background: linear-gradient(rgba(0,0,0,.64), transparent); }
 .vs-meta { flex: 1; min-width: 0; }
 .vs-title { font-size: 15px; font-weight: 800; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.vs-sub { margin-top: 2px; font-size: var(--fs-sub); font-weight: var(--fw-sub); color: rgba(255,255,255,.62); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vs-sub { margin-top: 2px; font-size: var(--fs-sub); font-weight: var(--fw-sub); color: rgb(var(--ink) / .62); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .vs-sub:empty { display: none; }
 .vs-top .winctl { margin-left: 0; gap: 0; }
 .vs-top .winctl button { width: var(--vs-b); height: var(--vs-b); }
 .vs-bottom { bottom: 0; padding: 64px 0 var(--vs-v); background: linear-gradient(transparent, rgba(0,0,0,.8)); }
-.vs-seek { display: flex; align-items: center; gap: var(--vs-g); margin: 0 var(--vs-m); font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; color: rgba(255,255,255,.82); }
+.vs-seek { display: flex; align-items: center; gap: var(--vs-g); margin: 0 var(--vs-m); font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; color: rgb(var(--ink) / .82); }
 .vs-seek .vt-cur, .vs-seek .vt-dur { flex: none; line-height: 16px; white-space: nowrap; }
 .vs-seek .vt-dur { padding: 0; color: inherit; font: inherit; cursor: pointer; }
 .vs-row { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; height: var(--vs-row); margin-top: var(--vs-g); padding: 0 var(--vs-in); }
 .vs-side { display: flex; align-items: center; gap: 2px; min-width: 0; }
 .vs-side.end { justify-content: flex-end; }
-#vStage .ctl { width: var(--vs-b); height: var(--vs-b); color: rgba(255,255,255,.84); }
+#vStage .ctl { width: var(--vs-b); height: var(--vs-b); color: rgb(var(--ink) / .84); }
 #vStage .ctl svg { width: 18px; height: 18px; }
 #vStage .ctl:hover { color: var(--text); }
 #vStage .ctl[hidden] { display: none; }
 #vStage .ctl.on { color: var(--accent, var(--text)); }
 #vStage .play-btn { margin: 0 10px; box-shadow: none; }
 #vStage.buffering .play-btn { animation: vb-pulse 1.1s ease-in-out infinite; }
-#vStage .slider .track { background: rgba(255,255,255,.24); }
+#vStage .slider .track { background: rgb(var(--ink) / .24); }
 #vStage .slider .fill { background: var(--accent, var(--text)); }
 #vStage .vvol { flex: none; width: 96px; margin: 0 var(--vs-g) 0 2px; }
-#vStage .vvol .fill { background: rgba(255,255,255,.9); }
+#vStage .vvol .fill { background: rgb(var(--ink) / .9); }
 .vs-pip, .vs-line { display: none; }
 /* Infobulles de l'écran de lecture : au-dessus du bouton (sous lui dans le bandeau du haut), dans la fenêtre. */
 #vStage [data-tip]::before { content: attr(data-tip); position: absolute; left: 50%; bottom: calc(100% + 8px); transform: translateX(-50%); z-index: 2; padding: 6px 10px; border-radius: 10px; background: var(--s1); color: var(--text); font-size: 12px; font-weight: 600; line-height: 1.2; white-space: nowrap; max-width: 60vw; overflow: hidden; text-overflow: ellipsis; pointer-events: none; opacity: 0; transition: opacity .15s .35s; }
@@ -105,13 +105,13 @@ html.v-pip body::before { content: ""; position: fixed; inset: 0; z-index: -1; b
 .ctx.ctx-wrap button { height: auto; min-height: 36px; padding-top: 6px; padding-bottom: 6px; line-height: 1.3; }
 .ctx.ctx-wrap button span { white-space: normal; overflow-wrap: anywhere; }
 
-#vStage.pip { inset: auto var(--pr) var(--pb) auto; width: var(--pw); height: var(--ph); border-radius: 14px; cursor: pointer; box-shadow: inset 0 0 0 1px rgba(255,255,255,.1); }
+#vStage.pip { inset: auto var(--pr) var(--pb) auto; width: var(--pw); height: var(--ph); border-radius: 14px; cursor: pointer; box-shadow: inset 0 0 0 1px rgb(var(--ink) / .1); }
 #vStage.pip .vs-top, #vStage.pip .vs-bottom { display: none; }
 #vStage.pip .vs-pip { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 12px; background: rgba(0,0,0,.46); opacity: 0; transition: opacity .2s; }
 #vStage.pip:hover .vs-pip, #vStage.pip.paused .vs-pip { opacity: 1; }
 #vStage.pip .vs-pip .ctl { width: 42px; height: 42px; }
 #vStage.pip .vs-pip .ctl svg { width: 20px; height: 20px; }
-#vStage.pip .vs-line { display: block; position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: rgba(255,255,255,.2); }
+#vStage.pip .vs-line { display: block; position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: rgb(var(--ink) / .2); }
 .vs-line i { display: block; height: 100%; background: var(--accent, var(--text)); }
 @media (max-width: 720px) {
   #vStage { --vs-m: 16px; }
@@ -126,11 +126,11 @@ html.v-pip body::before { content: ""; position: fixed; inset: 0; z-index: -1; b
 .v-eps { display: flex; flex-direction: column; gap: 2px; margin: 0 -14px; }
 .v-ep { display: grid; grid-template-columns: 160px minmax(0, 1fr) auto; column-gap: 18px; align-items: center; padding: 10px 14px; border-radius: 10px; cursor: pointer; transition: background .2s; }
 .v-ep:hover { color: var(--text); }
-.v-ep:active { background: rgba(255,255,255,.08); }
+.v-ep:active { background: rgb(var(--ink) / .08); }
 .v-ep.off { cursor: default; opacity: .42; }
 .v-ep.off:hover { background: none; }
 .v-thumb { display: flex; flex-direction: column; gap: 6px; }
-.v-still { position: relative; aspect-ratio: 16 / 9; border-radius: 10px; overflow: hidden; background: rgba(255,255,255,.05); }
+.v-still { position: relative; aspect-ratio: 16 / 9; border-radius: 10px; overflow: hidden; background: rgb(var(--ink) / .05); }
 .v-still > img { display: block; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .5s ease; }
 .v-ep-main { min-width: 0; }
 .v-ep-t { display: flex; gap: 10px; align-items: baseline; font-weight: var(--fw-item); font-size: var(--fs-item); }
@@ -170,7 +170,7 @@ html.v-pip body:not(.mini) .player { display: none; }
   width: min(880px, calc(100vw - var(--rail) - var(--queue) - 48px)); height: 88px; border-radius: 14px; padding: 0 18px 0 13px;
   display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) minmax(0, .85fr); align-items: center; gap: 20px;
   background: linear-gradient(100deg, color-mix(in srgb, var(--c1) 14%, var(--s1)), var(--s1) 45%, color-mix(in srgb, var(--c2) 10%, var(--s1)));
-  box-shadow: inset 0 0 0 1px rgba(255,255,255,.08), inset 0 1px 0 rgba(255,255,255,.07);
+  box-shadow: inset 0 0 0 1px rgb(var(--ink) / .08), inset 0 1px 0 rgb(var(--ink) / .07);
   overflow: hidden;
   transition: left .45s var(--ease), width .45s var(--ease);
 }
@@ -187,7 +187,7 @@ html.v-pip body:not(.mini) .player { display: none; }
 .vbar.buffering .play-btn { animation: vb-pulse 1.1s ease-in-out infinite; }
 @keyframes vb-pulse { 50% { opacity: .5; } }
 .vbar .vvol { flex: none; width: 80px; margin: 0 6px; }
-.vbar .vvol .fill { background: rgba(255,255,255,.85); }
+.vbar .vvol .fill { background: rgb(var(--ink) / .85); }
 @media (max-width: 1180px) {
   .vbar { grid-template-columns: minmax(0, 1fr) minmax(250px, 1.1fr) auto; gap: 14px; }
   .vbar .vvol { width: 64px; margin: 0 4px; }
@@ -206,7 +206,7 @@ html.v-pip body:not(.mini) .player { display: none; }
 .vid-mpv-ctl { display: inline-flex; align-items: center; justify-content: flex-end; gap: 16px; }
 .vid-inst { padding: 0 0 18px; }
 .vid-inst p { margin: 0; font-size: 13px; color: var(--muted); }
-.vid-inst-bar { height: 4px; margin: 0 0 10px; border-radius: 99px; background: rgba(255,255,255,.08); overflow: hidden; }
+.vid-inst-bar { height: 4px; margin: 0 0 10px; border-radius: 99px; background: rgb(var(--ink) / .08); overflow: hidden; }
 .vid-inst-bar i { display: block; height: 100%; border-radius: 99px; background: var(--text); transition: width .15s linear; }
 .vid-lang { width: 190px; }
 
@@ -220,7 +220,7 @@ html.v-pip body:not(.mini) .player { display: none; }
 .vsub-l small { display: block; margin-top: 2px; font-size: var(--fs-sub); font-weight: var(--fw-sub); color: var(--muted); }
 .vsub .seg { flex: none; }
 .vsub .seg button { background: none; }
-.vsub .seg button.on { background: rgba(255,255,255,.12); }
+.vsub .seg button.on { background: rgb(var(--ink) / .12); }
 .vsub-colors { display: flex; gap: 10px; }
 .vsub-sw { width: 28px; height: 28px; border-radius: 50%; background: var(--sw); box-shadow: inset 0 0 0 1px rgba(0,0,0,.25); transition: transform .3s var(--spring); }
 .vsub-sw.on { outline: 2px solid var(--text); outline-offset: 3px; }
@@ -241,7 +241,7 @@ html.v-pip body:not(.mini) .player { display: none; }
 
 /* ── Fiche riche : réalisation et genres, distribution, titres associés, personne ── */
 .v-byline { margin-top: 6px; }
-.v-person { color: var(--text); font-weight: 700; cursor: pointer; text-decoration: underline; text-decoration-color: rgba(255, 255, 255, .28); text-underline-offset: 3px; }
+.v-person { color: var(--text); font-weight: 700; cursor: pointer; text-decoration: underline; text-decoration-color: rgb(var(--ink) / .28); text-underline-offset: 3px; }
 .v-person:hover { text-decoration-color: currentColor; }
 .v-detail > .shelf, .v-related > .shelf, .v-detail > .v-pgrid { margin-top: 34px; margin-bottom: 0; padding-left: 26px; }
 .v-related:empty { display: none; }

@@ -24,6 +24,8 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 pub struct Gregoarr {
     pub(super) base: String,
     pub(super) key: String,
+    /// Clé d'appareil (« Bearer ») ; sinon clé d'API globale (« X-Api-Key »).
+    pub(super) bearer: bool,
     pub(super) http: reqwest::Client,
 }
 
@@ -241,7 +243,8 @@ impl Gregoarr {
     }
 
     async fn call(&self, method: Method, u: Url, body: Option<Value>) -> Result<Value, String> {
-        let mut rb = self.http.request(method, u).header("X-Api-Key", &self.key).header("Accept", "application/json").timeout(TIMEOUT);
+        let rb = self.http.request(method, u);
+        let mut rb = if self.bearer { rb.bearer_auth(&self.key) } else { rb.header("X-Api-Key", &self.key) }.header("Accept", "application/json").timeout(TIMEOUT);
         if let Some(b) = body {
             rb = rb.json(&b);
         }
@@ -481,7 +484,7 @@ mod tests {
                 _ => (404, String::new()),
             }
         }));
-        let g = Gregoarr { base: format!("{base}/"), key: "cle-factice".into(), http: reqwest::Client::new() };
+        let g = Gregoarr { base: format!("{base}/"), key: "cle-factice".into(), bearer: false, http: reqwest::Client::new() };
         let r = run(g.search("Démo & co")).unwrap();
         assert_eq!((r.albums.len(), r.tracks.len()), (2, 2));
         assert!(seen.lock().unwrap()[0].contains("q=D%C3%A9mo+%26+co"));
@@ -500,7 +503,7 @@ mod tests {
         run(g.cancel_tracks("5", &["100".into(), "101".into()])).unwrap();
         assert!(seen.lock().unwrap().last().unwrap().contains(r#""trackIds":[100,101],"wanted":false"#));
         run(g.delete("5")).unwrap();
-        let bad = Gregoarr { base, key: "mauvaise".into(), http: reqwest::Client::new() };
+        let bad = Gregoarr { base, key: "mauvaise".into(), bearer: false, http: reqwest::Client::new() };
         assert_eq!(run(bad.list()).unwrap_err(), "Clé d'API refusée par gregoarr");
     }
 }

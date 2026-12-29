@@ -162,16 +162,18 @@ async function paletteFor(thumb, srv) {
     return p;
   } catch { return null; }
 }
+const lightTheme = () => document.documentElement.dataset.theme === 'light';
 function accentFrom(p) {
   const [h, s, l] = hexToHsl(p[0]);
+  const light = lightTheme();
   const [h2, s2, l2] = hexToHsl(p[1]);
   const sat = s < 12 ? s : Math.max(s, 55);
   const sat2 = s2 < 12 ? s2 : Math.max(s2, 45);
   return {
-    accent: `hsl(${h} ${sat}% ${clamp(l, 62, 74)}%)`,
+    accent: light ? `hsl(${h} ${sat}% ${clamp(l, 28, 36)}%)` : `hsl(${h} ${sat}% ${clamp(l, 62, 74)}%)`,
     soft: `hsl(${h} ${sat}% 45% / .30)`,
     glow2: `hsl(${h2} ${Math.max(s2, 40)}% 50% / .14)`,
-    tint: `hsl(${h} ${Math.min(sat, 70)}% ${clamp(l, 26, 40)}% / .75)`,
+    tint: light ? `hsl(${h} ${Math.min(sat, 60)}% ${clamp(l, 80, 88)}% / .8)` : `hsl(${h} ${Math.min(sat, 70)}% ${clamp(l, 26, 40)}% / .75)`,
     // Ambiance « Aura » : trois halos de lumière tirés de la pochette
     c1: `hsl(${h} ${sat}% ${clamp(l, 42, 58)}%)`,
     c2: `hsl(${h2} ${sat2}% ${clamp(l2, 30, 50)}%)`,
@@ -818,11 +820,47 @@ audio.addEventListener('error', () => {
 
 /* Progression */
 let seeking = false, rafOn = false, lastSecond = -1;
+/* La barre n'est redessinée que lorsqu'elle avance d'un quart de pixel de la plus large des barres :
+   à l'œil c'est le même mouvement, mais la page ne refait plus son image à chaque rafraîchissement
+   de l'écran (148 fois par seconde sur un écran rapide, pour rien). */
+let barSteps = 4000, barsAt = 0;
+function measureBars() {
+  barsAt = Date.now();
+  let w = 0;
+  $$('.seek, .pb-disc').forEach((s) => { w = Math.max(w, s.clientWidth); });
+  barSteps = clamp(Math.round(w * (window.devicePixelRatio || 1) * 4), 1200, 16000);
+}
+addEventListener('resize', () => { barsAt = 0; });
+/* Fenêtre rangée dans la zone de notification : le système la dit toujours visible à la page, qui
+   continuait d'animer et de dessiner. Rust prévient quand il la cache (« onde://window ») ; tant
+   qu'elle l'est, tout ce qui bouge s'arrête (html.win-hidden) et la progression ne sert plus qu'à
+   la seconde (écoutes, reprise). Le son n'est pas concerné. */
+let winHidden = false, winPoll = 0;
+function setWinHidden(h) {
+  h = !!h;
+  if (h === winHidden) return;
+  winHidden = h;
+  document.documentElement.classList.toggle('win-hidden', h);
+  clearInterval(winPoll);
+  // Filet : si la fenêtre revient sans prendre le focus, on le voit au plus tard en deux secondes.
+  if (h) winPoll = setInterval(checkWin, 2000);
+  else { lastSecond = -1; updateProgress(); }
+}
+const checkWin = () => Promise.resolve().then(() => invoke('desktop_visible')).then((v) => setWinHidden(!v), () => setWinHidden(false));
+window.__TAURI__.event?.listen?.('onde://window', ({ payload: p }) => setWinHidden(p && p.visible === false));
+addEventListener('focus', () => { if (winHidden) checkWin(); });
+setTimeout(checkWin, 1500); // lancé réduit au démarrage de la session : la fenêtre n'a jamais été montrée
+const progressEvery = () => (winHidden || document.hidden ? 1000 : clamp((duration() || 240) * 1000 / barSteps, 16, 250));
 function updateProgress() {
   if (seeking) return;
   const d = duration(), c = audio.currentTime;
   const f = d ? clamp(c / d, 0, 1) : 0;
-  $$('.seek, .pb-disc').forEach((s) => s.style.setProperty('--v', f));
+  if (!winHidden) {
+    if (Date.now() - barsAt > 5000) measureBars();
+    const v = Math.round(f * barSteps) / barSteps;
+    const sv = String(v);
+    $$('.seek, .pb-disc').forEach((s) => { if (s.style.getPropertyValue('--v') !== sv) s.style.setProperty('--v', sv); });
+  }
   const sec = Math.floor(c);
   if (sec !== lastSecond) {
     lastSecond = sec;
@@ -836,8 +874,8 @@ function updateProgress() {
 function startProgress() {
   if (rafOn) return;
   rafOn = true;
-  const loop = () => { updateProgress(); if (!audio.paused) requestAnimationFrame(loop); else rafOn = false; };
-  requestAnimationFrame(loop);
+  const loop = () => { updateProgress(); if (!audio.paused) setTimeout(loop, progressEvery()); else rafOn = false; };
+  setTimeout(loop, 0);
 }
 
 /* Sliders */
